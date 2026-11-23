@@ -25,7 +25,7 @@ spec:
           effect: NoSchedule
       containers:
         - name: scheduler
-          image: 192.168.66.10:30002/myapps/dsh-scheduler:phase1-v1
+          image: 192.168.66.10:30002/myapps/dsh-scheduler:node24-v2
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8200
