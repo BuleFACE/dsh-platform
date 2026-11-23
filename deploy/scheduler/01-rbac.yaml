@@ -1,0 +1,46 @@
+# 调度器 ServiceAccount 最小权限：只在 dsh-engine 命名空间内管理暖池 Deployment/Pod/Service。
+# Role 位于 dsh-engine，RoleBinding 绑定 dsh-scheduler 中的 SA。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scheduler
+  namespace: dsh-scheduler
+  labels:
+    dsh/app: scheduler
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: warmpool-manager
+  namespace: dsh-engine
+  labels:
+    dsh/app: scheduler
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: warmpool-manager
+  namespace: dsh-engine
+  labels:
+    dsh/app: scheduler
+subjects:
+  - kind: ServiceAccount
+    name: scheduler
+    namespace: dsh-scheduler
+roleRef:
+  kind: Role
+  name: warmpool-manager
+  apiGroup: rbac.authorization.k8s.io

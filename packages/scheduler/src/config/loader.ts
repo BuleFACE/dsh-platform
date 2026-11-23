@@ -1,0 +1,191 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { parse as parseYaml } from 'yaml';
+import type { SchedulerConfig } from './types.js';
+
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConfigError';
+  }
+}
+
+type Plain = Record<string, unknown>;
+
+function isPlainObject(value: unknown): value is Plain {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** 深合并：overlay 覆盖 base，数组整体替换。 */
+export function deepMerge<T>(base: T, overlay: unknown): T {
+  if (!isPlainObject(overlay)) return base;
+  if (!isPlainObject(base)) return overlay as T;
+  const result: Plain = { ...base };
+  for (const [key, value] of Object.entries(overlay)) {
+    const current = result[key];
+    result[key] = isPlainObject(value) && isPlainObject(current) ? deepMerge(current, value) : value;
+  }
+  return result as T;
+}
+
+function coerce(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (trimmed !== '' && !Number.isNaN(Number(trimmed))) return Number(trimmed);
+  return trimmed;
+}
+
+/** 环境变量段名转 camelCase：EXTERNAL_HOST → externalHost，WARM_POOL → warmPool。 */
+function toCamel(segment: string): string {
+  const parts = segment.toLowerCase().split('_').filter(Boolean);
+  return parts.map((p, i) => (i === 0 ? p : p.charAt(0).toUpperCase() + p.slice(1))).join('');
+}
+
+/** 环境变量覆盖：DSH__SCHEDULER__SESSION_POD__IDLE_TTL_SECONDS 层级下沉。 */
+export function applyEnvOverrides(config: SchedulerConfig, envVars: Record<string, string | undefined>): SchedulerConfig {
+  let result: Plain = JSON.parse(JSON.stringify(config));
+  for (const [name, value] of Object.entries(envVars)) {
+    if (!name.startsWith('DSH__') || value === undefined) continue;
+    const path = name
+      .slice('DSH__'.length)
+      .split('__')
+      .map(toCamel);
+    const patch: Plain = {};
+    let cursor = patch;
+    path.forEach((segment, idx) => {
+      if (idx === path.length - 1) {
+        cursor[segment] = coerce(value);
+      } else {
+        const next: Plain = {};
+        cursor[segment] = next;
+        cursor = next;
+      }
+    });
+    result = deepMerge(result, patch);
+  }
+  return result as unknown as SchedulerConfig;
+}
+
+function readYaml(path: string): Plain {
+  if (!existsSync(path)) return {};
+  const parsed = parseYaml(readFileSync(path, 'utf8'));
+  return isPlainObject(parsed) ? parsed : {};
+}
+
+const DEFAULTS: SchedulerConfig = {
+  app: { name: 'dsh-scheduler', env: 'base' },
+  server: { host: '0.0.0.0', port: 8200 },
+  logging: { level: 'info' },
+  token: '',
+  warmPool: { min: 0, max: 8, size: 8 },
+  sessionPod: {
+    idleTtlSeconds: 900,
+    maxSessionsPerUser: 4,
+    globalMaxSessions: 8,
+    queueMax: 8,
+    busyLockTimeoutSeconds: 120,
+    queueRetryAfterSeconds: 30,
+  },
+  k8s: {
+    mode: 'incluster',
+    kubeconfigPath: '',
+    namespace: 'dsh-engine',
+    deploymentName: 'warmpool',
+    enginePort: 8100,
+    externalHost: '',
+    probeIntervalSeconds: 15,
+    probeTimeoutMs: 3000,
+    probeFailureThreshold: 2,
+    reconcileIntervalSeconds: 10,
+    statePath: '/data/scheduler-state.json',
+    revision: 'phase1-v1',
+    image: 'dsh-engine:phase1-v1',
+    cpuRequest: '500m',
+    memoryRequest: '512Mi',
+    cpuLimit: '2',
+    memoryLimit: '2Gi',
+    secretName: 'dsh-engine-secret',
+    kubectlCmd: 'kubectl',
+  },
+};
+
+export interface LoadConfigOptions {
+  configDir: string;
+  env: string;
+  envVars?: Record<string, string | undefined>;
+}
+
+export function loadConfig(options: LoadConfigOptions): SchedulerConfig {
+  const dir = isAbsolute(options.configDir) ? options.configDir : join(process.cwd(), options.configDir);
+  const basePath = join(dir, 'base.yaml');
+  const base = readYaml(basePath);
+  const overlay = readYaml(join(dir, `${options.env}.yaml`));
+
+  // 只取 scheduler 段（本服务归属），server/app/logging 取顶层；其余段归其他工作线。
+  const merged = deepMerge(base, overlay);
+  const scheduler = isPlainObject(merged.scheduler) ? merged.scheduler : {};
+  const warmPool = isPlainObject(scheduler.warmPool) ? scheduler.warmPool : {};
+  const sessionPod = isPlainObject(scheduler.sessionPod) ? scheduler.sessionPod : {};
+  const k8s = isPlainObject(scheduler.k8s) ? scheduler.k8s : {};
+
+  const config: SchedulerConfig = {
+    app: { name: String(pick(base, 'name', DEFAULTS.app.name)), env: options.env },
+    server: {
+      host: String(pick(merged.server, 'host', DEFAULTS.server.host)),
+      port: Number(pick(merged.server, 'port', DEFAULTS.server.port)),
+    },
+    logging: { level: String(pick(merged.logging, 'level', DEFAULTS.logging.level)) },
+    token: String(pick(scheduler, 'token', '')),
+    warmPool: {
+      min: Number(pick(warmPool, 'min', DEFAULTS.warmPool.min)),
+      max: Number(pick(warmPool, 'max', DEFAULTS.warmPool.max)),
+      size: Number(pick(warmPool, 'size', DEFAULTS.warmPool.size)),
+    },
+    sessionPod: {
+      idleTtlSeconds: Number(pick(sessionPod, 'idleTtlSeconds', DEFAULTS.sessionPod.idleTtlSeconds)),
+      maxSessionsPerUser: Number(pick(sessionPod, 'maxSessionsPerUser', DEFAULTS.sessionPod.maxSessionsPerUser)),
+      globalMaxSessions: Number(pick(sessionPod, 'globalMaxSessions', DEFAULTS.sessionPod.globalMaxSessions)),
+      queueMax: Number(pick(sessionPod, 'queueMax', DEFAULTS.sessionPod.queueMax)),
+      busyLockTimeoutSeconds: Number(pick(sessionPod, 'busyLockTimeoutSeconds', DEFAULTS.sessionPod.busyLockTimeoutSeconds)),
+      queueRetryAfterSeconds: Number(pick(sessionPod, 'queueRetryAfterSeconds', DEFAULTS.sessionPod.queueRetryAfterSeconds)),
+    },
+    k8s: { ...DEFAULTS.k8s, ...(k8s as Record<string, unknown>) } as SchedulerConfig['k8s'],
+  };
+
+  const envConfig = applyEnvOverrides(config, options.envVars ?? {});
+  validate(envConfig);
+  return envConfig;
+}
+
+function pick<T>(obj: unknown, key: string, fallback: T): T {
+  const value = isPlainObject(obj) ? obj[key] : undefined;
+  return (value === undefined ? fallback : value) as T;
+}
+
+function validate(cfg: SchedulerConfig): void {
+  const { port } = cfg.server;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigError(`server.port 非法：${String(port)}`);
+  const { min, max, size } = cfg.warmPool;
+  if (min < 0 || max < min || size < min || size > max) {
+    throw new ConfigError(`warmPool 非法：min=${min} max=${max} size=${size}`);
+  }
+  if (cfg.sessionPod.idleTtlSeconds < 0) throw new ConfigError('sessionPod.idleTtlSeconds 不能为负');
+  if (cfg.sessionPod.maxSessionsPerUser < 1) throw new ConfigError('sessionPod.maxSessionsPerUser 不能小于 1');
+  if (cfg.sessionPod.globalMaxSessions < 1) throw new ConfigError('sessionPod.globalMaxSessions 不能小于 1');
+  if (cfg.sessionPod.queueMax < 0) throw new ConfigError('sessionPod.queueMax 不能为负');
+  if (cfg.sessionPod.busyLockTimeoutSeconds < 1) throw new ConfigError('sessionPod.busyLockTimeoutSeconds 不能小于 1');
+  if (!cfg.k8s.externalHost && cfg.app.env !== 'local') {
+    throw new ConfigError('k8s.externalHost 必填（engineUrl 对外可达地址，禁止写死）');
+  }
+}
+
+export function resolveConfigDir(): string {
+  if (process.env.DSH_CONFIG_DIR) return process.env.DSH_CONFIG_DIR;
+  // dist/config → dist → scheduler → packages → 仓库根（与 platform-core 同层级约定）
+  return join(__dirname, '..', '..', '..', '..', 'config');
+}
+
+export function resolveEnvName(): string {
+  return process.env.DSH_ENV ?? 'local';
+}

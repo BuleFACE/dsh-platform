@@ -1,0 +1,27 @@
+# DSH-agent v2 镜像清单（2026-11-23）
+# 格式：镜像名:tag | 归属 | 说明
+# 说明：镜像不在交付包内，需在内网侧 load；本仓产出的镜像需先在联网构建机 build/export。
+
+# ---------- 本仓构建产出 ----------
+dsh-engine:phase1-v1            | 本仓 | deploy/engine/Dockerfile，基于 deepseek-harness:devtools-min-0.2.1-rc.3
+dsh-scheduler:phase1-v1         | 本仓 | deploy/scheduler/Dockerfile，基于 node:22-alpine
+warmpool-placeholder:phase1-v1  | 本仓 | deploy/scheduler/placeholder/Dockerfile，nginx:1.27-alpine
+platform-core:phase1-v1         | 本仓 | packages/platform-core/Dockerfile，基于 node:24-alpine（按需打 tag）
+
+# ---------- 基础镜像（构建期依赖）----------
+deepseek-harness:devtools-min-0.2.1-rc.3 | 第三方 | DSH 引擎基线，版本锁定，一期不升 0.2.2
+node:22-alpine                  | 第三方 | 调度器 / 引擎桥运行基线
+node:24-alpine                  | 第三方 | platform-core 构建基线
+nginx:1.27-alpine               | 第三方 | 暖池占位 / 网关
+
+# ---------- 运行期依赖（按实际部署清单取用）----------
+mongo:7                         | 第三方 | 会话存储（随门户入栈）
+minio/minio:latest              | 第三方 | 工作区存档 + 产物仓（或改用现有 NAS）
+postgres:16-alpine              | 第三方 | 规则库/参数库、mem0 元数据
+redis:7-alpine                  | 第三方 | mem0 向量索引/缓存
+verdaccio/verdaccio:5           | 第三方 | 内网插件源（离线 tarball 分发）
+
+# 注意：
+# 1) 生产为 ARM64，第三方镜像须取 arm64 多架构 tag 或单独 buildx 构建。
+# 2) 推送 Harbor 时命名空间与 tag 规则按团队既有约定执行，本文不记具体地址与凭据。
+# 3) 所有凭据通过 Secret/环境变量注入，禁止写入本文件或 Manifest 明文。

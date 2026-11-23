@@ -1,0 +1,16 @@
+{
+  "name": "@dsh/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "lint": "eslint src --max-warnings=0",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "electron dist/main.js",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "devDependencies": {
+    "electron": "^33.0.0"
+  }
+}

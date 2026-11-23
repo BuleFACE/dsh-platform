@@ -1,0 +1,98 @@
+import type { WarmpoolDeploymentSpec } from './client.js';
+import { podServiceName } from './client.js';
+
+/** 暖池 Deployment 清单（REST 与 kubectl 两后端共用，避免双份真相）。 */
+export function deploymentManifest(namespace: string, spec: WarmpoolDeploymentSpec): Record<string, unknown> {
+  return {
+    apiVersion: 'apps/v1',
+    kind: 'Deployment',
+    metadata: {
+      name: 'warmpool',
+      namespace,
+      labels: { app: 'warmpool', 'dsh/pool': 'warm' },
+    },
+    spec: {
+      replicas: spec.replicas,
+      selector: { matchLabels: { app: 'warmpool' } },
+      template: {
+        metadata: {
+          labels: { app: 'warmpool', 'dsh/pool': 'warm' },
+          annotations: { 'dsh/revision': spec.revision },
+        },
+        spec: {
+          terminationGracePeriodSeconds: 10,
+          // 测试单节点在其他存量负载被驱逐期间可能残留 disk-pressure 污点；
+          // 暖池实例容忍该污点以便调度（生产节点健康后可移除）。
+          tolerations: [
+            { key: 'node.kubernetes.io/disk-pressure', operator: 'Exists', effect: 'NoSchedule' },
+          ],
+          containers: [
+            {
+              name: 'engine',
+              image: spec.image,
+              imagePullPolicy: 'IfNotPresent',
+              ports: [{ containerPort: spec.enginePort }],
+              readinessProbe: {
+                httpGet: { path: '/healthz', port: spec.enginePort },
+                initialDelaySeconds: 2,
+                periodSeconds: 3,
+                failureThreshold: 5,
+              },
+              resources: {
+                requests: { cpu: spec.cpuRequest, memory: spec.memoryRequest },
+                limits: { cpu: spec.cpuLimit, memory: spec.memoryLimit },
+              },
+              env: [
+                {
+                  name: 'DOUBAO_API_KEY',
+                  valueFrom: {
+                    secretKeyRef: { name: spec.secretName, key: 'doubaoApiKey', optional: true },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  };
+}
+
+/**
+ * 单实例专属 NodePort Service 清单（无 selector；后端由同名手动 Endpoints 指向 Pod IP）。
+ * 不用标签 selector 的原因：Deployment 模板无法预知 Pod 名后缀，无法给 Pod 打上 dsh/pod 标签。
+ */
+export function serviceManifest(namespace: string, podName: string, targetPort: number): Record<string, unknown> {
+  return {
+    apiVersion: 'v1',
+    kind: 'Service',
+    metadata: {
+      name: podServiceName(podName),
+      namespace,
+      labels: { app: 'warmpool', 'dsh/pod': podName },
+    },
+    spec: {
+      type: 'NodePort',
+      ports: [{ port: targetPort, targetPort, protocol: 'TCP' }],
+    },
+  };
+}
+
+/** 手动 Endpoints：把专属 Service 后端钉到对应 Pod IP。 */
+export function endpointsManifest(
+  namespace: string,
+  podName: string,
+  podIP: string,
+  targetPort: number,
+): Record<string, unknown> {
+  return {
+    apiVersion: 'v1',
+    kind: 'Endpoints',
+    metadata: {
+      name: podServiceName(podName),
+      namespace,
+      labels: { app: 'warmpool', 'dsh/pod': podName },
+    },
+    subsets: [{ addresses: [{ ip: podIP }], ports: [{ port: targetPort, protocol: 'TCP' }] }],
+  };
+}

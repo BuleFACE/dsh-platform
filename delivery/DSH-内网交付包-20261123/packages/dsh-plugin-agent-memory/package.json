@@ -1,0 +1,34 @@
+{
+  "name": "@dsh/dsh-plugin-agent-memory",
+  "version": "0.1.2",
+  "publishConfig": {
+    "access": "public"
+  },
+  "description": "记忆与反思单插件：prestep 召回编排 + reflect 反思沉淀，经 MemoryPort 门面接入 dsh-mnemon 工具代调与降级队列",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "config",
+    "prompts",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "scripts": {
+    "lint": "eslint --config eslint.config.mjs src tests --max-warnings=0",
+    "test": "vitest run",
+    "build": "node scripts/build.mjs",
+    "clean": "node --eval \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\""
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "license": "MIT"
+}

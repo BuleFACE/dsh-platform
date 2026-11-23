@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+import { EngineError } from './errors.js';
+import { MockEngineAdapter } from './mock-adapter.js';
+import type { EngineEvent } from './types.js';
+
+async function collect(iterable: AsyncIterable<EngineEvent>): Promise<EngineEvent[]> {
+  const events: EngineEvent[] = [];
+  for await (const e of iterable) events.push(e);
+  return events;
+}
+
+describe('MockEngineAdapter（五类原语）', () => {
+  it('session.open 生成不透明句柄并进入 ready', async () => {
+    const adapter = new MockEngineAdapter();
+    const handle = await adapter.openSession({ userId: 'u1', projectId: 'p1' });
+    expect(handle.sessionId).toBe('mock-1');
+    expect(handle.engineRef).toContain('mock://');
+    expect(handle.status).toBe('ready');
+    expect(handle.userId).toBe('u1');
+  });
+
+  it('session.open 缺少 userId 时报协议错误', async () => {
+    const adapter = new MockEngineAdapter();
+    await expect(adapter.openSession({ userId: '' })).rejects.toBeInstanceOf(EngineError);
+  });
+
+  it('stream 产出 delta 序列并以 stream.done 收尾', async () => {
+    const adapter = new MockEngineAdapter({ withToolCall: false, tokens: ['a', 'b', 'c'] });
+    const handle = await adapter.openSession({ userId: 'u1' });
+    const events = await collect(adapter.streamTurn(handle, { messages: [{ role: 'user', content: 'hi' }] }));
+
+    expect(events.map((e) => e.type)).toEqual([
+      'session.opened',
+      'stream.delta',
+      'stream.delta',
+      'stream.delta',
+      'stream.done',
+    ]);
+    const done = events.at(-1);
+    expect(done?.type).toBe('stream.done');
+    if (done?.type === 'stream.done') {
+      expect(done.text).toBe('abc');
+      expect(done.finishReason).toBe('stop');
+    }
+  });
+
+  it('tool-call 原语：先 call 后 result', async () => {
+    const adapter = new MockEngineAdapter({ tokens: ['x'], withToolCall: true, toolName: 'file.read' });
+    const handle = await adapter.openSession({ userId: 'u1' });
+    const events = await collect(adapter.streamTurn(handle, { messages: [{ role: 'user', content: 'read' }] }));
+    const types = events.map((e) => e.type);
+    expect(types).toContain('tool.call');
+    expect(types.indexOf('tool.call')).toBeLessThan(types.indexOf('tool.result'));
+
+    const call = events.find((e) => e.type === 'tool.call');
+    if (call?.type === 'tool.call') {
+      expect(call.call.name).toBe('file.read');
+      expect(call.call.arguments).toEqual({ path: '/tmp/mock.txt' });
+    }
+  });
+
+  it('session.close 后 stream 抛 SESSION_CLOSED', async () => {
+    const adapter = new MockEngineAdapter();
+    const handle = await adapter.openSession({ userId: 'u1' });
+    await adapter.closeSession(handle);
+    await expect(collect(adapter.streamTurn(handle, { messages: [] }))).rejects.toMatchObject({
+      code: 'SESSION_CLOSED',
+    });
+  });
+});

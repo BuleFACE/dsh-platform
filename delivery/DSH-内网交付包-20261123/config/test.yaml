@@ -1,0 +1,32 @@
+# test 环境覆盖层：只写与 base 不同的键（代码保持一致，只换配置）。
+# 归属：app / server / logging / facade / portal 段归 LibreChat 环境线；
+#       engine / audit 归适配器线，scheduler 归暖池调度线，storage 冻结。
+# 生产覆盖层：地址/端口/凭据由 Secret/环境注入，不在此落死值；
+# 约定 DSH__<SECTION>__<KEY>（双下划线分层，见 config/local.env 与 docs/phase1-interfaces.md §5）。
+# 本文件下方 engine 段为 Phase1 内网联调测试值，非生产配置。
+app:
+  env: test
+
+logging:
+  level: info
+
+server:
+  # 端口占位：缺省继承 base 3100；测试环境用 DSH__SERVER__PORT 覆盖
+  port: 3100
+
+# 门户（LibreChat custom endpoint）环境：抑制 tool_calls 外显。
+# 工具由引擎内部执行；若把 tool_calls 透传给门户，门户会拿工具名查自己的本地工具表，
+# 查不到引擎内部工具（如 bash）即报 "Tool not found"。API/Agent 直连场景保持 base 的 passthrough。
+facade:
+  toolCallMode: suppress
+
+# 适配器线 Phase1 E2E 覆盖（engine 段归适配器线）：
+# dsh-bridge + scheduler 直连 VM 暖池调度器；schedulerUrl 为 Phase1 测试地址。
+# 调度器 token 属凭据，不入库：本地运行请用未跟踪的 config/test.local.yaml 覆盖，
+# 或部署时由 Secret/环境注入（生产禁止把 token 写进仓库）。
+engine:
+  adapter: dsh-bridge
+  resolver: scheduler
+  baseUrl: http://127.0.0.1:8100
+  schedulerUrl: http://192.168.66.10:30820
+  schedulerToken: "REPLACE_WITH_SCHEDULER_TOKEN"

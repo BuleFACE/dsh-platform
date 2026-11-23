@@ -1,0 +1,23 @@
+# 引擎镜像 v1 默认 patch 覆盖层（DSH launcher --patch 叠加在 headless profile 之上）
+# 作用：把唯一可用的 doubao provider 路由与默认模型固化进镜像；
+# 凭据本身不入镜像——只通过 apiKeyEnv 引用环境变量 DOUBAO_API_KEY，
+# 该变量由调度器/部署清单以 env 注入（见 docs/engine-image-v1.md）。
+# 来源：Phase0 报告 §3.1 v4 成功用例（444B 覆盖层），未改动 provider 地址与模型。
+
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      doubao:
+        apiKeyEnv: DOUBAO_API_KEY
+        api: openai-completions
+        baseURL: https://ark.cn-beijing.volces.com/api/v3
+        models:
+          - id: doubao-seed-evolving
+            name: doubao-seed-evolving
+
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: doubao
+    model: doubao-seed-evolving

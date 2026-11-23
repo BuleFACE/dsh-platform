@@ -1,0 +1,94 @@
+# dsh-plugin-agent-memory 基础默认值（设计 §3.2 冻结键表）。
+# 本文件为包内侧车：钩子内每轮 stat+read，改完下一轮进程即生效，无需重打包。
+# 优先级：DSH patch 行 config: ＞ <configDir>/plugin.yaml ＞ 本文件。
+# 注意：YAML 普通标量不做 ${ENV} 插值；环境变量只能在 patch 行 !!js 表达式内读取。
+
+enabled: true
+
+stages:
+  prestep:
+    enabled: true
+  reflect:
+    enabled: true
+
+configDir: ./data
+prompts:
+  dir: ./prompts
+  version: ""
+
+scopeCarrier:
+  # 作为 configDir 的子路径解析（只拼一次）；绝对路径原样使用。
+  path: scope.json
+  required: false
+
+budget:
+  totalTokens: 5000
+  memoryTokens: 1200
+  knowledgeTokens: 1500
+  rulesTokens: 1500
+  paramsTokens: 640
+
+recall:
+  switches:
+    memory: true
+    knowledge: true
+    rules: true
+    params: true
+  thresholds:
+    memory: 0.30
+    knowledge: 0.35
+    rules: 0.30
+  dedup:
+    jaccard: 0.85
+  decay:
+    halfLifePreferenceDays: 90
+    halfLifeFactDays: 90
+    halfLifeWorkFactDays: 30
+    halfLifeTaskConclusionDays: 7
+    halfLifeLessonDays: 90
+    halfLifeEvidenceDays: 30
+  topK:
+    memory: 6
+    knowledge: 6
+    rules: 5
+    params: 8
+  timeoutMs:
+    memory: 800
+    knowledge: 1500
+    rules: 2000
+    overall: 2500
+
+reflect:
+  maxRounds: 2
+  convergeScore: 0.80
+  judge:
+    provider: ""
+    model: ""
+    temperature: 0.2
+    maxTokens: 512
+    timeoutMs: 8000
+  extract:
+    temperature: 0.1
+    maxTokens: 1024
+  totalTimeoutMs: 15000
+
+write:
+  minConfidence: 0.5
+  maxPerTurn: 3
+  rateLimit:
+    perSpacePerMinute: 10
+  deferUntilNextPrestep: true
+  queuePath: ./data/queue
+
+memory:
+  endpoint: ""
+  transport: auto
+  toolTimeoutMs: 1500
+
+observability:
+  auditPath: ./data/audit
+  metricsPath: ./data/metrics
+  level: info
+
+writeback:
+  summaryToPortal: false

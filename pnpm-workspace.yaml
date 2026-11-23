@@ -1,0 +1,4 @@
+packages:
+  - "packages/*"
+
+# LibreChat 为独立 npm 工程（非 workspace 成员），后续在 packages/portal/librechat 内独立安装

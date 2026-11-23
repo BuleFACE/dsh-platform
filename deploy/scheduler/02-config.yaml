@@ -1,0 +1,34 @@
+# 调度器非敏感配置。环境变量名对应 config loader 的 DSH__<TOPLEVEL>__KEY 覆盖约定。
+# 地址/端口/镜像全部在此注入，代码与镜像内不写死 192.168.66.10。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: scheduler-config
+  namespace: dsh-scheduler
+  labels:
+    dsh/app: scheduler
+data:
+  DSH_ENV: test
+  DSH__SERVER__HOST: 0.0.0.0
+  DSH__SERVER__PORT: "8200"
+  # k8s 客户端：incluster（SA token）| kubeconfig | kubectl
+  DSH__K8S__MODE: incluster
+  DSH__K8S__NAMESPACE: dsh-engine
+  DSH__K8S__DEPLOYMENT_NAME: warmpool
+  DSH__K8S__ENGINE_PORT: "8100"
+  # 对外可达主机（allocate 返回的 engineUrl 使用）；环境差异走配置
+  DSH__K8S__EXTERNAL_HOST: "192.168.66.10"
+  DSH__K8S__STATE_PATH: /data/scheduler-state.json
+  DSH__K8S__REVISION: phase1-v1
+  # 引擎镜像：Phase1 终验切真实引擎镜像 dsh-engine:phase1-v1（桥端口 8100，GET /healthz）。
+  # 开发期如需占位镜像可改回 warmpool-placeholder:phase1-v1，代码零改动。
+  DSH__K8S__IMAGE: 192.168.66.10:30002/myapps/dsh-engine:phase1-v1
+  # 测试 VM 与 dify/tam/weknora/zhunsheng/harbor 等其他开发栈共享，内存 request 预算已被占满；
+  # 测试 overlay 下调低 requests 仅作调度占位，limits 仍为 2C2G（base.yaml 默认 limits）。
+  # 生产 overlay 恢复默认 requests：cpu 500m / memory 512Mi。
+  DSH__K8S__CPU_REQUEST: "100m"
+  DSH__K8S__MEMORY_REQUEST: "64Mi"
+  DSH__WARM_POOL__MIN: "0"
+  DSH__WARM_POOL__MAX: "8"
+  DSH__WARM_POOL__SIZE: "8"
+  DSH__SESSION_POD__IDLE_TTL_SECONDS: "900"
