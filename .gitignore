@@ -37,3 +37,6 @@ _inbox/
 # 本地存档仓库（M2.6 段 1 本地实现；段 2 切 MinIO 后此目录不再产生）
 .archive-store/
 **/.archive-store/
+
+# 本地临时（测试/探针）
+.tmp/
