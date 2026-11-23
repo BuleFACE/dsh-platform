@@ -91,8 +91,17 @@ curl -s http://192.168.66.10:30820/v1/status \
 | 用途 | 命名空间 | 名称 | 说明 |
 |---|---|---|---|
 | 调度器服务 | `dsh-scheduler` | Deployment `scheduler`、Service `scheduler`（NodePort 30820→8200） | SA `scheduler`；PVC `scheduler-data` 挂 `/data` |
-| 暖池 | `dsh-engine` | Deployment `warmpool`（8 副本，limits 2C/2Gi） | 每实例专属 NodePort Service `warmpool-<pod后缀>`，后端 8100 |
-| 权限 | `dsh-engine` | Role `warmpool-manager` + RoleBinding | 管 deployments/pods/services/endpoints，最小权限 |
+| 暖池 | `dsh-engine` | Deployment `warmpool`（常驻 2 / 峰值 8，limits 2C/2Gi） | 每实例专属 NodePort Service `warmpool-<pod后缀>`，后端 8100 |
+| 权限 | `dsh-engine` | Role `warmpool-manager` + RoleBinding | 管 deployments、deployments/scale、pods、services、endpoints，最小权限 |
+
+### 运行基线：常驻 2 / 峰值 8（2026-11-23）
+
+测试 VM 与 dify/tam/weknora/zhunsheng/harbor 等开发栈共享内存，暖池常驻 8 个实例会长期占压资源。收尾后把**测试环境运行基线**定为 **常驻 2、峰值 8**：
+
+- `warmPool.size` 决定 Deployment 副本数，`min` 是下限，`max` 是配置上限；test 实值为 `2/8/2`，base 仍保留 `0/8/8` 供生产按容量覆写。
+- **这是资源受限下的运行基线，不是能力上限**：Phase 1 没有按需自动扩容，`max=8` 是健康检查/配置口径的峰值；需要 8 并发真机验证时，把 `MIN/SIZE` 临时拉回 8，验完再缩回 2，不把 8 当默认状态。
+- 缩/扩容一律由调度器对账循环 `ensureDeployment/scale` 完成，不手工 delete/scale Pod；因此 Role 必须授予子资源 `deployments/scale`（缺该权限 PATCH 会 403，2026-11-23 实测）。
+- TTL、draining、对账逻辑与本次基线调整无关，保持不变。
 
 ### 每实例 Service / Endpoints 设计
 
@@ -128,7 +137,7 @@ curl -s http://192.168.66.10:30820/v1/status \
 |---|---|---|---|
 | `DSH__SERVER__HOST/PORT` | `server.host/port` | `0.0.0.0` / `8200` | 监听 |
 | `DSH__TOKEN` | `token` | （Secret 注入） | `X-Scheduler-Token` |
-| `DSH__WARM_POOL__MIN/MAX/SIZE` | `warmPool.*` | `0/8/8` | 副本下限/上限/基线 |
+| `DSH__WARM_POOL__MIN/MAX/SIZE` | `warmPool.*` | base `0/8/8`；test `2/8/2` | 副本下限/上限/基线；test 常驻2/峰值8，资源受限运行基线而非能力上限 |
 | `DSH__SESSION_POD__IDLE_TTL_SECONDS` | `sessionPod.idleTtlSeconds` | `900` | 空闲回收 TTL（秒） |
 | `DSH__SESSION_POD__MAX_SESSIONS_PER_USER` | `sessionPod.maxSessionsPerUser` | `4` | 单用户并发活跃会话上限（按 `userId` 计数；未声明不计） |
 | `DSH__SESSION_POD__GLOBAL_MAX_SESSIONS` | `sessionPod.globalMaxSessions` | `8` | 全局并发活跃会话上限 |
@@ -150,12 +159,12 @@ curl -s http://192.168.66.10:30820/v1/status \
 ### 清单（`deploy/scheduler/`）
 
 - `00-namespace.yaml`：命名空间 `dsh-scheduler`、`dsh-engine`
-- `01-rbac.yaml`：SA、Role、RoleBinding（含 endpoints 权限）
-- `02-config.yaml`：调度器非敏感配置（ConfigMap）
+- `01-rbac.yaml`：SA、Role、RoleBinding（含 deployments/scale 子资源与 endpoints 权限）
+- `02-config.yaml`：调度器非敏感配置（ConfigMap；test 暖池 `2/8/2`）
 - `03-secret.yaml`：`scheduler-token`（key `token`）
 - `04-data-pvc.yaml`：状态盘 PVC 2Gi
 - `05-scheduler.yaml`：调度器 Deployment + NodePort Service
-- `warmpool-deployment.yaml`：暖池基线快照（8 副本 2C2G，含 disk-pressure 容忍，dev 兜底）
+- `warmpool-deployment.yaml`：暖池基线快照（常驻 2 副本、峰值 8、2C2G，含 disk-pressure 容忍，dev 兜底）
 - `Dockerfile`：调度器镜像，构建参数 `NODE_IMAGE` / `NPM_REGISTRY`；本地编译 dist，容器内只装 prod 依赖
 - `placeholder/`：开发期 nginx 占位镜像，`/healthz` 返回 200 JSON
 
@@ -233,7 +242,7 @@ curl -s http://192.168.66.10:30820/v1/status -H 'X-Scheduler-Token: phase1-sched
 curl -s -X POST http://192.168.66.10:30820/v1/allocate -H 'X-Scheduler-Token: phase1-scheduler-token' -H 'Content-Type: application/json' -d '{"sessionId":"sid-check"}'
 # 记录 pod 名后：
 sudo k3s kubectl delete pod <pod名> -n dsh-engine
-# 再次 allocate 同一 sessionId，pod 应变化；readyReplicas 回到 8
+# 再次 allocate 同一 sessionId，pod 应变化；readyReplicas 回到当前基线（常驻2；临时扩容时8）
 
 # 5. 重新跑取证脚本
 python scripts/k8s/warmpool_scheduler_probe.py

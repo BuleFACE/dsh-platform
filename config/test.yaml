@@ -25,6 +25,14 @@ facade:
 audit:
   allowNoAuth: true
 
+# 暖池线 test 基线：常驻 2 / 峰值 8（VM 与其它开发栈共享内存，资源受限）。
+# 这是运行基线，不是能力上限；需要 8 并发真机验证时临时把 min/size 拉回 8，验完再缩。
+# base 保持 0/8/8，生产按容量单独覆写，不继承测试基线。
+scheduler:
+  warmPool:
+    min: 2
+    size: 2
+
 # 适配器线 Phase1 E2E 覆盖（engine 段归适配器线）：
 # dsh-bridge + scheduler 直连 VM 暖池调度器；schedulerUrl 为 Phase1 测试地址。
 # 调度器 token 属凭据，不入库：本地运行请用未跟踪的 config/test.local.yaml 覆盖，

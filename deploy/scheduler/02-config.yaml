@@ -28,9 +28,11 @@ data:
   # 生产 overlay 恢复默认 requests：cpu 500m / memory 512Mi。
   DSH__K8S__CPU_REQUEST: "100m"
   DSH__K8S__MEMORY_REQUEST: "64Mi"
-  DSH__WARM_POOL__MIN: "0"
+  # 资源受限运行基线：常驻 2、峰值 8。size 决定 Deployment 副本数，min 是下限；
+  # 需要 8 并发真机验证时临时把 MIN/SIZE 拉回 8，验完再缩回 2，不把 8 当默认。
+  DSH__WARM_POOL__MIN: "2"
   DSH__WARM_POOL__MAX: "8"
-  DSH__WARM_POOL__SIZE: "8"
+  DSH__WARM_POOL__SIZE: "2"
   DSH__SESSION_POD__IDLE_TTL_SECONDS: "900"
   DSH__SESSION_POD__REAP_INTERVAL_SECONDS: "30"
   DSH__HTTP__MAX_BODY_BYTES: "1048576"

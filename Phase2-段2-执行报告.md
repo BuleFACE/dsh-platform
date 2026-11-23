@@ -2,7 +2,7 @@
 
 - 报告日期：2026-11-23（CST，VM 时钟 +08:00）
 - 测试环境：测试 VM `192.168.66.10`（Debian 13 / k3s v1.36.5，Docker 26.1.5）；本机 Windows 11 开发机
-- 环境边界：**全程未连接生产网 192.168.11.x**；未改业务代码（本段代码改动随段 1/段 2 提交入库）；未执行 git 提交/推送；未重启/部署四库既有服务
+- 环境边界：**全程未连接生产网 192.168.11.x**；段 1/段 2 代码改动随提交入库；收尾另修复调度器 `deployments/scale` 的 RBAC 与 PATCH 媒体类型缺陷（`node24-v2`），代码随本次收尾提交；未执行 git 推送；未重启/部署四库既有服务
 - 证据根目录：`D:\DoubaoRepo\DSH产品化重构\_probe\phase2\segment2\`
 - 判读口径：以真实 `kubectl` / HTTP / 构建输出为准，不以日志推断；结论分 **已验证 / 未验证 / 阻塞** 三档；Secret 值、Token、API Key 均未写入证据与本报告
 
@@ -10,9 +10,9 @@
 
 ## 1. 结论摘要
 
-**一行总体：** 段 2 暖池复测 10/10 项已验证 PASS；工作区存档在 Local 既有能力之上补出 MinIO 自建后端，单测与真机 E2E 双 Node 运行时 PASS；调度器 amd64 Node24 镜像已构建、固化进 containerd 并上线，轻量回归 PASS；arm64 镜像仅完成构建与 manifest 架构证明，未运行；**四库只完成可达性核查，未完成任何真实联调，不计 PASS**，阻塞项集中在四库服务未起 / 凭据缺失 / 镜像未导入 / 记忆路线未选型。
+**一行总体：** 段 2 暖池复测 10/10 项已验证 PASS；工作区存档在 Local 既有能力之上补出 MinIO 自建后端，单测与真机 E2E 双 Node 运行时 PASS；调度器 amd64 Node24 镜像已构建、固化进 containerd 并上线，轻量回归 PASS；收尾修复 scale 子资源 RBAC 与 PATCH 媒体类型后，暖池已由对账自动缩到常驻 2/峰值 8，PASS；arm64 镜像仅完成构建与 manifest 架构证明，未运行；**四库只完成可达性核查，未完成任何真实联调，不计 PASS**，阻塞项集中在四库服务未起 / 凭据缺失 / 镜像未导入 / 记忆路线未选型。
 
-**当前线上状态（收尾快照）：** 暖池 8/8 Running（引擎镜像 `dsh-engine:phase1-v1`，集群侧增量补 emptyDir `/workspace`）；调度器 1/1 Running（镜像 `dsh-scheduler:node24-v1`，容器内 Node v24.22.3）；`/healthz` 200 `{ok:true, ready:8, max:8}`；`/v1/status` `sessions=[] queue=[]`；根盘可用 25G / 82%，`DiskPressure=False`。
+**当前线上状态（收尾快照）：** 暖池 **2/2 Running（常驻 2 / 峰值 8）**（引擎镜像 `dsh-engine:phase1-v1`，集群侧增量补 emptyDir `/workspace`）；调度器 1/1 Running（镜像 `dsh-scheduler:node24-v2`，容器内 Node v24.22.3）；`/healthz` 200 `{ok:true, ready:2, max:8}`；`/v1/status` `min=2 max=8 ready=2`、`sessions=[] queue=[]`；根盘可用 25G / 82%，`DiskPressure=False`。
 
 | 工作项 | 结论 | 档位 | 主要依据 |
 |---|---|---|---|
@@ -20,6 +20,7 @@
 | 工作区存档：LocalArchiveStore 既有；MinIO 自建后端 + 零依赖 SigV4 + archive/restore/artifact E2E | 代码、单测、真机 E2E 已验证；生产化（高可用 / secretRef 解析 / 离线打包）未验证 | 已验证（局部）+ 残余风险 | `minio/minio-archive-receipt.md`、`minio/e2e-node22.txt`、`minio/e2e-node24.txt` |
 | 四库可达性（WeKnora / 准绳 zs / dsh-mnemon / mem0 / TAM） | 部分可达、不可达、未部署三类并存；**未发任何写请求，未真实联调** | 阻塞 | `fourlib-reachability/receipt.md`（§1 矩阵） |
 | 调度器 Node24 amd64 | 构建 → 导入 containerd → 上线 → allocate/release 回归，全部通过 | 已验证 | `scheduler-node24/receipt.md` §7、`deploy-rollout-evidence.txt` |
+| 收尾缩容至常驻 2 / 峰值 8 | 修复 RBAC `deployments/scale` 与 PATCH 媒体类型 415 后，对账自动 8→2；`ready=2 max=8`，回收 6 Pod、RSS 释放 425.1 MB，MinIO/其他服务无影响 | 已验证 | `scale-down/receipt.md`、`scale-down/status.json`、`scale-down/step22-scale.txt`、`scale-down/step23-verify.txt` |
 | 调度器 arm64 | 构建成功，manifest/config blob 证明 `architecture=arm64`；**未导入 containerd、未在 x86 运行** | 未验证（运行时） | `scheduler-node24/arm64-manifest-proof.txt`、`build-arm64.log` |
 | 本地质量门 | 5 包合计 **247 pass / 1 环境门控 skip**；platform-core 在 Node 22 与 Node 24 双运行时均 163 pass + 1 skip；lint/build exit 0 | 已验证 | `final-gate.txt`、`minio/node22-test.txt`、`minio/node24-test.txt` |
 
@@ -90,6 +91,23 @@
 - 线上 scheduler `phase1-v1` 构建：`/v1/status` **无 `instances` 数组**；allocate 响应 **无 `workspaceGeneration` 字段**（源码 HEAD 已有）；复测 Pod 集合改由 `kubectl` 列表取得。结论以线上实测输出为准，不按仓库字段推断线上行为。
 - 两次早期尝试转录保留备查、**不作为验收依据**：首次 TTL 尝试（`step2b-ttl-release.txt`）调度器重启后首个 POST allocate 超时 `curl(28)`，会话未建成；修正版 `step2b-fix-ttl-release.txt` 加静置窗口与重试后通过。首次迁移尝试（`step2a-retest.txt`）在对账摘除死 Pod 前重分配，粘滞到已死 Pod；修正版 `step2a-fix.txt` 等待对账摘除后再迁移。
 - 证据 B 诚实备注：标记内 `rand=` 字段为空——容器内 `dash` 不展开 `$RANDOM`；唯一性由 sessionId + `epoch=1795408133` + sha256 保证，未伪造内容或哈希。
+
+### 3.4 收尾缩容：8 → 常驻 2（峰值 8）
+
+| 项 | 缩前 | 缩后 | 证据 |
+|---|---|---|---|
+| 暖池 ready | 8/8 | **2/2** | `scale-down/baseline3.json`、`scale3.json` |
+| `/healthz` | 200 `ready=8 max=8` | **200 `ready=2 max=8`** | `verify3.json` |
+| `/v1/status` pool | `min=0 max=8 ready=8` | **`min=2 max=8 ready=2`** | 同上 |
+| 暖池 Pod | 8 个：`7h4nt/hp442/k26p9/lj4ls/pw9df/vk9kj/vn49r/zp7lv` | 2 个：**`lj4ls/pw9df`**；回收 6 个：`7h4nt/hp442/k26p9/vk9kj/vn49r/zp7lv` | `step22-scale.txt` |
+| PID1 RSS 合计 | 567.8 MB | 142.7 MB | `baseline3.json`、`verify3.json` |
+| RSS 释放 | — | **425.1 MB**（free 口径 used −264 MB / available +264 MB，含缓存波动，仅辅助） | 同上 |
+| 调度器 | 1/1，`pool=0/8/8` | **1/1 RESTARTS=0，`pool=2/8/2`** | `step23-verify.txt` |
+| MinIO / 其他服务 | 200；dify 15 / harbor 8 / tam 3 / weknora 5 / zhunsheng 5 / dsh-registry 3 / kube-system 5 / portainer 1 / dsh 1 | **不变，无新增重启** | 同上 |
+
+- 缩容由调度器对账 `scaleDeployment` 完成，Deployment 事件 `ScalingReplicaSet ... from 8 to 2`；**未手工 delete/scale Pod**，TTL=900、draining、对账逻辑未改。
+- 收尾暴露并修复两个 scale 链路缺陷：① Role `warmpool-manager` 只有 `deployments`、缺子资源 `deployments/scale`，PATCH 403；② `rest-client.ts` 对 scale 子资源发 `application/json`，apiserver 415，改为 `application/merge-patch+json` 后成功。修复前后各回滚一次到 8/8，未造成业务影响。
+- **口径说明：** `warmPool.size` 决定 Deployment 副本数，`min` 是下限，`max` 是配置上限；Phase 1 **没有按需自动扩容**，`max=8` 是健康检查/配置口径的峰值。需要 8 并发真机验证时，临时把 `MIN/SIZE` 拉回 8，验完再缩回 2；**常驻 2/峰值 8 是资源受限下的运行基线，不是能力上限**。
 
 ---
 
@@ -216,6 +234,16 @@ E2E 覆盖：归档第 1 代 → 列表 `[1]` 完整 → 清空工作区后恢�
 - containerd 同时保留：`node24-v1`（当前生效，180.2 MiB amd64，`sha256:c4031877...`）与 `phase1-v1`（176.6 MiB amd64，`sha256:f8ec036ea10e92a26d3d6c5dc29c249211e4567e95aaf1de2825adaf84f88585`，**保留可回滚**）。
 - 上线后观察 2m20s：无 CrashLoop、无健康失败、无重启；**未回滚**，保留新镜像。
 - 偏差与未做项：Docker Hub 直连基础层停滞（57.42MB 主层卡在 0B 约 6 分钟），绕行 `docker.m.daocloud.io` 镜像站预拉并 retag，digest 与原定 Docker Hub 清单一致；arm64 未导入 containerd；未做容器内调度器全量启动冒烟（镜像内 `DSH_ENV=test` 且 `externalHost` 由环境注入，脱离集群启动会被既有启动守卫 fail-fast，不构成有效用例；运行时版本与架构已分别核验）。
+
+### 6.5 收尾镜像 node24-v2（scale 修复）
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| 代码修复 | `packages/scheduler/src/k8s/rest-client.ts`：`request()` 支持 contentType；`scaleDeployment()` PATCH 改 `application/merge-patch+json` | 本地 lint/build 0、39/39 pass |
+| 镜像 | `192.168.66.10:30002/myapps/dsh-scheduler:node24-v2`，docker ID `27d11a33f9de`（183MB），containerd digest `sha256:1b51966f…450455`（180.2 MiB amd64），Node v24.22.3 | `scale-down/step18b-build.txt`、`step20-import.txt` |
+| 上线 | Deployment 切到 v2，1/1 RESTARTS=0；随后 ConfigMap `2/8/2`，对账自动缩到 2/2 | `step21-deploy-baseline.txt`、`step22-scale.txt` |
+| 回滚留存 | 旧 `node24-v1` 保留；回滚路径 `set image` 回 v1 + ConfigMap `0/8/8` | `step23-verify.txt` |
+| 构建坑 | corepack 默认源拉 pnpm 被阻断，构建上下文 Dockerfile 注入 `COREPACK_NPM_REGISTRY=${NPM_REGISTRY}` 走 npmmirror；仓库源码未改此构建逻辑 | `step18b-build.txt` |
 
 ---
 

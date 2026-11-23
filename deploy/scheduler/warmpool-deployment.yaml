@@ -1,6 +1,7 @@
 # 暖池 Deployment 参考快照（dsh-engine 命名空间）。
 # 实际资源由调度器对账循环按配置 ensure（创建/升级/扩缩容）；本清单作为基线快照与审计对照，
-# 含 8 副本、2C2G 限额、修订注解 dsh/revision。资源变更优先改调度器配置，不要直接 edit 集群资源。
+# 常驻 2 副本（资源受限运行基线，峰值 8 由调度器配置临时扩）、2C2G 限额、修订注解 dsh/revision。
+# 资源变更优先改调度器配置，不要直接 edit 集群资源。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -10,7 +11,7 @@ metadata:
     app: warmpool
     dsh/pool: warm
 spec:
-  replicas: 8
+  replicas: 2
   selector:
     matchLabels:
       app: warmpool

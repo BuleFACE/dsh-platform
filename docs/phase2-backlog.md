@@ -164,3 +164,4 @@
 9. **镜像供应链离线固化（硬约束，承接 `docs/engine-image-v1.md` §9.8 / §9.9）**：镜像必须本地固化 / 离线导入，禁止依赖 30002 可用；GC / 重启前核对 `k3s ctr -n k8s.io images ls`；构建 / 导入后镜像 ID 与 tag 记入发布清单，禁止只留 docker daemon 一份；清理大镜像前先查共享层引用与 pin 容器。`dsh/minio:local` 与 zs 镜像的生产离线打包另议。
 10. **仓库适配器缺口（待补）**：knowledge / rule / param 远端适配器代码与配置键尚未落地；fourlib 当前为内存 `MemoryFourLibProvider`。即使对应服务起来，无适配器接入点。本段未发任何 POST / 写入，写通路字段未核对。
 11. **既有安全批次（对外前需完成，承接 §4.4 与 CodeReview-Phase1 I-11）**：facade Bearer 鉴权（`facade.apiKey`）与调度器 token 已落地，非 local 空值拒绝启动；但 SSO 未实接、`userId` 仍由客户端传入可伪造，适配器 `X-Adapter-Token` 当前未设。需对接门户 SSO / 会话身份绑定、服务端派生 userId、补适配器 token；完成前不要把平台暴露到局域网 / 对外演示，本地单机自用不受限。
+12. **暖池按需自动扩容未实现（设计缺口，待拍板）**：`warmPool.size` 决定 Deployment 副本数，`max` 仅用于 `/healthz` 与配置上限，allocate 在空闲实例不足时只排队/429，**不会自动从 2 扩到 8**。当前“常驻2/峰值8”的峰值靠临时把 `MIN/SIZE` 拉回 8、验完再缩；若要求按队列水位自动突发，需新增扩容/回收逻辑，属调度器行为变更，不在本次缩容范围。证据：`scale-down/step23-verify.txt`、`scale-down/receipt.md`。

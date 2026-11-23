@@ -100,7 +100,12 @@ export class RestK8sClient implements K8sClient {
     this.creds = mode === 'incluster' ? loadInclusterCreds() : loadKubeconfigCreds(kubeconfigPath);
   }
 
-  private request<T>(method: string, pathname: string, body?: unknown): Promise<T> {
+  private request<T>(
+    method: string,
+    pathname: string,
+    body?: unknown,
+    contentType = 'application/json',
+  ): Promise<T> {
     return new Promise((resolve, reject) => {
       const url = new URL(`${this.creds.server}${pathname}`);
       const payload = body === undefined ? undefined : JSON.stringify(body);
@@ -114,7 +119,7 @@ export class RestK8sClient implements K8sClient {
           rejectUnauthorized: this.creds.ca !== null,
           headers: {
             Authorization: `Bearer ${this.creds.token}`,
-            ...(payload ? { 'Content-Type': 'application/json' } : {}),
+            ...(payload ? { 'Content-Type': contentType } : {}),
             ...(payload ? { 'Content-Length': Buffer.byteLength(payload) } : {}),
           },
         },
@@ -207,10 +212,12 @@ export class RestK8sClient implements K8sClient {
   }
 
   async scaleDeployment(namespace: string, name: string, replicas: number): Promise<void> {
+    // scale 子资源只接受 PATCH 媒体类型；用 application/json 会被 apiserver 以 415 拒绝。
     await this.request(
       'PATCH',
       `/apis/apps/v1/namespaces/${namespace}/deployments/${name}/scale`,
       { spec: { replicas } },
+      'application/merge-patch+json',
     );
   }
 

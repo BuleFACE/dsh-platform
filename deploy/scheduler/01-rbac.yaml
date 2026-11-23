@@ -17,7 +17,9 @@ metadata:
     dsh/app: scheduler
 rules:
   - apiGroups: ["apps"]
-    resources: ["deployments"]
+    # deployments/scale 是 Deployment 的 scale 子资源；对账缩容/扩容走 PATCH scale，
+    # 只授权 deployments 会 403（2026-11-23 VM 实测）。
+    resources: ["deployments", "deployments/scale"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]
   - apiGroups: [""]
     resources: ["pods"]
