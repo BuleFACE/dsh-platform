@@ -93,11 +93,19 @@ export class LocalArchiveStore implements ArchiveStore {
     const dir = this.genDir(sessionId);
     if (!existsSync(dir)) return [];
 
+    // prune 墓碑：删除被环境拦截时清单被 rename 为 `.manifest.json.pruned`（或写同名侧车），
+    // 命中墓碑的代不得再出现在列表中。
+    const tombstoned = new Set<number>();
+    for (const file of readdirSync(dir).filter((f) => f.endsWith('.manifest.json.pruned'))) {
+      const generation = Number(file.replace(/\.manifest\.json\.pruned$/u, ''));
+      if (Number.isInteger(generation)) tombstoned.add(generation);
+    }
+
     const byGeneration = new Map<number, ArchiveManifest>();
     const manifestFiles = readdirSync(dir).filter((f) => f.endsWith('.manifest.json'));
     for (const file of manifestFiles) {
       const generation = Number(file.replace(/\.manifest\.json$/u, ''));
-      if (!Number.isInteger(generation)) continue;
+      if (!Number.isInteger(generation) || tombstoned.has(generation)) continue;
       try {
         const manifest = JSON.parse(readFileSync(path.join(dir, file), 'utf8')) as ArchiveManifest;
         byGeneration.set(generation, manifest);
@@ -111,7 +119,7 @@ export class LocalArchiveStore implements ArchiveStore {
     const payloadFiles = readdirSync(dir).filter((f) => f.endsWith('.tar.zst'));
     for (const file of payloadFiles) {
       const generation = Number(file.replace(/\.tar\.zst$/u, ''));
-      if (!Number.isInteger(generation)) continue;
+      if (!Number.isInteger(generation) || tombstoned.has(generation)) continue;
       if (!byGeneration.has(generation)) {
         byGeneration.set(generation, this.synthesizeIncomplete(sessionId, generation));
       }
@@ -158,8 +166,45 @@ export class LocalArchiveStore implements ArchiveStore {
     if (generations.length <= retain) return;
     const stale = generations.slice(0, generations.length - retain);
     for (const gen of stale) {
-      rmSync(this.payloadPath(sessionId, gen.generation), { force: true });
-      rmSync(this.manifestPath(sessionId, gen.generation), { force: true });
+      this.pruneOne(sessionId, gen.generation);
+    }
+  }
+
+  /**
+   * 移除一代存档，尽力而为、不向调用方抛删除错误：
+   * 1) 先 `rmSync(force)` 物理删除（生产 Linux 正常路径）；
+   * 2) 删除被环境拦截（不抛错但文件仍在）：清单 rename 为 `<gen>.manifest.json.pruned` 墓碑，
+   *    载荷 rename 为 `<gen>.tar.zst.orphan` 孤儿，使 `listGenerations` / `readGeneration`
+   *    不再识别原名；
+   * 3) rename 也失败：尽力写墓碑侧车，`listGenerations` 按墓碑跳过该代。
+   */
+  private pruneOne(sessionId: string, generation: number): void {
+    const manifestFile = this.manifestPath(sessionId, generation);
+    const payloadFile = this.payloadPath(sessionId, generation);
+
+    rmSync(payloadFile, { force: true });
+    rmSync(manifestFile, { force: true });
+
+    if (existsSync(manifestFile)) {
+      const tombstone = `${manifestFile}.pruned`;
+      try {
+        renameSync(manifestFile, tombstone);
+      } catch {
+        try {
+          writeFileSync(tombstone, '', 'utf8');
+        } catch {
+          // 墓碑也写不进：放弃，不抛
+        }
+      }
+    }
+
+    if (existsSync(payloadFile)) {
+      const orphan = `${payloadFile}.orphan`;
+      try {
+        renameSync(payloadFile, orphan);
+      } catch {
+        // 载荷离场失败：清单隐藏后 readGeneration 不会再读到；不抛
+      }
     }
   }
 
