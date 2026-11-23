@@ -53,7 +53,17 @@ export interface PlatformConfig {
     warnings: string[];
   };
   archive: {
-    store: { type: 'local' | 'minio'; localPath: string };
+    store: {
+      type: 'local' | 'minio';
+      localPath: string;
+      endpoint: string;
+      bucket: string;
+      accessKey: string;
+      secretKey: string;
+      secretRef: string;
+      region: string;
+      prefix: string;
+    };
     maxArchiveBytes: number;
     retainedGenerations: number;
     workspaceRoot: string;
@@ -313,6 +323,13 @@ function validate(cfg: Plain): PlatformConfig {
     throw new ConfigError(`archive.store.type 非法：${storeType}（允许 local | minio）`);
   }
   const archiveLocalPath = String(lookup(storeRaw, 'localPath') ?? './.archive-store');
+  const archiveEndpoint = String(lookup(storeRaw, 'endpoint') ?? '');
+  const archiveBucket = String(lookup(storeRaw, 'bucket') ?? '');
+  const archiveAccessKey = String(lookup(storeRaw, 'accessKey') ?? '');
+  const archiveSecretKey = String(lookup(storeRaw, 'secretKey') ?? '');
+  const archiveSecretRef = String(lookup(storeRaw, 'secretRef') ?? '');
+  const archiveRegion = String(lookup(storeRaw, 'region') ?? 'us-east-1');
+  const archivePrefix = String(lookup(storeRaw, 'prefix') ?? '');
   const maxArchiveBytes = positiveInt(
     lookup(archiveRaw, 'maxArchiveBytes'),
     200 * 1024 * 1024,
@@ -338,6 +355,28 @@ function validate(cfg: Plain): PlatformConfig {
       );
     }
     archiveWarnings.push('archive.internalToken 为空，internal 存档端点鉴权未启用（local 开发环境）；禁止用于生产环境');
+  }
+
+  // MinIO 后端守卫：type=minio 必须具备 endpoint/bucket 与凭据（内联 AK/SK 或 secretRef）；
+  // 非 local 缺失拒绝启动，local 允许占位但打 WARN。base/test 不留真实值，只走 DSH__ARCHIVE__STORE__* 注入。
+  if (storeType === 'minio') {
+    const missing: string[] = [];
+    if (!archiveEndpoint.trim()) missing.push('endpoint');
+    if (!archiveBucket.trim()) missing.push('bucket');
+    const hasInlineCredentials = archiveAccessKey.trim() !== '' && archiveSecretKey.trim() !== '';
+    if (!hasInlineCredentials && archiveSecretRef.trim() === '') {
+      missing.push('accessKey/secretKey 或 secretRef');
+    }
+    if (missing.length > 0) {
+      if (facadeEnvName !== 'local') {
+        throw new ConfigError(
+          `archive.store(minio) 缺少 ${missing.join('、')}；非 local 环境必须经 DSH__ARCHIVE__STORE__ENDPOINT/BUCKET/ACCESSKEY/SECRETKEY（或 SECRETREF）注入`,
+        );
+      }
+      archiveWarnings.push(
+        `archive.store(minio) 缺少 ${missing.join('、')}，MinIO 后端未完整配置（local 联调占位）；禁止用于生产环境`,
+      );
+    }
   }
 
   // 审计鉴权守卫：非 local 环境 token 为空必须拒绝启动，除非显式 allowNoAuth 逃生舱；
@@ -424,7 +463,17 @@ function validate(cfg: Plain): PlatformConfig {
       warnings: mcpWarnings,
     },
     archive: {
-      store: { type: storeType as 'local' | 'minio', localPath: archiveLocalPath },
+      store: {
+        type: storeType as 'local' | 'minio',
+        localPath: archiveLocalPath,
+        endpoint: archiveEndpoint,
+        bucket: archiveBucket,
+        accessKey: archiveAccessKey,
+        secretKey: archiveSecretKey,
+        secretRef: archiveSecretRef,
+        region: archiveRegion,
+        prefix: archivePrefix,
+      },
       maxArchiveBytes,
       retainedGenerations,
       workspaceRoot: archiveWorkspaceRoot,

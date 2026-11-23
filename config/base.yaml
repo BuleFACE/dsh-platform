@@ -138,6 +138,15 @@ archive:
     # local（本地磁盘）| minio（对象存储，段 2 落地）
     type: local
     localPath: ./.archive-store
+    # MinIO 字段：type=minio 时生效；base 留空，真实值只走环境变量
+    # DSH__ARCHIVE__STORE__ENDPOINT / BUCKET / ACCESSKEY / SECRETKEY（或 SECRETREF），禁止入库。
+    endpoint: ""
+    bucket: ""
+    accessKey: ""
+    secretKey: ""
+    secretRef: ""
+    region: us-east-1
+    prefix: ""
   # 单代归档包大小上限（字节，默认 200MB）
   maxArchiveBytes: 209715200
   # 每会话保留的归档代数

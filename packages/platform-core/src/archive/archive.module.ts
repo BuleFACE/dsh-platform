@@ -1,32 +1,47 @@
 import { Module } from '@nestjs/common';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
+import type { ArchiveStore } from './archive.types.js';
 import { LocalArchiveStore } from './local-archive-store.js';
+import { MinioArchiveStore } from './minio-archive-store.js';
 import { WorkspaceArchiveService } from './workspace-archive.service.js';
 import { ArchiveController } from './archive.controller.js';
-import { ARCHIVE_INTERNAL_TOKEN } from './archive.tokens.js';
+import { ARCHIVE_INTERNAL_TOKEN, ARCHIVE_STORE } from './archive.tokens.js';
 
 /**
- * 存档模块（M2.6，段 1）。
+ * 存档模块（M2.6，段 1 本地实现 + 段 2 MinIO 实现）。
  *
- * 可调值统一由 `PLATFORM_CONFIG.archive` 注入（store 类型/本地路径/字节上限/保留代数/
- * 工作区与状态根/internal token），模块自身不读 process.env；环境差异全走 config overlay
- * 与 DSH__<SECTION>__<KEY> 覆盖。段 2 接 MinIO 时：替换 LocalArchiveStore 为远端实现，
- * 端口与控制器不变。
+ * 可调值统一由 `PLATFORM_CONFIG.archive` 注入（store 类型/本地路径/MinIO 端点凭据/字节上限/
+ * 保留代数/工作区与状态根/internal token），模块自身不读 process.env；环境差异全走 config overlay
+ * 与 DSH__<SECTION>__<KEY> 覆盖。store 工厂按 `archive.store.type` 选择 Local / MinIO，
+ * 端口（ArchiveStore）与控制器不变。
  */
 @Module({
   controllers: [ArchiveController],
   providers: [
     {
-      provide: LocalArchiveStore,
+      provide: ARCHIVE_STORE,
       inject: [PLATFORM_CONFIG],
-      useFactory: (config: PlatformConfig) =>
-        new LocalArchiveStore({ root: config.archive.store.localPath }),
+      useFactory: (config: PlatformConfig): ArchiveStore => {
+        const storeCfg = config.archive.store;
+        if (storeCfg.type === 'minio') {
+          return new MinioArchiveStore({
+            endpoint: storeCfg.endpoint,
+            bucket: storeCfg.bucket,
+            accessKey: storeCfg.accessKey,
+            secretKey: storeCfg.secretKey,
+            secretRef: storeCfg.secretRef,
+            region: storeCfg.region,
+            prefix: storeCfg.prefix,
+          });
+        }
+        return new LocalArchiveStore({ root: storeCfg.localPath });
+      },
     },
     {
       provide: WorkspaceArchiveService,
-      inject: [LocalArchiveStore, PLATFORM_CONFIG],
-      useFactory: (store: LocalArchiveStore, config: PlatformConfig) =>
+      inject: [ARCHIVE_STORE, PLATFORM_CONFIG],
+      useFactory: (store: ArchiveStore, config: PlatformConfig) =>
         new WorkspaceArchiveService({
           workspaceRoot: config.archive.workspaceRoot,
           stateRoot: config.archive.stateRoot,
@@ -41,6 +56,6 @@ import { ARCHIVE_INTERNAL_TOKEN } from './archive.tokens.js';
       useFactory: (config: PlatformConfig) => config.archive.internalToken,
     },
   ],
-  exports: [WorkspaceArchiveService, LocalArchiveStore],
+  exports: [WorkspaceArchiveService, ARCHIVE_STORE],
 })
 export class ArchiveModule {}

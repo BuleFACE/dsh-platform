@@ -334,6 +334,68 @@ audit:
     expect(() => loadConfig({ configDir: bad, env: 'local' })).toThrow(ConfigError);
   });
 
+  it('minio 非 local 缺 endpoint/bucket/凭据 → 启动拒绝', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\narchive: { store: { type: minio } }',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(ConfigError);
+  });
+
+  it('minio 非 local 配齐 endpoint/bucket/AK/SK → 字段映射生效', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml':
+        'app: { env: prod }\narchive: { store: { type: minio, endpoint: "http://10.0.0.2:9000", bucket: dsh-archive, accessKey: ak, secretKey: sk } }',
+    });
+    const cfg = loadConfig({ configDir: dir, env: 'prod' });
+    expect(cfg.archive.store).toMatchObject({
+      type: 'minio',
+      endpoint: 'http://10.0.0.2:9000',
+      bucket: 'dsh-archive',
+      accessKey: 'ak',
+      secretKey: 'sk',
+      region: 'us-east-1',
+      prefix: '',
+    });
+  });
+
+  it('minio 凭据可走 secretRef 占位（非 local 放行）；env 覆盖注入 store 字段', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\narchive: { store: { type: minio, endpoint: "http://10.0.0.2:9000", bucket: dsh-archive, secretRef: "k8s-secret/minio" } }',
+    });
+    const cfg = loadConfig({ configDir: dir, env: 'prod' });
+    expect(cfg.archive.store.secretRef).toBe('k8s-secret/minio');
+
+    const envDir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\narchive: { store: { type: minio } }',
+    });
+    const fromEnv = loadConfig({
+      configDir: envDir,
+      env: 'local',
+      envVars: {
+        DSH__ARCHIVE__STORE__ENDPOINT: 'http://10.0.0.3:9000',
+        DSH__ARCHIVE__STORE__BUCKET: 'env-bucket',
+        DSH__ARCHIVE__STORE__ACCESSKEY: 'env-ak',
+        DSH__ARCHIVE__STORE__SECRETKEY: 'env-sk',
+      },
+    });
+    expect(fromEnv.archive.store.endpoint).toBe('http://10.0.0.3:9000');
+    expect(fromEnv.archive.store.bucket).toBe('env-bucket');
+    expect(fromEnv.archive.store.accessKey).toBe('env-ak');
+  });
+
+  it('minio local 缺字段 → 不拒绝，产出 WARN', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\narchive: { store: { type: minio } }',
+    });
+    const cfg = loadConfig({ configDir: dir, env: 'local' });
+    expect(cfg.archive.warnings.join('\n')).toContain('minio');
+  });
+
   it('mcp 白名单非空数组 + ttlMs 正整数校验', () => {
     const empty = writeConfigDir({
       'base.yaml': BASE,
