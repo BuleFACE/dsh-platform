@@ -46,13 +46,15 @@ cd packages/portal/librechat && git checkout 4700c44
 |---|---|
 | 仓库 | `https://gitee.com/bulefacehub/librechat-dsh`（私有） |
 | 默认分支 | `main` |
-| 基线提交 | `1fd506a28218c20661e5a247187df6e28956ad33` |
-| 内容 | 受跟踪文件 8343 个、约 97MB（`dist/`、`node_modules/` 由上游 `.gitignore` 排除） |
+| 基线提交 | `cff80f1`（`feat(dsh): 门户二开配置入库`）；其父为 `1fd506a`（基线快照） |
+| 内容 | 受跟踪文件 8343 + `librechat.yaml`，约 97MB（`dist/`、`node_modules/` 由上游 `.gitignore` 排除） |
 | 克隆 | `git clone https://gitee.com/bulefacehub/librechat-dsh.git packages/portal/librechat` |
 
-**库形态说明（重要）**：本地是 `depth=1` 的浅克隆，Gitee 拒绝浅仓库推送，且经 `ghproxy`
-补全上游历史超时，因此该库以**单提交基线快照**形式建立（无父提交，内容即 `4700c44` 的工作树 +
-二开改动）。要恢复与上游的合并能力，在本地执行：
+**库形态说明（重要）**：本地目录是 `depth=1` 的浅克隆，Gitee 拒绝浅仓库推送，经 `ghproxy`
+补全上游历史又超时，因此远端是**独立快照线**（根提交 `1fd506a` 无父提交，内容为 `4700c44`
+的工作树 + 二开改动；`cff80f1` 在其上补入 `librechat.yaml`）。本地工作目录仍挂在上游浅克隆上，
+**不要从本地直接 `git push` 到这个库**（会因 shallow 被拒）；后续要在这个库上继续开发，请
+从 Gitee 重新克隆一份，或先在本地补全上游历史：
 
 ```bash
 git remote add upstream https://ghproxy.net/https://github.com/danny-avila/LibreChat.git
@@ -60,8 +62,9 @@ git fetch --unshallow upstream      # 网络允许时补全历史
 git checkout -b merge-base <上游提交>  # 之后正常 merge upstream/main
 ```
 
-二开改动已随库提交：`librechat.yaml` 三层配置、custom endpoint 指向 DSH facade、依赖锁定
-（`api/package.json`、`packages/api/package.json`、`package-lock.json`）、`vendor/sheetjs-ce-0.20.3.tgz`。
+二开改动已随库提交：`librechat.yaml`（三层配置 + custom endpoint 指向 DSH facade）、
+依赖锁定（`api/package.json`、`packages/api/package.json`、`package-lock.json`）、
+`vendor/sheetjs-ce-0.20.3.tgz`。
 
 主仓库（`dsh-platform`）不再用 gitlink 指向该目录：原索引里躺着一个 `160000 4700c44` 的
 gitlink 却没有 `.gitmodules`，克隆端拿不到内容，属半坏引用，已移除；门户版本一律以本节的
