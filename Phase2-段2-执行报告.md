@@ -2,7 +2,7 @@
 
 - 报告日期：2026-11-23（CST，VM 时钟 +08:00）
 - 测试环境：测试 VM `192.168.66.10`（Debian 13 / k3s v1.36.5，Docker 26.1.5）；本机 Windows 11 开发机
-- 环境边界：**全程未连接生产网 192.168.11.x**；段 1/段 2 代码改动随提交入库；收尾另修复调度器 `deployments/scale` 的 RBAC 与 PATCH 媒体类型缺陷（`node24-v2`），代码随本次收尾提交；未执行 git 推送；未重启/部署四库既有服务
+- 环境边界：**全程未连接生产网 192.168.11.x**；段 1/段 2 代码改动已入库；收尾另修复调度器 `deployments/scale` 的 RBAC 与 PATCH 媒体类型缺陷（`node24-v2`），随本次收尾提交入库并 push；未重启/部署四库既有服务；Secret 值、Token、API Key 均未写入证据与本报告
 - 证据根目录：`D:\DoubaoRepo\DSH产品化重构\_probe\phase2\segment2\`
 - 判读口径：以真实 `kubectl` / HTTP / 构建输出为准，不以日志推断；结论分 **已验证 / 未验证 / 阻塞** 三档；Secret 值、Token、API Key 均未写入证据与本报告
 
@@ -231,7 +231,7 @@ E2E 覆盖：归档第 1 代 → 列表 `[1]` 完整 → 清空工作区后恢�
 
 ### 6.4 镜像留存与回滚
 
-- containerd 同时保留：`node24-v1`（当前生效，180.2 MiB amd64，`sha256:c4031877...`）与 `phase1-v1`（176.6 MiB amd64，`sha256:f8ec036ea10e92a26d3d6c5dc29c249211e4567e95aaf1de2825adaf84f88585`，**保留可回滚**）。
+- containerd 同时保留：`node24-v2`（当前生效，180.2 MiB amd64，`sha256:1b51966f...450455`）、`node24-v1`（180.2 MiB，`sha256:c4031877...`，保留可回滚）与 `phase1-v1`（176.6 MiB amd64，`sha256:f8ec036ea10e92a26d3d6c5dc29c249211e4567e95aaf1de2825adaf84f88585`，**保留可回滚**）。
 - 上线后观察 2m20s：无 CrashLoop、无健康失败、无重启；**未回滚**，保留新镜像。
 - 偏差与未做项：Docker Hub 直连基础层停滞（57.42MB 主层卡在 0B 约 6 分钟），绕行 `docker.m.daocloud.io` 镜像站预拉并 retag，digest 与原定 Docker Hub 清单一致；arm64 未导入 containerd；未做容器内调度器全量启动冒烟（镜像内 `DSH_ENV=test` 且 `externalHost` 由环境注入，脱离集群启动会被既有启动守卫 fail-fast，不构成有效用例；运行时版本与架构已分别核验）。
 
