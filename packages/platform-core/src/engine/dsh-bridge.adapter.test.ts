@@ -320,6 +320,49 @@ describe('DshBridgeAdapter（fake 桥，不联网）', () => {
     });
   });
 
+  it('BLK-10：resolve 成功但桥 open 非 2xx → best-effort release 恰好一次，原错误不被 release 失败覆盖，registry 回基线', async () => {
+    let resolveCalls = 0;
+    let releaseCalls = 0;
+    const resolver: EngineResolver = {
+      kind: 'scheduler',
+      async resolve() {
+        resolveCalls += 1;
+        return { engineUrl: bridge500.url };
+      },
+      async release() {
+        releaseCalls += 1;
+        throw new Error('release endpoint down'); // release 失败不得覆盖原始 open 错误
+      },
+      async markBusy() {},
+    };
+    const bridge500 = await startScripted(() => ({
+      status: 500,
+      body: { error: { code: 'INTERNAL', message: 'boom' } },
+    }));
+    const adapter = new DshBridgeAdapter(
+      { baseUrl: bridge500.url, timeoutMs: 500, idleTimeoutMs: 100, workspaceRoot: '/workspace', paths: PATHS },
+      resolver,
+    );
+
+    await expect(adapter.openSession({ userId: 'u-1' })).rejects.toMatchObject({
+      code: 'ENGINE_UNAVAILABLE',
+      retryable: true,
+    });
+    expect(resolveCalls).toBe(1);
+    expect(releaseCalls).toBe(1); // release 恰好一次
+
+    // registry 失败路径未登记：关闭失败句柄幂等空操作，不再二次 release
+    const failedHandle: SessionHandle = {
+      sessionId: 's-rolled-back',
+      engineRef: 'mock://x',
+      userId: 'u-1',
+      status: 'ready',
+      createdAt: new Date().toISOString(),
+    };
+    await adapter.closeSession(failedHandle);
+    expect(releaseCalls).toBe(1);
+  });
+
   it('桥不可达时抛 ENGINE_UNAVAILABLE（retryable）', async () => {
     const adapter = new DshBridgeAdapter(
       { baseUrl: 'http://127.0.0.1:1', timeoutMs: 500, idleTimeoutMs: 100, workspaceRoot: '/workspace', paths: PATHS },

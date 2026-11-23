@@ -179,7 +179,10 @@ export class RestK8sClient implements K8sClient {
             spec: {
               containers: Array<{
                 image: string;
-                resources?: { requests?: { cpu?: string; memory?: string } };
+                resources?: {
+                  requests?: { cpu?: string; memory?: string };
+                  limits?: { cpu?: string; memory?: string };
+                };
               }>;
             };
           };
@@ -194,6 +197,8 @@ export class RestK8sClient implements K8sClient {
         revision: String(res.spec.template.metadata.annotations?.['dsh/revision'] ?? ''),
         cpuRequest: String(container?.resources?.requests?.cpu ?? ''),
         memoryRequest: String(container?.resources?.requests?.memory ?? ''),
+        cpuLimit: String(container?.resources?.limits?.cpu ?? ''),
+        memoryLimit: String(container?.resources?.limits?.memory ?? ''),
       };
     } catch (err) {
       if (err instanceof K8sError && err.status === 404) return null;

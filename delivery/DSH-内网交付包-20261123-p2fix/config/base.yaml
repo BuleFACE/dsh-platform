@@ -1,0 +1,182 @@
+# 基础层：所有环境共用，不含任何环境专属地址/端口
+app:
+  name: dsh-platform
+  env: base
+
+server:
+  host: 0.0.0.0
+  port: 3100
+  # 反向代理前缀，便于内网多路径挂载
+  basePath: ""
+
+logging:
+  level: info
+
+engine:
+  # 适配器类型：mock（本地造假引擎）| dsh-bridge（引擎 Pod 内桥）
+  adapter: mock
+  # 引擎解析：static（直接用 baseUrl）| scheduler（调度器 allocate/release）
+  resolver: static
+  baseUrl: http://127.0.0.1:8100
+  schedulerUrl: http://127.0.0.1:8200
+  schedulerToken: ""
+  timeoutMs: 30000
+  stream:
+    heartbeatMs: 15000
+    idleTimeoutMs: 120000
+  session:
+    reusePolicy: warm-pool
+  paths:
+    openSession: /v1/sessions
+    stream: /v1/sessions/:id/turns
+    closeSession: /v1/sessions/:id
+
+facade:
+  basePath: /v1
+  # 门户 Bearer 访问密钥（Authorization: Bearer <apiKey>）；base 留空，由 local/test/prod
+  # overlay 或环境变量 DSH__FACADE__APIKEY 注入。非 local 为空会拒绝启动。
+  apiKey: ""
+  # 工具调用外显：passthrough（默认，API/Agent 直连，外显 delta.tool_calls）|
+  # suppress（门户环境：工具引擎内部执行，不外显 tool_calls，finish_reason 归一 stop）
+  toolCallMode: passthrough
+  # 暴露给 LibreChat custom endpoint 的模型清单（模型清单在此配置，代码不写死）
+  models:
+    - id: dsh-default
+      displayName: DSH 默认
+      contextLength: 32768
+    - id: dsh-code
+      displayName: DSH 编码
+      contextLength: 65536
+
+scheduler:
+  warmPool:
+    min: 0
+    max: 8
+    size: 8
+  sessionPod:
+    idleTtlSeconds: 900
+    # 空闲回收扫描间隔（秒）；reapIdle 定时器周期
+    reapIntervalSeconds: 30
+    # 单用户并发活跃会话上限（按 userId 计数；未声明 userId 不计用户维度）
+    maxSessionsPerUser: 4
+    # 全局并发活跃会话上限
+    globalMaxSessions: 8
+    # 排队队列长度上限；满队后新请求直接 429
+    queueMax: 8
+    # 忙锁兜底自动解锁时长（秒）
+    busyLockTimeoutSeconds: 120
+    # 排队/无实例时返回的 retryAfterSeconds（秒）
+    queueRetryAfterSeconds: 30
+  http:
+    # 调度器 HTTP 请求体大小上限（字节）
+    maxBodyBytes: 1048576
+  k8s:
+    # incluster（SA token）| kubeconfig | kubectl
+    mode: incluster
+    namespace: dsh-engine
+    deploymentName: warmpool
+    enginePort: 8100
+    # 对外可达主机；base 留空，由环境覆盖层/ConfigMap 注入，禁止写死
+    externalHost: ""
+    probeIntervalSeconds: 15
+    probeTimeoutMs: 3000
+    # 探活并发数；1 保持串行默认行为
+    probeConcurrency: 1
+    probeFailureThreshold: 2
+    # REST k8s API 单次调用超时（毫秒）
+    apiTimeoutMs: 5000
+    # kubectl 命令单次执行超时（毫秒）
+    kubectlTimeoutMs: 180000
+    reconcileIntervalSeconds: 10
+    statePath: /data/scheduler-state.json
+    revision: phase1-v1
+    image: dsh-engine:phase1-v1
+    cpuRequest: 500m
+    memoryRequest: 512Mi
+    cpuLimit: "2"
+    memoryLimit: 2Gi
+    secretName: dsh-engine-secret
+
+storage:
+  mongo:
+    uri: mongodb://127.0.0.1:27017/dsh
+    dbName: dsh
+
+fourlib:
+  # 四库存储底座：enabled=false 走内存 provider（本地/mock）；true 装配 PG provider + 归属表。
+  # 地址/凭据不入库，真实值由 local/test overlay 或 DSH__FOURLIB__PG__URL 注入。
+  pg:
+    enabled: false
+    url: postgres://127.0.0.1:5432/dsh_fourlib
+    poolMax: 5
+
+gateway:
+  # 记忆后端 mnemon（检索）；endpoint 空表示未接入，不拒绝启动
+  mnemon:
+    endpoint: ""
+    timeoutMs: 3000
+  # 记忆后端 mem0；endpoint 空表示不挂 provider；apiKeyRef 为门户内凭据引用键名
+  mem0:
+    endpoint: ""
+    apiKeyRef: ""
+    timeoutMs: 3000
+  # 上下文装配上限：记忆/知识/规则条目数与单值字符数
+  context:
+    maxMemory: 20
+    maxKnowledge: 10
+    maxRules: 20
+    maxValueChars: 2000
+
+mcp:
+  fragment:
+    # MCP 片段 HMAC 验签密钥；base 留空，非 local 必须由环境变量
+    # DSH__MCP__FRAGMENT__HMACSECRET 注入，空则拒绝启动
+    hmacSecret: ""
+  # 允许派生令牌指向的 MCP endpoint 白名单（非空字符串数组）
+  endpointWhitelist:
+    - mcp-hub
+  # 允许的 tokenRef 命名空间前缀白名单
+  tokenRefNamespaceWhitelist:
+    - "mcp:hub:"
+  # 派生令牌 TTL（毫秒），默认 30 分钟，跟随会话生命周期
+  derivedTokenTtlMs: 1800000
+
+archive:
+  store:
+    # local（本地磁盘）| minio（对象存储，段 2 落地）
+    type: local
+    localPath: ./.archive-store
+    # MinIO 字段：type=minio 时生效；base 留空，真实值只走环境变量
+    # DSH__ARCHIVE__STORE__ENDPOINT / BUCKET / ACCESSKEY / SECRETKEY（或 SECRETREF），禁止入库。
+    endpoint: ""
+    bucket: ""
+    accessKey: ""
+    secretKey: ""
+    secretRef: ""
+    region: us-east-1
+    prefix: ""
+  # 单代归档包大小上限（字节，默认 200MB）
+  maxArchiveBytes: 209715200
+  # 每会话保留的归档代数
+  retainedGenerations: 10
+  # 引擎工作区根目录（容器内路径）
+  workspaceRoot: /workspace
+  # 引擎状态目录（容器内路径）
+  stateRoot: /root/.dsh
+  # internal 存档端点 X-Internal-Token；base 留空，非 local 必须注入，空则拒绝启动
+  internalToken: ""
+  # 恢复未完成（429 SESSION_RESTORE_PENDING）时有界重试：间隔（毫秒）与最大尝试次数
+  restoreRetryIntervalMs: 500
+  restoreMaxAttempts: 20
+
+audit:
+  pg:
+    enabled: false
+    url: postgres://127.0.0.1:5432/dsh
+    poolMax: 5
+  # POST /internal/audit/events 的 X-Audit-Token；为空表示不启用鉴权（仅限内网联调）
+  ingestToken: ""
+  # GET /admin/audit/events 的 X-Admin-Token；为空表示不启用鉴权
+  adminToken: ""
+  # 逃生舱：非 local 环境 token 为空时是否允许启动；默认 false（拒绝启动），true 仅用于内网联调并打醒目 WARN
+  allowNoAuth: false

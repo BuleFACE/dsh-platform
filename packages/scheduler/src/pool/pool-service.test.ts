@@ -79,6 +79,35 @@ describe('空闲 TTL 回收', () => {
   });
 });
 
+describe('IMP-23：忙会话探活豁免强删', () => {
+  it('在途 turn 所在实例探活失败只标 unhealthy/受保护，不删 Pod，待忙锁释放后再巡检', async () => {
+    const config = makeConfig();
+    config.k8s.probeFailureThreshold = 2;
+    const mock = new MockK8s();
+    const store = new StateStore(config.k8s.statePath);
+    const audit = new AuditLog('');
+    const pool = new PoolService({
+      config,
+      k8s: mock,
+      store,
+      audit,
+      probe: async () => false,
+    });
+    await seedPool(pool, mock, [makePod('warmpool-a-11111')]);
+    await pool.allocate('sid-1', undefined, 'u1');
+    pool.setBusy('sid-1', true, 300);
+
+    await pool.probeAll();
+    await pool.probeAll();
+
+    expect(mock.deletedPods).not.toContain('warmpool-a-11111');
+    expect(audit.list().some((e) => e.type === 'probe-busy-skip')).toBe(true);
+    const inst = store.getInstance('warmpool-a-11111');
+    expect(inst?.healthy).toBe(false);
+    expect(inst?.note).toBe('probe-busy-protected');
+  });
+});
+
 describe('探活失败重建', () => {
   it('连续失败达阈值后删 Pod 重建并留审计记录', async () => {
     const config = makeConfig();
@@ -131,6 +160,22 @@ describe('Deployment 资源规格对账', () => {
     const last = mock.deployed[mock.deployed.length - 1];
     expect(last?.memoryRequest).toBe('64Mi');
     expect(last?.memoryLimit).toBe('2Gi');
+  });
+});
+
+describe('IMP-26：limits 漂移纳入规格对账', () => {
+  it('存量 Deployment limits 与配置不一致时重新 apply 收敛 limits', async () => {
+    const mock = new MockK8s();
+    const config = makeConfig();
+    config.k8s.memoryLimit = '3Gi';
+    const { pool } = buildPool(config, mock);
+    await seedPool(pool, mock, [makePod('warmpool-a-11111')]);
+
+    await pool.reconcile();
+
+    const last = mock.deployed[mock.deployed.length - 1];
+    expect(last?.memoryLimit).toBe('3Gi');
+    expect(last?.memoryRequest).toBe('512Mi');
   });
 });
 

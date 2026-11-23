@@ -63,4 +63,6 @@ export interface BridgeConfig {
   exitWaitMs?: number;
   /** SIGKILL 后等待子进程退出的超时（ms）。缺省 1000。 */
   killWaitMs?: number;
+  /** 内部存档/恢复端点令牌（X-Internal-Token）；缺省空串时 fail-closed 一律 401。 */
+  internalToken?: string;
 }

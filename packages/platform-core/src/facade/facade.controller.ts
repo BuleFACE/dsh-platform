@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { Controller, Get, Headers, Inject, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
 import { buildModelList, pipeChatCompletion, type ChatCompletionRequest, type EngineAdapter, type SseSink } from '@dsh/shared';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
@@ -12,6 +12,10 @@ interface SseResponse {
   flushHeaders?(): void;
   write(chunk: string): boolean;
   end(): void;
+  /** 响应是否已正常写完（writableEnded）；断连场景为 false，用于区分完成与中断 */
+  writableEnded?: boolean;
+  on(event: 'close' | 'finish', listener: () => void): void;
+  off?(event: 'close' | 'finish', listener: () => void): void;
 }
 
 interface FacadeRequest {
@@ -72,6 +76,18 @@ export class FacadeController {
     }
   }
 
+  /**
+   * 审计/句柄 principal 由服务端从已鉴权上下文派生，不采信请求体里的 user 字段：
+   * - 非空 API key：SHA-256 短标识（12 位 hex），不落明文 key；
+   * - 本地空 key：固定 anonymous。
+   */
+  private derivePrincipal(): string {
+    const apiKey = this.config.facade.apiKey;
+    if (!apiKey) return 'anonymous';
+    const digest = createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
+    return `key:${digest}`;
+  }
+
   @Get('models')
   listModels(@Headers('authorization') authorization: string | undefined) {
     this.assertBearer(authorization);
@@ -96,29 +112,49 @@ export class FacadeController {
       end: () => res.end(),
     };
 
-    // I-12：客户端断连（close / aborted）→ abort 控制器，适配器据此取消 reader、终止 fetch 流。
+    // I-12 / BLK-3：客户端断连 → abort 控制器。以响应体 `close` + `writableEnded` 为准：
+    // res 关闭且响应未正常写完才判定为断连；req 上的 close/aborted 仅作冗余兜底。
     const controller = new AbortController();
-    const onAbort = (): void => controller.abort();
-    req.on('close', onAbort);
+    const onAbort = (): void => {
+      if (!res.writableEnded) controller.abort();
+    };
+    res.on('close', onAbort);
     req.on('aborted', onAbort);
 
     const requestId = req.headers['x-request-id'];
+    // BLK-2：principal 服务端派生；请求体 user 字段被忽略，不进入句柄/审计。
     const handle = await this.sessions.open({
-      userId: body.user ?? 'anonymous',
+      userId: this.derivePrincipal(),
       model: body.model,
       ...(requestId ? { metadata: { requestId } } : {}),
     });
 
+    // 经 SessionService.stream 走受审计流：turn 成败 / 客户端断连都落 session.turn 审计，
+    // 不再让 facade 直连适配器绕开审计。
+    const sessions = this.sessions;
+    const adapter = this.adapter;
+    const auditedAdapter: EngineAdapter = {
+      kind: adapter.kind,
+      capabilities: adapter.capabilities,
+      openSession: (request) => adapter.openSession(request),
+      closeSession: (sessionHandle, reason) => adapter.closeSession(sessionHandle, reason),
+      async *streamTurn(sessionHandle, turn, signal) {
+        yield* sessions.stream(sessionHandle.sessionId, turn, signal);
+      },
+    };
+
     try {
-      await pipeChatCompletion(this.adapter, handle, body, sink, {
+      await pipeChatCompletion(auditedAdapter, handle, body, sink, {
         heartbeatMs: this.config.engine.stream.heartbeatMs,
         toolCallMode: this.config.facade.toolCallMode,
         signal: controller.signal,
       });
     } finally {
-      req.off?.('close', onAbort);
+      res.off?.('close', onAbort);
       req.off?.('aborted', onAbort);
-      await this.sessions.close(handle.sessionId, 'request-completed').catch(() => undefined);
+      // 断连归因：中断收尾记 client-aborted，正常完成记 request-completed
+      const closeReason = controller.signal.aborted ? 'client-aborted' : 'request-completed';
+      await this.sessions.close(handle.sessionId, closeReason).catch(() => undefined);
     }
   }
 }

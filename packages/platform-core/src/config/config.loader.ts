@@ -39,6 +39,9 @@ export interface PlatformConfig {
   };
   scheduler: { warmPool: { min: number; max: number }; sessionPod: { idleTtlSeconds: number } };
   storage: { mongo: { uri: string; dbName: string } };
+  fourlib: {
+    pg: { enabled: boolean; url: string; poolMax: number };
+  };
   gateway: {
     mnemon: { endpoint: string; timeoutMs: number };
     mem0: { endpoint: string; apiKeyRef: string; timeoutMs: number };
@@ -274,6 +277,13 @@ function validate(cfg: Plain): PlatformConfig {
     );
   }
 
+  // ---- fourlib 段：四库 PG 存储；enabled=false 时本地形态走内存 provider，不拒绝启动 ----
+  const fourlibRaw = isPlainObject(cfg.fourlib) ? cfg.fourlib : {};
+  const fourlibPgRaw = isPlainObject(lookup(fourlibRaw, 'pg')) ? lookup(fourlibRaw, 'pg') : {};
+  const fourlibPgEnabled = Boolean(lookup(fourlibPgRaw, 'enabled') ?? false);
+  const fourlibPgUrl = String(lookup(fourlibPgRaw, 'url') ?? '');
+  const fourlibPgPoolMax = positiveInt(lookup(fourlibPgRaw, 'poolMax'), 5, 'fourlib.pg.poolMax');
+
   // ---- gateway 段：记忆/知识接入参数；外部地址留空表示未接入（local 联调可空，不拒绝启动）----
   const gatewayRaw = isPlainObject(cfg.gateway) ? cfg.gateway : {};
   const mnemonRaw = isPlainObject(lookup(gatewayRaw, 'mnemon')) ? lookup(gatewayRaw, 'mnemon') : {};
@@ -447,6 +457,13 @@ function validate(cfg: Plain): PlatformConfig {
       mongo: {
         uri: String(pick(pick(cfg.storage, 'mongo', {}), 'uri', 'mongodb://127.0.0.1:27017/dsh')),
         dbName: String(pick(pick(cfg.storage, 'mongo', {}), 'dbName', 'dsh')),
+      },
+    },
+    fourlib: {
+      pg: {
+        enabled: fourlibPgEnabled,
+        url: fourlibPgUrl,
+        poolMax: fourlibPgPoolMax,
       },
     },
     gateway: {

@@ -67,9 +67,13 @@ export class DshMnemonClient {
     }
   }
 
-  /** 经 mnemon 召回接口检索 */
+  /** 经 mnemon 召回接口检索，并聚合各后端 provider（mem0 等）的 search 结果；命中作用域由端口层复核 */
   async recall(ctx: ScopeContext, query: string, limit: number): Promise<BackendHit[]> {
     const res = await this.transport.recall({ scope: ctx, query, limit });
-    return res.hits;
+    const hits = [...res.hits];
+    for (const backend of this.backends) {
+      hits.push(...(await backend.search(ctx, query, limit)));
+    }
+    return hits;
   }
 }

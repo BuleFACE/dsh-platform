@@ -97,7 +97,10 @@ export class KubectlK8sClient implements K8sClient {
           spec?: {
             containers?: Array<{
               image: string;
-              resources?: { requests?: { cpu?: string; memory?: string } };
+              resources?: {
+                requests?: { cpu?: string; memory?: string };
+                limits?: { cpu?: string; memory?: string };
+              };
             }>;
           };
         };
@@ -111,6 +114,8 @@ export class KubectlK8sClient implements K8sClient {
         revision: String(spec.template?.metadata?.annotations?.['dsh/revision'] ?? ''),
         cpuRequest: String(container?.resources?.requests?.cpu ?? ''),
         memoryRequest: String(container?.resources?.requests?.memory ?? ''),
+        cpuLimit: String(container?.resources?.limits?.cpu ?? ''),
+        memoryLimit: String(container?.resources?.limits?.memory ?? ''),
       };
     } catch (err) {
       if (err instanceof KubectlError && /NotFound|not found/i.test(err.message)) return null;

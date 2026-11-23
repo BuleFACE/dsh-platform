@@ -70,6 +70,42 @@ describe('桥事件归一（DSH 原生 → EngineEvent）', () => {
     expect(done).toMatchObject({ type: 'stream.done', finishReason: 'tool_calls' });
   });
 
+  it('IMP-29：空 thinking / 空正文增量 → null，不外泄空 chunk', () => {
+    const state = createBridgeStreamState('s-1', 't-1');
+    expect(normalizeBridgeEvent({ type: 'thinking', text: '' }, state)).toBeNull();
+    expect(normalizeBridgeEvent({ type: 'thinking', text: '   ' }, state)).toBeNull();
+    expect(normalizeBridgeEvent({ type: 'text', text: '' }, state)).toBeNull();
+    expect(normalizeBridgeEvent({ type: 'text', text: '\n  ' }, state)).toBeNull();
+  });
+
+  it('IMP-29：reason.kind 由原生原因派生 finishReason（cancelled/error/length），未知回落 stop/tool_calls', () => {
+    const cancelled = createBridgeStreamState('s-1', 't-1');
+    normalizeBridgeEvent({ type: 'status', phase: 'turn_end', reason: { kind: 'cancelled' } }, cancelled);
+    expect(normalizeBridgeEvent({ type: 'final', text: 'x' }, cancelled)).toMatchObject({ finishReason: 'cancelled' });
+
+    const errored = createBridgeStreamState('s-1', 't-1');
+    normalizeBridgeEvent({ type: 'status', phase: 'turn_end', reason: { kind: 'error' } }, errored);
+    expect(normalizeBridgeEvent({ type: 'final', text: 'x' }, errored)).toMatchObject({ finishReason: 'error' });
+
+    const length = createBridgeStreamState('s-1', 't-1');
+    normalizeBridgeEvent({ type: 'status', phase: 'turn_end', reason: { kind: 'length' } }, length);
+    expect(normalizeBridgeEvent({ type: 'final', text: 'x' }, length)).toMatchObject({ finishReason: 'length' });
+
+    const unknown = createBridgeStreamState('s-1', 't-1');
+    normalizeBridgeEvent({ type: 'status', phase: 'turn_end', reason: { kind: 'weird' } }, unknown);
+    expect(normalizeBridgeEvent({ type: 'final', text: 'x' }, unknown)).toMatchObject({ finishReason: 'stop' });
+  });
+
+  it('IMP-29：usage.cacheReadTokens 透传到 stream.done，不被有损映射丢弃', () => {
+    const state = createBridgeStreamState('s-1', 't-1');
+    normalizeBridgeEvent(
+      { type: 'status', phase: 'step_end', usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12, cacheReadTokens: 4 } },
+      state,
+    );
+    const done = normalizeBridgeEvent({ type: 'final', text: '答案' }, state);
+    expect(done).toMatchObject({ usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12, cacheReadTokens: 4 } });
+  });
+
   it('status.turn_end 的 reason.error 根因归一为 error 事件', () => {
     const state = createBridgeStreamState('s-1', 't-1');
     const event = normalizeBridgeEvent(

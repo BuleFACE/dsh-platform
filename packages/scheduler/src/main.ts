@@ -32,7 +32,8 @@ async function bootstrap(): Promise<void> {
   store.load();
   const auditPath = path.join(path.dirname(config.k8s.statePath), 'audit.log');
   const audit = new AuditLog(auditPath);
-  const latch = new RestoreLatch();
+  // 门闩并入 StateStore 持久化段：启动重建 pending/ready/failed，mark* 立即落盘（IMP-24）。
+  const latch = new RestoreLatch({ persistence: store, onPersist: () => store.persist() });
   const pool = new PoolService({ config, k8s, store, audit, latch });
 
   // 关键顺序：先把 HTTP 监听起来，再做首次对账。

@@ -3,4 +3,5 @@
 
 DROP INDEX IF EXISTS idx_fourlib_key;
 DROP INDEX IF EXISTS idx_fourlib_lookup;
+DROP INDEX IF EXISTS uq_fourlib_resource_platform;
 DROP TABLE IF EXISTS fourlib_resources;

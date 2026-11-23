@@ -17,3 +17,10 @@ server:
 # 引擎内部照常执行工具、正文照常流式；API/Agent 直连仍走 base 的 passthrough。
 facade:
   toolCallMode: suppress
+
+# 四库：生产必须走 PG（strict 归属），禁止回落内存 provider。
+# 地址/凭据不入库，必须由 DSH__FOURLIB__PG__URL 注入；为空则平台启动失败（fail-closed）。
+fourlib:
+  pg:
+    enabled: true
+    url: ''

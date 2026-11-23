@@ -4,6 +4,51 @@
 
 ---
 
+## 〇、2026-11-23 Phase2 阻断修复落账（本轮）
+
+> 来源：`CodeReview-Phase2.md`（基线 `cacd6a0`），修复基线 HEAD `aaa031d`。逐条红/绿证据与 file:line 见 `Phase2-阻断修复报告.md`。
+> 状态口径：**已修** = 有代码 + 回归证据；**部分** = 主路径收口但仍有缺口；**未处置** = 本轮未改，不得计已修；**待复评** = 原评审团队尚未独立复核。
+
+### 0.1 十条阻断
+
+| 编号 | 本轮状态 | 落点 |
+|---|---|---|
+| BLK-1 internal 三端点零鉴权 | 已修，待复评 | `session.controller.ts` 三端点统一 `X-Internal-Token`，空值 fail-closed |
+| BLK-2 主体身份可伪造 | 已修，待复评 | facade 由 API key 派生 principal；MCP 审计只走 `recordVerified`，旧直传入口已删 |
+| BLK-3 断连取消不生效 | 已修，待复评 | `res.on('close')` + auditedAdapter，断连落 `CLIENT_ABORTED`、pid 退出 |
+| BLK-4 四库归属缺失 | 已修，待复评 | PG provider + 归属表 + 组装/写入断言；PG `strict` 未登记也拒 |
+| BLK-5 召回不复核 ctx | 已修，待复评 | `isHitInScope` 白名单 + 越界审计；真 mnemon 未接（属 ③） |
+| BLK-6 恢复半写残留 | 已修，待复评 | staging + 双向核对 + size + 原子 rename + 上一代回退 |
+| BLK-7 MinIO prune 吞错 | 已修，待复评 | await + 404 成功 + 5xx 墓碑 + list 跳过 + GC + failing 上报 |
+| BLK-8 片段可重放 | 已修，待复评 | nonce/expiresAt/principal 入签 + FileNonceStore 一次性消费 |
+| BLK-9 同会话并发 turn | 已修（进程内），待复评 | 409 `SESSION_BUSY`；**全局并发/排队未做** |
+| BLK-10 open 失败池泄漏 | 已修，待复评 | open catch best-effort release 恰好一次，原始错误不被覆盖 |
+| IMP-24 门闩纯内存（条件性阻断） | 已修，待复评 | StateStore `latch` 段 + 重启重建；**非 PG、多副本未验证** |
+
+### 0.2 31 条重要项
+
+- **已修 19**：IMP-2/3/5/6/9/10/11/12/13/14/15/16/17/23/24/25/26/29/30。
+- **部分 4**：IMP-7（`upsertFor` 已收口，raw `upsert` 仍对内部开放）；IMP-8（project_id 已补，`apiKeyRef` 未解析）；IMP-18（`McpModule` 已注册，仍无 MCP 控制器/工具调用运行入口）；IMP-22（契约 §9 已同步，其他旧文档未全量重写）。
+- **未处置 8**：IMP-1（审计 PG 降级）、IMP-4（占位密钥）、IMP-19（裸 `Number()`）、IMP-20（patch 固化 provider）、IMP-21（`local.env` 入库/无 dotenv）、IMP-27（暖池第二方证据）、IMP-28（askpass/HostKey/参数注入）、IMP-31（代次类型不一致）。
+
+### 0.3 本轮不做的边界
+
+- ③ 四库真联调（WeKnora / 准绳 / dsh-mnemon 凭据与选型）——未做，不以 mock 冒充。
+- ⑤ 门户端到端接线、镜像离线供应链——未做。
+- ⑥ arm64 真机验证——未做。
+- 线上 VM 调度器仍 `node24-v2`，未部署本轮 scheduler 新代码；暖池仍常驻 2 / 峰值 8。
+
+### 0.4 本轮新增/扩大的风险登记
+
+1. `fourlib.pg.enabled=true` 时缺 `DSH__FOURLIB__PG__URL` 直接拒启；生产必须注入，不能沿用 base 的 `127.0.0.1` 占位。
+2. PG 归属 `strict` 依赖 `PgOwnershipRegistry`；若部署误把 `fourlib.pg.enabled=false`，会回落内存 provider（仅本地/mock 可接受，生产不允许）。
+3. `PgOwnershipRegistry` 无对外注册 API，assistant/project 归属仍靠部署/迁移种子。
+4. BLK-9 只有进程内单飞；多实例并发仍需调度器粘滞与全局上限。
+5. BLK-8 nonce 文件非 PG，多副本共享未验证。
+6. IMP-24 门闩是 StateStore JSON，不是 PG；无 pending 超时死线。
+
+---
+
 ## 一、后置项（架构评审 2026-11-22 登记）
 
 1. 热 / 冷两态与静默降冷（会话空闲后降冷、按需唤醒）。

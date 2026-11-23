@@ -42,6 +42,31 @@ export interface ArchiveManifest {
   archiveBytes: number;
   /** 完整代标记：载荷与 manifest 均落盘后才置 true。 */
   complete: boolean;
+  /**
+   * 清单独立完整性摘要（HMAC-SHA256，密钥为部署侧 archive.internalToken）。
+   * 与载荷 checksum 分离：只改载荷可被 checksum 拦截；载荷+清单共改时，
+   * 清单摘要无密钥无法重算，restore 先验清单摘要再验载荷。旧格式清单可缺省（兼容读取）。
+   */
+  manifestDigest?: string;
+}
+
+/** prune / GC 单代失败明细。 */
+export interface PruneFailure {
+  generation: number;
+  /** 失败原因（异常文本或 S3 状态码）。 */
+  reason: string;
+  /** 失败发生时刻 ISO8601。 */
+  failedAt: string;
+}
+
+/** prune / GC 结果报告：删除、墓碑、失败分项上报，不再静默吞错。 */
+export interface PruneReport {
+  /** 成功物理删除的代数。 */
+  deleted: number;
+  /** 已写墓碑（列表跳过、载荷留待 GC 重试）的代数。 */
+  tombstoned: number;
+  /** 失败明细；非空时调用方应置 failing 并上报。 */
+  failures: PruneFailure[];
 }
 
 /** 产物上传引用（本地为 file:// 稳定路径；段 2 MinIO 实现返回对象 URL）。 */
@@ -72,8 +97,16 @@ export interface ArchiveStore {
   listGenerations(sessionId: string): Promise<ArchiveManifest[]>;
   /** 上传产物到 artifacts 命名空间；按内容 sha256 去重，返回稳定引用。 */
   putArtifact(sessionId: string, relPath: string, data: Buffer): Promise<ArchiveArtifactRef>;
-  /** 仅保留最近 retain 代（完整/不完整一并计入），更早的代 best-effort 删除。 */
-  pruneGenerations(sessionId: string, retain: number): Promise<void>;
+  /**
+   * 仅保留最近 retain 代（完整/不完整一并计入），更早的代删除。
+   * 删除失败必须写墓碑并通过报告上报，禁止 `.catch(() => undefined)` 静默吞掉。
+   */
+  pruneGenerations(sessionId: string, retain: number): Promise<PruneReport>;
+  /**
+   * 墓碑 / 孤儿载荷 GC 重试：对已墓碑代次重试删除残留载荷；成功后回收墓碑。
+   * 不传 sessionId 时扫描该后端全部会话。返回本轮删除/墓碑/失败报告。
+   */
+  gcTombstones(sessionId?: string): Promise<PruneReport>;
 }
 
 /** 归档服务构造选项；可调值全部走 Options + 默认，config 键清单见回执，最终统一接线。 */
@@ -92,6 +125,8 @@ export interface ArchiveServiceOptions {
   clock?: () => number;
   /** 日志钩子；缺省静默。 */
   logger?: ArchiveLogger;
+  /** 清单 HMAC 密钥（部署侧 archive.internalToken）；缺省为空串，仅做载荷摘要兜底。 */
+  manifestSecret?: string;
 }
 
 export interface ArchiveLogger {

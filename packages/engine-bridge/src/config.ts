@@ -40,5 +40,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     workspaceRoot,
     idleTimeoutMs: readNonNegativeInt(env.BRIDGE_IDLE_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS),
     maxBodyBytes: readNonNegativeInt(env.BRIDGE_MAX_BODY_BYTES, DEFAULT_MAX_BODY_BYTES),
+    internalToken: (env.DSH_INTERNAL_TOKEN ?? '').trim(),
   };
 }

@@ -8,6 +8,33 @@ import { WorkspaceArchiveService } from './workspace-archive.service.js';
 import { ArchiveController } from './archive.controller.js';
 import { ARCHIVE_INTERNAL_TOKEN, ARCHIVE_STORE } from './archive.tokens.js';
 
+/** MinIO 启动守卫入参结构（与 config.loader 档案 store 段对齐）。 */
+export interface MinioBootstrapCredentials {
+  accessKey: string;
+  secretKey: string;
+  secretRef: string;
+}
+
+/**
+ * IMP-10 启动守卫：本版运行期不解析 secretRef（部署层 Secret 注入尚未接线）。
+ * - 内联 AK/SK 齐备：放行；
+ * - secretRef-only：非 local 环境直接拒启，避免工厂直注空 AK/SK、首次 S3 调用才炸；
+ * - local 环境 secretRef-only 仅打 WARN 占位，禁止用于生产。
+ */
+export function assertMinioStoreBootstrap(cfg: MinioBootstrapCredentials, env: string): void {
+  const inlineCredentials = cfg.accessKey.trim() !== '' && cfg.secretKey.trim() !== '';
+  const secretRefOnly = !inlineCredentials && cfg.secretRef.trim() !== '';
+  if (secretRefOnly && env !== 'local') {
+    throw new Error(
+      'archive.store(minio) 仅配置 secretRef：本版运行期不解析 secretRef，请由部署层将 Secret 注入 ' +
+        'DSH__ARCHIVE__STORE__ACCESSKEY/SECRETKEY 后启动；secretRef-only 非 local 环境拒绝启动',
+    );
+  }
+  if (secretRefOnly) {
+    console.warn('[warn] archive.store(minio) secretRef-only 占位配置：运行期不解析 secretRef，仅限 local 联调，禁止用于生产');
+  }
+}
+
 /**
  * 存档模块（M2.6，段 1 本地实现 + 段 2 MinIO 实现）。
  *
@@ -25,6 +52,7 @@ import { ARCHIVE_INTERNAL_TOKEN, ARCHIVE_STORE } from './archive.tokens.js';
       useFactory: (config: PlatformConfig): ArchiveStore => {
         const storeCfg = config.archive.store;
         if (storeCfg.type === 'minio') {
+          assertMinioStoreBootstrap(storeCfg, config.app.env);
           return new MinioArchiveStore({
             endpoint: storeCfg.endpoint,
             bucket: storeCfg.bucket,
@@ -48,6 +76,7 @@ import { ARCHIVE_INTERNAL_TOKEN, ARCHIVE_STORE } from './archive.tokens.js';
           store,
           maxArchiveBytes: config.archive.maxArchiveBytes,
           retainedGenerations: config.archive.retainedGenerations,
+          manifestSecret: config.archive.internalToken,
         }),
     },
     {

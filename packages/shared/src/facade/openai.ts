@@ -112,6 +112,7 @@ function mapUsage(usage?: TokenUsage): ChatCompletionChunk['usage'] | undefined 
     prompt_tokens: usage.promptTokens,
     completion_tokens: usage.completionTokens,
     total_tokens: usage.totalTokens,
+    ...(usage.cacheReadTokens ? { cached_tokens: usage.cacheReadTokens } : {}),
   };
 }
 
@@ -137,6 +138,18 @@ export async function pipeChatCompletion(
   const mode: ToolCallMode = options.toolCallMode ?? 'passthrough';
   let toolCallIndex = 0;
   const suppressedToolNames: string[] = [];
+  /** stream.done 是否已出站：避免循环结束后再补发一条 stop chunk */
+  let doneEmitted = false;
+  /** 流内 error 事件或抛出异常：收尾不再补发 finish / [DONE] */
+  let errored = false;
+
+  const writeSafely = (chunk: string): void => {
+    try {
+      sink.write(chunk);
+    } catch {
+      // 连接已断开 / 背压写失败：继续写无益，静默吞掉，收尾由断连归因处理
+    }
+  };
 
   const emit = (delta: ChatCompletionChunk['choices'][number]['delta'], finish: FinishReason | null = null, usage?: ChatCompletionChunk['usage']) => {
     const chunk: ChatCompletionChunk = {
@@ -147,7 +160,7 @@ export async function pipeChatCompletion(
       choices: [{ index: 0, delta, finish_reason: finish }],
       ...(usage ? { usage } : {}),
     };
-    sink.write(sseChunk(chunk));
+    writeSafely(sseChunk(chunk));
   };
 
   // 首帧：role
@@ -155,7 +168,7 @@ export async function pipeChatCompletion(
 
   let heartbeat: NodeJS.Timeout | undefined;
   if (options.heartbeatMs && options.heartbeatMs > 0) {
-    heartbeat = setInterval(() => sink.write(': ping\n\n'), options.heartbeatMs);
+    heartbeat = setInterval(() => writeSafely(': ping\n\n'), options.heartbeatMs);
     heartbeat.unref?.();
   }
 
@@ -172,14 +185,18 @@ export async function pipeChatCompletion(
       handleEvent(event);
     }
 
-    emit({}, 'stop');
-    sink.write('data: [DONE]\n\n');
+    // 正常收尾：done 已出站则不再补发 stop；流内 error 已置 errored，不再补 finish/[DONE]
+    if (!errored && !signal?.aborted) {
+      if (!doneEmitted) emit({}, 'stop');
+      writeSafely('data: [DONE]\n\n');
+    }
   } catch (error) {
     // 客户端已断连：不再补发 error 帧 / finish / [DONE]（连接已关闭，写无益且可能 EPIPE）；
     // 断连归 CLIENT_ABORTED，由上层审计记 failure，不在 SSE 内补 success 收尾。
     if (signal?.aborted) return;
+    errored = true;
     const err = error instanceof EngineError ? error : new EngineError('UNKNOWN', String(error));
-    sink.write(
+    writeSafely(
       sseChunk({
         error: {
           message: err.message,
@@ -189,7 +206,7 @@ export async function pipeChatCompletion(
         },
       }),
     );
-    sink.write('data: [DONE]\n\n');
+    writeSafely('data: [DONE]\n\n');
   } finally {
     if (heartbeat) clearInterval(heartbeat);
     sink.end();
@@ -198,7 +215,7 @@ export async function pipeChatCompletion(
   function handleEvent(event: EngineEvent): void {
     switch (event.type) {
       case 'stream.delta':
-        emit({ content: event.text });
+        if (event.text) emit({ content: event.text });
         break;
       case 'tool.call':
         if (mode === 'suppress') {
@@ -222,6 +239,7 @@ export async function pipeChatCompletion(
         emit({ content: '' });
         break;
       case 'stream.done': {
+        doneEmitted = true;
         let finish: FinishReason | null = event.finishReason;
         if (mode === 'suppress' && finish === 'tool_calls') finish = 'stop';
         if (
@@ -236,7 +254,8 @@ export async function pipeChatCompletion(
         break;
       }
       case 'error':
-        sink.write(sseChunk({ error: { message: event.message, type: event.code, code: event.code } }));
+        errored = true;
+        writeSafely(sseChunk({ error: { message: event.message, type: event.code, code: event.code } }));
         break;
       default:
         break;

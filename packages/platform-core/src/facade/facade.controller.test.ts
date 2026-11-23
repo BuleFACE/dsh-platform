@@ -62,17 +62,24 @@ function makeController(adapter: EngineAdapter) {
 interface ResStub {
   chunks: string[];
   ended: boolean;
+  writableEnded: boolean;
   headers: Record<string, string>;
+  listeners: Map<string, () => void>;
   setHeader(name: string, value: string): void;
   write(chunk: string): boolean;
   end(): void;
+  on(event: 'close' | 'finish', fn: () => void): void;
+  off(event: 'close' | 'finish', fn: () => void): void;
+  emit(event: 'close' | 'finish'): void;
 }
 
 function makeRes(): ResStub {
   return {
     chunks: [],
     ended: false,
+    writableEnded: false,
     headers: {},
+    listeners: new Map(),
     setHeader(name, value) {
       this.headers[name] = value;
     },
@@ -82,6 +89,16 @@ function makeRes(): ResStub {
     },
     end() {
       this.ended = true;
+      this.writableEnded = true;
+    },
+    on(event, fn) {
+      this.listeners.set(event, fn);
+    },
+    off(event) {
+      this.listeners.delete(event);
+    },
+    emit(event) {
+      this.listeners.get(event)?.();
     },
   };
 }
@@ -168,16 +185,17 @@ describe('FacadeController Bearer 鉴权（I-11）', () => {
 });
 
 describe('FacadeController 断连中止（I-12）', () => {
-  it('客户端 close：中止引擎流，不补发 error 帧 / [DONE]，listener 被解绑', async () => {
+  it('客户端断连（res close 且未写完）：中止引擎流，不补发 error 帧 / [DONE]，listener 被解绑', async () => {
     const adapter = new MockEngineAdapter({ delayMs: 15, tokens: ['a', 'b', 'c', 'd'] });
     const { controller } = makeController(adapter);
     const req = makeReq(BODY, { authorization: `Bearer ${API_KEY}` });
     const res = makeRes();
 
     const pending = controller.chatCompletions(req, res);
-    // 等待首批 delta 出站后模拟客户端断连
+    // 等待首批 delta 出站后模拟客户端断连：响应 close 且 writableEnded=false
     await new Promise((r) => setTimeout(r, 30));
-    req.emit('close');
+    res.writableEnded = false;
+    res.emit('close');
     await pending;
 
     const raw = res.chunks.join('');
@@ -185,6 +203,29 @@ describe('FacadeController 断连中止（I-12）', () => {
     expect(raw.trimEnd().endsWith('[DONE]')).toBe(false);
     // finally 已解绑 close/aborted 监听
     expect(req.listeners.size).toBe(0);
+    expect(res.listeners.size).toBe(0);
     expect(res.ended).toBe(true);
+  });
+
+  it('BLK-2：body.user 被忽略，句柄/审计 principal 为服务端派生的 key:<hash12>', async () => {
+    const crypto = await import('node:crypto');
+    class CapturingAdapter extends MockEngineAdapter {
+      opened: string[] = [];
+      async openSession(request: { userId: string }) {
+        this.opened.push(request.userId);
+        return super.openSession(request);
+      }
+    }
+    const adapter = new CapturingAdapter({ tokens: ['好'], withToolCall: false });
+    const { controller } = makeController(adapter);
+    const body: ChatCompletionRequest = { ...BODY, user: 'forged-u-123' };
+    const req = makeReq(body, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    await controller.chatCompletions(req, res);
+
+    const expectedHash = crypto.createHash('sha256').update(API_KEY).digest('hex').slice(0, 12);
+    expect(adapter.opened).not.toContain('forged-u-123');
+    expect(adapter.opened).toEqual([`key:${expectedHash}`]);
   });
 });

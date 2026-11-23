@@ -91,6 +91,8 @@ export class MockK8s implements K8sClient {
     revision: string;
     cpuRequest: string;
     memoryRequest: string;
+    cpuLimit: string;
+    memoryLimit: string;
   } | null> {
     return {
       replicas: 8,
@@ -99,6 +101,8 @@ export class MockK8s implements K8sClient {
       revision: 'phase1-v1',
       cpuRequest: '500m',
       memoryRequest: '512Mi',
+      cpuLimit: '2',
+      memoryLimit: '2Gi',
     };
   }
 

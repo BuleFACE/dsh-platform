@@ -1,0 +1,14 @@
+# 调度器分配表/实例表/审计日志持久化卷。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: scheduler-data
+  namespace: dsh-scheduler
+  labels:
+    dsh/app: scheduler
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi

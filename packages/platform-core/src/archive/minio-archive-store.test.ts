@@ -198,3 +198,78 @@ describe('MinioArchiveStore 代次保留', () => {
     expect(list.map((g) => g.generation)).toEqual([1]);
   });
 });
+
+/** DELETE 强制 500 的假桶：其余方法走 FakeS3 真实语义。 */
+class FailDeleteS3 extends FakeS3 {
+  override async dispatch(req: S3TransportRequest): Promise<S3TransportResponse> {
+    if (req.method === 'DELETE') {
+      return { status: 500, headers: {}, body: Buffer.from('<Error><Code>InternalError</Code></Error>') };
+    }
+    return super.dispatch(req);
+  }
+}
+
+describe('MinioArchiveStore 删除失败写墓碑并上报（BLK-7 / IMP-12）', () => {
+  it('DELETE 5xx：await 后写墓碑、list 跳过被淘汰代、报告含失败明细，载荷留待 GC', async () => {
+    const fake = new FailDeleteS3();
+    const store = makeStore(fake);
+    const sid = 'sid-5xx';
+    for (let g = 1; g <= 3; g += 1) {
+      await store.putGeneration(sid, manifest(sid, g), Buffer.from(`p${g}`));
+    }
+
+    const report = await store.pruneGenerations(sid, 1);
+
+    // 失败分项上报：2 代被淘汰，2 次失败，2 个墓碑；不再静默吞错。
+    expect(report.deleted).toBe(0);
+    expect(report.tombstoned).toBe(2);
+    expect(report.failures.map((f) => f.generation)).toEqual([1, 2]);
+    expect(report.failures.every((f) => f.reason.length > 0)).toBe(true);
+
+    // 清单口径：墓碑代不出现在 list；载荷对象仍在（孤儿，等 GC）。retain=1 保留最新代 3。
+    const list = await store.listGenerations(sid);
+    expect(list.map((g) => g.generation)).toEqual([3]);
+    expect(fake.objects.has(`generations/${sid}/1.tar.zst`)).toBe(true);
+    expect(fake.objects.has(`generations/${sid}/2.tar.zst`)).toBe(true);
+    expect(fake.objects.has(`generations/${sid}/1.manifest.json.pruned`)).toBe(true);
+    expect(fake.objects.has(`generations/${sid}/2.manifest.json.pruned`)).toBe(true);
+  });
+
+  it('GC 重试：DELETE 恢复后回收孤儿载荷与墓碑，报告 deleted 计数', async () => {
+    const fail = new FailDeleteS3();
+    const store = makeStore(fail);
+    const sid = 'sid-gc';
+    for (let g = 1; g <= 2; g += 1) {
+      await store.putGeneration(sid, manifest(sid, g), Buffer.from(`p${g}`));
+    }
+    await store.pruneGenerations(sid, 1);
+    expect(await store.listGenerations(sid)).toHaveLength(1);
+
+    // 恢复可删除的假桶（同一对象表），GC 重试墓碑代次。
+    const ok = new FakeS3();
+    for (const [key, value] of fail.objects) ok.objects.set(key, value);
+    const recovered = makeStore(ok);
+    const gcReport = await recovered.gcTombstones(sid);
+
+    expect(gcReport.deleted).toBe(1);
+    expect(gcReport.failures).toHaveLength(0);
+    expect(ok.objects.has(`generations/${sid}/1.tar.zst`)).toBe(false);
+    expect(ok.objects.has(`generations/${sid}/1.manifest.json.pruned`)).toBe(false);
+  });
+
+  it('DELETE 404 视为删除成功，不计失败', async () => {
+    class NotFoundDeleteS3 extends FakeS3 {
+      override async dispatch(req: S3TransportRequest): Promise<S3TransportResponse> {
+        if (req.method === 'DELETE') {
+          return { status: 404, headers: {}, body: Buffer.from('<Error><Code>NoSuchKey</Code></Error>') };
+        }
+        return super.dispatch(req);
+      }
+    }
+    const fake = new NotFoundDeleteS3();
+    const store = makeStore(fake);
+    await store.putGeneration('sid-404', manifest('sid-404', 1), Buffer.from('p'));
+    const report = await store.pruneGenerations('sid-404', 1);
+    expect(report.failures).toHaveLength(0);
+  });
+});

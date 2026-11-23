@@ -1,7 +1,7 @@
 # DSH 产品化重构（Phase 0 工程骨架）
 
 DSH 只做 **headless 引擎**（Engine-as-a-Service）；门户与会话层 **二开 LibreChat（MIT）**；自研核心收窄为
-**引擎适配器 / 调度器 / 四库网关 / 任务中心**；全栈 Node 22 + TypeScript。
+**引擎适配器 / 调度器 / 四库网关 / 任务中心**；全栈 Node 24 + TypeScript。
 
 ```
 调用链：

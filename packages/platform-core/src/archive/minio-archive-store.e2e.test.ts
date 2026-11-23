@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,27 +8,68 @@ import { WorkspaceArchiveService } from './workspace-archive.service.js';
 /**
  * MinIO 真机 E2E（段 2）。
  *
- * 仅当环境变量 DSH_E2E_MINIO=1 且 DSH__ARCHIVE__STORE__ENDPOINT/BUCKET/ACCESSKEY/SECRETKEY
- * 齐备时执行；否则整组跳过，不触网。凭据由会话环境注入，不入库、不写日志。
+ * 条件运行口径：
+ * - `DSH_E2E_MINIO=1`：读取 `DSH__ARCHIVE__STORE__ENDPOINT/BUCKET/ACCESSKEY/SECRETKEY`，齐备才执行；
+ *   缺凭据时跳过并在原因里指明缺哪一项。
+ * - 未置 `DSH_E2E_MINIO`：整组跳过，不触网。默认可跑路径由配套脚本提供：
+ *   `_probe/phase2/blockers/archive/run-minio-e2e.ps1` 复用/拉起临时 MinIO（VM `dsh-minio`，
+ *   9000，bucket `dsh-archive`），导出环境变量后以 `DSH_E2E_MINIO=1` 跑本文件，跑完清理探针前缀。
+ *
+ * 凭据由会话环境注入，不入库、不写日志。
  * 流程：archive → listGenerations → restore（字节校验）→ uploadArtifact → 读回；不存在 404 语义。
  */
-const e2eEnabled = process.env.DSH_E2E_MINIO === '1';
-const itE2E = it.skipIf(!e2eEnabled);
 
-function e2eConfig(): { endpoint: string; bucket: string; accessKey: string; secretKey: string } | null {
+interface E2ETarget {
+  endpoint: string;
+  bucket: string;
+  accessKey: string;
+  secretKey: string;
+}
+
+function resolveTarget(): { target: E2ETarget | null; reason: string } {
+  if (process.env.DSH_E2E_MINIO !== '1') {
+    return {
+      target: null,
+      reason:
+        'DSH_E2E_MINIO 未置 1：未启用真机 MinIO E2E；默认可跑路径见配套脚本 ' +
+        '_probe/phase2/blockers/archive/run-minio-e2e.ps1（复用/拉起临时 MinIO，跑完清理探针前缀）',
+    };
+  }
   const endpoint = process.env.DSH__ARCHIVE__STORE__ENDPOINT ?? '';
   const bucket = process.env.DSH__ARCHIVE__STORE__BUCKET ?? '';
   const accessKey = process.env.DSH__ARCHIVE__STORE__ACCESSKEY ?? '';
   const secretKey = process.env.DSH__ARCHIVE__STORE__SECRETKEY ?? '';
-  if (!endpoint || !bucket || !accessKey || !secretKey) return null;
-  return { endpoint, bucket, accessKey, secretKey };
+  const missing = [
+    ['ENDPOINT', endpoint],
+    ['BUCKET', bucket],
+    ['ACCESSKEY', accessKey],
+    ['SECRETKEY', secretKey],
+  ]
+    .filter(([, v]) => !v)
+    .map(([k]) => k);
+  if (missing.length > 0) {
+    return { target: null, reason: `DSH_E2E_MINIO=1 但凭据不齐，缺: ${missing.join(', ')}` };
+  }
+  return { target: { endpoint, bucket, accessKey, secretKey }, reason: '环境变量注入真机 MinIO' };
 }
 
-describe('MinIOArchiveStore 真机 E2E', () => {
-  itE2E('archive → list → restore 字节一致；产物上传读回与去重；不存在返回 null', async () => {
-    const cfg = e2eConfig();
-    expect(cfg).not.toBeNull();
+const resolved = resolveTarget();
+const target = resolved.target;
+const itE2E = it.skipIf(!target);
 
+describe('MinIOArchiveStore 真机 E2E', () => {
+  beforeAll(() => {
+    if (!target) {
+      console.warn(`[minio-e2e] 跳过：${resolved.reason}`);
+    }
+  });
+
+  afterAll(() => {
+    // 探针前缀清理由配套脚本在进程结束后统一执行；测试内不保留常驻资源。
+  });
+
+  itE2E('archive → list → restore 字节一致；产物上传读回与去重；不存在返回 null', async () => {
+    const cfg = target!;
     const root = mkdtempSync(path.join(os.tmpdir(), 'arch-minio-e2e-'));
     const workspaceRoot = path.join(root, 'workspace');
     const stateRoot = path.join(root, 'state');
@@ -37,10 +78,10 @@ describe('MinIOArchiveStore 真机 E2E', () => {
 
     const sid = `e2e-${Date.now().toString(36)}`;
     const store = new MinioArchiveStore({
-      endpoint: cfg!.endpoint,
-      bucket: cfg!.bucket,
-      accessKey: cfg!.accessKey,
-      secretKey: cfg!.secretKey,
+      endpoint: cfg.endpoint,
+      bucket: cfg.bucket,
+      accessKey: cfg.accessKey,
+      secretKey: cfg.secretKey,
     });
     const service = new WorkspaceArchiveService({
       workspaceRoot,

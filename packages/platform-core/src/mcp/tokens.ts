@@ -55,7 +55,13 @@ export interface IssuedToken {
   plaintext: string;
 }
 
-export class MainTokenService {
+/** 主令牌反查端口：供派生令牌签发 / 校验联动主令牌状态（IMP-14 / IMP-15）。 */
+export interface MainTokenLookup {
+  /** 返回未吊销主令牌的主体；不存在或已吊销返回 null。 */
+  getActive(mainTokenId: string): { userId: string } | null;
+}
+
+export class MainTokenService implements MainTokenLookup {
   private readonly records = new Map<string, MainTokenRecord>();
 
   issue(userId: string): IssuedToken {
@@ -90,6 +96,13 @@ export class MainTokenService {
     if (!record || record.revokedAt) return false;
     record.revokedAt = new Date().toISOString();
     return true;
+  }
+
+  /** 供派生令牌联动反查：不存在 / 已吊销返回 null。 */
+  getActive(mainTokenId: string): { userId: string } | null {
+    const record = this.records.get(mainTokenId);
+    if (!record || record.revokedAt) return null;
+    return { userId: record.userId };
   }
 
   /** 审计/列出：只暴露非敏感字段，永不含明文 */
@@ -137,11 +150,29 @@ export interface DerivedTokenRecord {
 export class DerivedTokenService {
   private readonly records = new Map<string, DerivedTokenRecord>();
 
+  constructor(private readonly mainLookup?: MainTokenLookup) {}
+
   issue(input: DerivedTokenInput): IssuedToken {
+    if (!input.userId.trim()) throw new McpTokenError('userId 不能为空', 'userId');
     if (!input.pluginId.trim()) throw new McpTokenError('pluginId 不能为空', 'pluginId');
     if (!input.sessionId.trim()) throw new McpTokenError('sessionId 不能为空', 'sessionId');
     if (!input.server.trim()) throw new McpTokenError('server 不能为空', 'server');
     if (input.ttlMs <= 0) throw new McpTokenError('ttlMs 必须大于 0', 'ttlMs');
+    if (!Array.isArray(input.allowedTools) || input.allowedTools.length === 0) {
+      throw new McpTokenError('allowedTools 必须为非空数组', 'allowedTools');
+    }
+    if (input.allowedTools.some((t) => typeof t !== 'string' || t.trim() === '')) {
+      throw new McpTokenError('allowedTools 存在非法项', 'allowedTools');
+    }
+
+    // IMP-14 / IMP-15：mainTokenId 必须反查到存在且未吊销的主令牌，且主体一致。
+    if (this.mainLookup) {
+      const main = this.mainLookup.getActive(input.mainTokenId);
+      if (!main) throw new McpTokenError('mainTokenId 不存在或已吊销', 'mainTokenId');
+      if (main.userId !== input.userId.trim()) {
+        throw new McpTokenError('派生令牌 userId 与主令牌主体不一致', 'userId');
+      }
+    }
 
     const tokenId = `dt-${randomBytes(8).toString('hex')}`;
     const secret = randomSecret();
@@ -172,6 +203,8 @@ export class DerivedTokenService {
     if (!record || record.revokedAt) return null;
     if (Date.now() > new Date(record.expiresAt).getTime()) return null;
     if (!safeEqual(record.hash, hashSecret(parts.secret, record.salt))) return null;
+    // IMP-15：主令牌一旦吊销 / 缺失，派生令牌立即失效，不沿用旧有效期。
+    if (this.mainLookup && !this.mainLookup.getActive(record.mainTokenId)) return null;
     return record;
   }
 

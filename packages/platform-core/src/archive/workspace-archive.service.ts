@@ -1,9 +1,12 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -15,6 +18,7 @@ import type {
   ArchiveResult,
   ArchiveServiceOptions,
   ArchiveStatus,
+  PruneReport,
   RestoreResult,
 } from './archive.types.js';
 import { SESSION_ID_RE } from './archive.types.js';
@@ -47,14 +51,17 @@ interface CollectedFile {
  *
  * - archive：打包 /workspace/<sid> + /root/.dsh 会话状态（jsonl 等），tar(ustar)+zstd；
  *   排除 node_modules/.git/缓存；超 maxArchiveBytes 降级为仅打 out/；产出 generation/manifest/checksum。
- * - restore：取最新完整代（不完整代跳过）；失败回退上一完整代。
+ * - restore：取最新完整代（不完整代跳过）；先验清单 HMAC 摘要再验载荷 checksum；
+ *   先写暂存目录、双向核对条目与尺寸，全部完整后原子替换目标工作区；中途失败不触碰目标，再回退上一完整代。
  * - listGenerations：失败不阻塞 turn，仅置 archiveStatus=failing。
  * - 本服务不直接对外暴露 HTTP；端点见 archive.controller.ts，桥侧异步钩子见 engine-bridge。
  */
 export class WorkspaceArchiveService {
-  private readonly options: Required<Omit<ArchiveServiceOptions, 'clock' | 'logger'>> &
-    Pick<ArchiveServiceOptions, 'clock' | 'logger'>;
+  private readonly options: Required<Omit<ArchiveServiceOptions, 'clock' | 'logger' | 'manifestSecret'>> &
+    Pick<ArchiveServiceOptions, 'clock' | 'logger' | 'manifestSecret'>;
   private readonly statuses = new Map<string, ArchiveStatus>();
+  /** per-session 串行锁：archive/restore 同一 sessionId 排队执行，避免交错写工作区（IMP-11）。 */
+  private readonly locks = new Map<string, Promise<unknown>>();
 
   constructor(options: ArchiveServiceOptions) {
     this.options = {
@@ -66,6 +73,7 @@ export class WorkspaceArchiveService {
         options.retainedGenerations > 0 ? options.retainedGenerations : DEFAULT_RETAINED_GENERATIONS,
       clock: options.clock,
       logger: options.logger,
+      manifestSecret: options.manifestSecret,
     };
   }
 
@@ -77,6 +85,10 @@ export class WorkspaceArchiveService {
 
   async archive(sessionId: string): Promise<ArchiveResult> {
     this.assertSessionId(sessionId);
+    return this.withLock(sessionId, () => this.archiveLocked(sessionId));
+  }
+
+  private async archiveLocked(sessionId: string): Promise<ArchiveResult> {
     try {
       const collected = this.collect(sessionId);
       const rawBytes = collected.reduce((sum, f) => sum + f.size, 0);
@@ -105,12 +117,29 @@ export class WorkspaceArchiveService {
         archiveBytes: payload.length,
         complete: true,
       };
+      manifest.manifestDigest = this.digestManifest(manifest);
 
       await this.options.store.putGeneration(sessionId, manifest, payload);
-      await this.options.store.pruneGenerations(sessionId, this.options.retainedGenerations);
 
-      this.statuses.set(sessionId, 'ok');
-      this.options.logger?.info?.(`archive ok`, { sessionId, generation, mode, rawBytes, archiveBytes: payload.length });
+      // prune 必须 await 并读取报告：删除失败写墓碑并上报，不再 fire-and-forget 吞错（BLK-7）。
+      const pruneReport = await this.options.store.pruneGenerations(sessionId, this.options.retainedGenerations);
+      if (pruneReport.failures.length > 0) {
+        this.statuses.set(sessionId, 'failing');
+        this.options.logger?.warn?.('prune 部分代次删除失败（已写墓碑/留待 GC）', {
+          sessionId,
+          failures: pruneReport.failures,
+        });
+      } else {
+        this.statuses.set(sessionId, 'ok');
+      }
+
+      this.options.logger?.info?.('archive ok', {
+        sessionId,
+        generation,
+        mode,
+        rawBytes,
+        archiveBytes: payload.length,
+      });
       return {
         sessionId,
         generation,
@@ -119,7 +148,7 @@ export class WorkspaceArchiveService {
         files: manifest.files,
         rawBytes,
         archiveBytes: payload.length,
-        status: 'ok',
+        status: this.statuses.get(sessionId) ?? 'ok',
       };
     } catch (error) {
       this.statuses.set(sessionId, 'failing');
@@ -132,9 +161,14 @@ export class WorkspaceArchiveService {
 
   async restore(sessionId: string, generation?: number): Promise<RestoreResult> {
     this.assertSessionId(sessionId);
+    return this.withLock(sessionId, () => this.restoreLocked(sessionId, generation));
+  }
+
+  private async restoreLocked(sessionId: string, generation?: number): Promise<RestoreResult> {
     try {
       const generations = await this.options.store.listGenerations(sessionId);
-      const complete = generations.filter((g) => g.complete && g.checksum);
+      // 完整代：有载荷 checksum，且清单 HMAC 摘要可独立校验通过（IMP-9）。
+      const complete = generations.filter((g) => g.complete && g.checksum && this.verifyManifestDigest(g));
       if (complete.length === 0) {
         this.statuses.set(sessionId, 'failing');
         return { sessionId, restored: false, generation: null, filesRestored: 0, fallbackUsed: false, message: '无可用完整代' };
@@ -161,7 +195,7 @@ export class WorkspaceArchiveService {
           continue;
         }
         try {
-          const filesRestored = this.extract(sessionId, loaded.payload, candidate.files);
+          const filesRestored = this.extractAndSwap(sessionId, loaded.payload, candidate);
           this.statuses.set(sessionId, 'ok');
           this.options.logger?.info?.('restore ok', { sessionId, generation: candidate.generation, fallbackUsed, filesRestored });
           return {
@@ -173,6 +207,7 @@ export class WorkspaceArchiveService {
             fallbackUsed,
           };
         } catch (extractErr) {
+          // 暂存阶段任何失败都未触碰目标工作区；回退上一完整代（BLK-6）。
           this.options.logger?.warn?.(`restore 代 ${candidate.generation} 失败，尝试上一完整代: ${errText(extractErr)}`, {
             sessionId,
           });
@@ -216,6 +251,24 @@ export class WorkspaceArchiveService {
       this.statuses.set(sessionId, 'failing');
       this.options.logger?.warn?.(`listGenerations failed: ${errText(error)}`, { sessionId });
       return [];
+    }
+  }
+
+  /** 墓碑 / 孤儿载荷 GC 重试透传；失败置 failing 并告警，不阻塞 turn。 */
+  async gcTombstones(sessionId?: string): Promise<PruneReport> {
+    try {
+      const report = await this.options.store.gcTombstones(sessionId);
+      if (report.failures.length > 0) {
+        this.options.logger?.warn?.('墓碑 GC 仍有残留', { failures: report.failures });
+      }
+      return report;
+    } catch (error) {
+      this.options.logger?.warn?.(`gcTombstones failed: ${errText(error)}`, { sessionId });
+      return {
+        deleted: 0,
+        tombstoned: 0,
+        failures: [{ generation: 0, reason: errText(error), failedAt: this.nowIso() }],
+      };
     }
   }
 
@@ -274,36 +327,110 @@ export class WorkspaceArchiveService {
     }
   }
 
-  private extract(sessionId: string, payload: Buffer, manifestFiles: ArchiveFileEntry[]): number {
+  /**
+   * 暂存解压 + 校验 + 原子替换（BLK-6 / IMP-9）：
+   * 1) 条目集与清单双向核对，逐条比对尺寸；
+   * 2) 全部写入会话专属暂存目录，目标工作区在此之前不被触碰；
+   * 3) 校验通过后按命名空间 rename 原子替换；任一环节失败只清理暂存，目标保持原样。
+   */
+  private extractAndSwap(sessionId: string, payload: Buffer, manifest: ArchiveManifest): number {
     const tar = zstdDecompressSync(payload);
     const entries = unpackTar(tar);
-    const expected = new Set(manifestFiles.map((f) => `${f.namespace === 'session-state' ? 'state' : 'workspace'}/${f.path}`));
-    let restored = 0;
+
+    const expected = new Map<string, ArchiveFileEntry>();
+    for (const f of manifest.files) expected.set(archiveEntryName(f), f);
+
+    const matched = new Set<string>();
     for (const entry of entries) {
-      if (expected.size > 0 && !expected.has(entry.name)) continue;
-      const target = this.resolveRestoreTarget(sessionId, entry.name);
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, entry.content);
-      restored += 1;
+      const exp = expected.get(entry.name);
+      if (!exp) throw new Error(`归档条目 ${entry.name} 不在清单内`);
+      if (matched.has(entry.name)) throw new Error(`归档条目重复: ${entry.name}`);
+      if (entry.content.length !== exp.size) {
+        throw new Error(`条目 ${entry.name} 尺寸不符：清单 ${exp.size}，实得 ${entry.content.length}`);
+      }
+      matched.add(entry.name);
     }
-    return restored;
+    for (const name of expected.keys()) {
+      if (!matched.has(name)) throw new Error(`清单条目 ${name} 缺失于归档包`);
+    }
+
+    const stageParent = mkdtempSync(path.join(this.options.workspaceRoot, `.restore-stage-${sessionId}-`));
+    const workspaceStage = path.join(stageParent, 'workspace');
+    const stateStage = path.join(stageParent, 'state');
+    mkdirSync(workspaceStage, { recursive: true });
+    mkdirSync(stateStage, { recursive: true });
+
+    try {
+      for (const entry of entries) {
+        const exp = expected.get(entry.name);
+        const base = exp?.namespace === 'session-state' ? stateStage : workspaceStage;
+        const target = this.stageTarget(base, entry.name, exp?.namespace);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, entry.content);
+      }
+
+      this.swapDir(workspaceStage, path.join(this.options.workspaceRoot, sessionId));
+      this.swapDir(stateStage, path.join(this.options.stateRoot, sessionId));
+    } finally {
+      rmSync(stageParent, { recursive: true, force: true });
+    }
+    return matched.size;
   }
 
-  /** 归档名 → 恢复落盘路径；拒绝越出会话目录前缀。 */
-  private resolveRestoreTarget(sessionId: string, archiveName: string): string {
+  /** 暂存目录内落盘路径：拒绝越出暂存基目录前缀。 */
+  private stageTarget(base: string, archiveName: string, namespace?: ArchiveFileEntry['namespace']): string {
     const [prefix, ...rest] = archiveName.split('/');
     const rel = rest.join('/');
-    const base = prefix === 'state' ? path.join(this.options.stateRoot, sessionId) : path.join(this.options.workspaceRoot, sessionId);
+    const expectedPrefix = namespace === 'session-state' ? 'state' : 'workspace';
+    if (prefix !== expectedPrefix) throw new Error(`归档条目命名空间不符: ${archiveName}`);
     const target = path.resolve(base, rel);
     if (target !== base && !target.startsWith(`${base}${path.sep}`)) {
-      throw new Error(`归档条目越出会话目录: ${archiveName}`);
+      throw new Error(`归档条目越出暂存目录: ${archiveName}`);
     }
     return target;
+  }
+
+  /** 暂存目录 → 目标目录原子替换；失败回滚备份，不留半写目标。 */
+  private swapDir(stageDir: string, targetDir: string): void {
+    mkdirSync(path.dirname(targetDir), { recursive: true });
+    if (!existsSync(targetDir)) {
+      renameSync(stageDir, targetDir);
+      return;
+    }
+    const backup = `${targetDir}.old-${randomUUID().slice(0, 8)}`;
+    renameSync(targetDir, backup);
+    try {
+      renameSync(stageDir, targetDir);
+    } catch (swapErr) {
+      try {
+        renameSync(backup, targetDir);
+      } catch {
+        // 回滚也失败：保留备份目录供人工排查，不覆盖原始目标。
+      }
+      throw swapErr instanceof Error ? swapErr : new Error(String(swapErr));
+    }
+    rmSync(backup, { recursive: true, force: true });
   }
 
   private checksumMatches(payload: Buffer, expected: string): boolean {
     const actual = createHash('sha256').update(payload).digest('hex');
     return actual === expected;
+  }
+
+  // ---------------------------------------------------- 清单 HMAC 摘要（IMP-9）
+
+  private digestManifest(manifest: ArchiveManifest): string {
+    const secret = this.options.manifestSecret ?? '';
+    const canonical = canonicalJson(manifest, ['manifestDigest']);
+    return createHmac('sha256', secret).update(canonical, 'utf8').digest('hex');
+  }
+
+  private verifyManifestDigest(manifest: ArchiveManifest): boolean {
+    if (!manifest.manifestDigest) return true; // 旧格式清单：无摘要字段，回退载荷 checksum 兜底。
+    const actual = this.digestManifest(manifest);
+    const a = Buffer.from(actual, 'utf8');
+    const b = Buffer.from(manifest.manifestDigest, 'utf8');
+    return a.length === b.length && timingSafeEqual(a, b);
   }
 
   private nowIso(): string {
@@ -315,6 +442,22 @@ export class WorkspaceArchiveService {
       throw new Error(`非法 sessionId: ${sessionId}`);
     }
   }
+
+  // ------------------------------------------------------------- 会话锁
+
+  private withLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    const prior = this.locks.get(sessionId) ?? Promise.resolve();
+    const next = prior.then(
+      () => fn(),
+      () => fn(),
+    );
+    this.locks.set(sessionId, next.catch(() => undefined));
+    return next;
+  }
+}
+
+function archiveEntryName(file: ArchiveFileEntry): string {
+  return `${file.namespace === 'session-state' ? 'state' : 'workspace'}/${file.path}`;
 }
 
 function isOutFile(file: CollectedFile): boolean {
@@ -323,4 +466,23 @@ function isOutFile(file: CollectedFile): boolean {
 
 function errText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** 递归按键排序序列化；排除指定字段，保证 HMAC 载荷稳定。 */
+function canonicalJson(value: unknown, exclude: string[]): string {
+  return JSON.stringify(sortCanonical(value, exclude));
+}
+
+function sortCanonical(value: unknown, exclude: string[]): unknown {
+  if (Array.isArray(value)) return value.map((v) => sortCanonical(v, exclude));
+  if (value && typeof value === 'object') {
+    const source = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(source).sort()) {
+      if (exclude.includes(key)) continue;
+      out[key] = sortCanonical(source[key], exclude);
+    }
+    return out;
+  }
+  return value;
 }

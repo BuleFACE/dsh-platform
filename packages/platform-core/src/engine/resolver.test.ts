@@ -13,7 +13,7 @@ interface SchedulerRequest {
   token?: string;
 }
 
-function startFakeScheduler(opts: { failStatus?: number; queueFull?: boolean; pending?: number } = {}): Promise<{ url: string; requests: SchedulerRequest[]; close: () => Promise<void> }> {
+function startFakeScheduler(opts: { failStatus?: number; queueFull?: boolean; pending?: number; rateLimited?: boolean } = {}): Promise<{ url: string; requests: SchedulerRequest[]; close: () => Promise<void> }> {
   const requests: SchedulerRequest[] = [];
   let pendingLeft = opts.pending ?? 0;
   const server: Server = createServer((req, res) => {
@@ -32,6 +32,11 @@ function startFakeScheduler(opts: { failStatus?: number; queueFull?: boolean; pe
         if (opts.queueFull) {
           res.writeHead(429, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ error: { code: 'POOL_QUEUE_FULL', retryAfterSeconds: 30, message: 'queue full' } }));
+          return;
+        }
+        if (opts.rateLimited) {
+          res.writeHead(429, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'RATE_LIMITED', retryAfterSeconds: 5, message: 'too many allocates' } }));
           return;
         }
         if (opts.failStatus) {
@@ -119,6 +124,19 @@ describe('EngineResolver', () => {
 
     const allocate = scheduler.requests.find((r) => r.path === '/v1/allocate');
     expect(allocate?.body).toMatchObject({ sessionId: 's-q', userId: 'u-1' });
+  });
+
+  it('IMP-30：429 非排队满额码（RATE_LIMITED）→ ENGINE_UNAVAILABLE，不归 POOL_QUEUE_FULL', async () => {
+    const scheduler = await startFakeScheduler({ rateLimited: true });
+    servers.push(scheduler);
+    const resolver = new SchedulerResolver({ url: scheduler.url, token: 't', timeoutMs: 1000 });
+
+    const err = await resolver.resolve({ sessionId: 's-rate' }).catch((e) => e);
+    expect(err).toBeInstanceOf(EngineError);
+    expect(err.code).toBe('ENGINE_UNAVAILABLE');
+    expect(err.code).not.toBe('POOL_QUEUE_FULL');
+    expect(err.message).toContain('429');
+    expect(err.retryable).toBe(true);
   });
 
   it('scheduler：429 SESSION_RESTORE_PENDING 有界重试，恢复完成后返回 engineUrl 与 workspaceGeneration', async () => {

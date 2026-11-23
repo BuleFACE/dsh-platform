@@ -140,14 +140,26 @@ export class SchedulerResolver implements EngineResolver {
       if (code === 'SESSION_RESTORE_PENDING') {
         return { kind: 'pending', message: body.error?.message ?? '会话归档恢复中' };
       }
-      // 排队满额（其他 429）：解析 retryAfterSeconds，映射为可读错误；适配器/门户按建议等待，不做无限重试
       const retryAfter = Number(body.error?.retryAfterSeconds ?? 0);
-      const waitText = retryAfter > 0 ? `，请约 ${retryAfter} 秒后重试` : '，请稍后重试';
+      if (code === 'POOL_QUEUE_FULL') {
+        // 仅调度器明确报排队满额才归 POOL_QUEUE_FULL；解析 retryAfterSeconds，可读错误
+        const waitText = retryAfter > 0 ? `，请约 ${retryAfter} 秒后重试` : '，请稍后重试';
+        return {
+          kind: 'error',
+          error: new EngineError(
+            'POOL_QUEUE_FULL',
+            `引擎实例排队已满${waitText}`,
+            true,
+            retryAfter > 0 ? retryAfter : undefined,
+          ),
+        };
+      }
+      // 其他 429 码（限流/慢启动/未知）不归排队满额，按引擎不可达/可重试归因
       return {
         kind: 'error',
         error: new EngineError(
-          'POOL_QUEUE_FULL',
-          `引擎实例排队已满${waitText}`,
+          'ENGINE_UNAVAILABLE',
+          `调度器限流（HTTP 429${code ? ` ${code}` : ''}）：${body.error?.message ?? '请稍后重试'}`,
           true,
           retryAfter > 0 ? retryAfter : undefined,
         ),

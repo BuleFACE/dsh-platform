@@ -102,6 +102,14 @@ storage:
     uri: mongodb://127.0.0.1:27017/dsh
     dbName: dsh
 
+fourlib:
+  # 四库存储底座：enabled=false 走内存 provider（本地/mock）；true 装配 PG provider + 归属表。
+  # 地址/凭据不入库，真实值由 local/test overlay 或 DSH__FOURLIB__PG__URL 注入。
+  pg:
+    enabled: false
+    url: postgres://127.0.0.1:5432/dsh_fourlib
+    poolMax: 5
+
 gateway:
   # 记忆后端 mnemon（检索）；endpoint 空表示未接入，不拒绝启动
   mnemon:

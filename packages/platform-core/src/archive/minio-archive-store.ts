@@ -4,6 +4,7 @@ import type {
   ArchiveFileEntry,
   ArchiveManifest,
   ArchiveStore,
+  PruneReport,
 } from './archive.types.js';
 import { SESSION_ID_RE } from './archive.types.js';
 import { MinioS3Client, type S3Transport } from './minio-s3-client.js';
@@ -161,14 +162,47 @@ export class MinioArchiveStore implements ArchiveStore {
     };
   }
 
-  async pruneGenerations(sessionId: string, retain: number): Promise<void> {
-    if (retain < 1) return;
+  async pruneGenerations(sessionId: string, retain: number): Promise<PruneReport> {
+    const report: PruneReport = { deleted: 0, tombstoned: 0, failures: [] };
+    if (retain < 1) return report;
     const generations = await this.listGenerations(sessionId);
-    if (generations.length <= retain) return;
+    if (generations.length <= retain) return report;
     const stale = generations.slice(0, generations.length - retain);
     for (const gen of stale) {
-      this.pruneOne(sessionId, gen.generation);
+      await this.pruneOne(sessionId, gen.generation, report);
     }
+    return report;
+  }
+
+  /**
+   * 墓碑 / 孤儿载荷 GC 重试（IMP-12）：对已墓碑代次重试删除残留载荷；
+   * 载荷清除后回收墓碑对象；仍失败记入报告。
+   */
+  async gcTombstones(sessionId?: string): Promise<PruneReport> {
+    const report: PruneReport = { deleted: 0, tombstoned: 0, failures: [] };
+    const prefix = sessionId ? this.generationPrefix(sessionId) : `${this.prefix}generations/`;
+    const keys = await this.client.listKeys(prefix);
+    const tombstoneRe = /^(\d+)\.manifest\.json\.pruned$/u;
+    for (const key of keys) {
+      const base = key.slice(prefix.length);
+      const match = tombstoneRe.exec(base);
+      if (!match) continue;
+      const generation = Number(match[1]);
+      const sid = sessionId ?? this.sessionIdFromKey(key);
+      if (!sid) continue;
+      const manifestKey = this.manifestKey(sid, generation);
+      const payloadKey = this.payloadKey(sid, generation);
+      try {
+        // 重试删除原始清单与载荷，最后回收墓碑；任一缺失按 404 视为已删。
+        await this.client.deleteObject(manifestKey);
+        await this.client.deleteObject(payloadKey);
+        await this.client.deleteObject(key);
+        report.deleted += 1;
+      } catch (err) {
+        report.failures.push({ generation, reason: errText(err), failedAt: new Date().toISOString() });
+      }
+    }
+    return report;
   }
 
   /** 读取产物字节（E2E/内部核对用；不在 {@link ArchiveStore} 端口上）。不存在返回 null。 */
@@ -179,10 +213,63 @@ export class MinioArchiveStore implements ArchiveStore {
 
   // --------------------------------------------------------------- internal
 
-  private pruneOne(sessionId: string, generation: number): void {
-    // 尽力而为：删除失败不向调用方抛错（与本地实现口径一致）。
-    void this.client.deleteObject(this.manifestKey(sessionId, generation)).catch(() => undefined);
-    void this.client.deleteObject(this.payloadKey(sessionId, generation)).catch(() => undefined);
+  /**
+   * 删除一代：await 两个 DELETE；404 视为成功。5xx / 网络失败不吞错——
+   * 写 `.manifest.json.pruned` 墓碑对象（listGenerations 跳过），载荷留待 GC 重试，
+   * 失败明细进入报告，由服务层置 failing 并告警（BLK-7）。
+   */
+  private async pruneOne(sessionId: string, generation: number, report: PruneReport): Promise<void> {
+    const manifestKey = this.manifestKey(sessionId, generation);
+    const payloadKey = this.payloadKey(sessionId, generation);
+    let manifestDeleted = true;
+    let payloadDeleted = true;
+    let lastReason = '';
+
+    try {
+      await this.client.deleteObject(manifestKey);
+    } catch (err) {
+      manifestDeleted = false;
+      lastReason = errText(err);
+    }
+    try {
+      await this.client.deleteObject(payloadKey);
+    } catch (err) {
+      payloadDeleted = false;
+      lastReason = lastReason || errText(err);
+    }
+
+    if (manifestDeleted && payloadDeleted) {
+      report.deleted += 1;
+      return;
+    }
+
+    // 删除失败：写墓碑对象，列表跳过该代；载荷不物理删除，等 GC 重试。
+    const tombstoneBody = JSON.stringify({
+      generation,
+      reason: lastReason,
+      failedAt: new Date().toISOString(),
+      deleted: false,
+    });
+    try {
+      await this.client.putObject(
+        `${manifestKey}.pruned`,
+        Buffer.from(tombstoneBody, 'utf8'),
+        'application/json',
+      );
+      report.tombstoned += 1;
+    } catch (tombErr) {
+      report.failures.push({ generation, reason: `墓碑写入失败: ${errText(tombErr)}`, failedAt: new Date().toISOString() });
+    }
+    report.failures.push({ generation, reason: lastReason || '删除失败', failedAt: new Date().toISOString() });
+  }
+
+  /** 从对象键反解 sessionId：`<prefix>generations/<sid>/<gen>....`。 */
+  private sessionIdFromKey(key: string): string | null {
+    const prefix = `${this.prefix}generations/`;
+    if (!key.startsWith(prefix)) return null;
+    const rest = key.slice(prefix.length);
+    const slash = rest.indexOf('/');
+    return slash > 0 ? rest.slice(0, slash) : null;
   }
 
   private generationPrefix(sessionId: string): string {
@@ -226,6 +313,10 @@ function normalizePrefix(prefix: string | undefined): string {
   const trimmed = (prefix ?? '').trim();
   if (trimmed === '') return '';
   return trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
+}
+
+function errText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** 校验产物相对路径：拒绝绝对路径与 `..` 逃逸；归一为 POSIX 分隔符。 */

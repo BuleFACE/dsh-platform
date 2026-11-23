@@ -1,0 +1,42 @@
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+.pnpm-store/
+
+# 本地证据/探针输出，不入库
+_probe/
+.tmp-vitest/
+
+# 环境与凭据：一律不提交（示例模板除外）
+.env
+.env.*
+*.local.env
+config/*.local.yaml
+*.key
+*.pem
+*.p12
+secrets/
+**/secrets.yaml
+
+# LibreChat 二开源码（独立仓库 fork，体积大，不入本仓库）；
+# 仅保留二开必需的配置文件，便于复现与 Gitee 归档
+packages/portal/librechat/*
+!packages/portal/librechat/librechat.yaml
+!packages/portal/librechat/librechat.example.yaml
+
+# 日志
+logs/
+*.log
+
+# 本地临时目录（探针脚本、上传件、npm 缓存），不入库
+_inbox/
+.npm-cache/
+
+# 本地存档仓库（M2.6 段 1 本地实现；段 2 切 MinIO 后此目录不再产生）
+.archive-store/
+**/.archive-store/
+
+# 本地临时（测试/探针）
+.tmp/

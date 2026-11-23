@@ -7,15 +7,18 @@ import type { FourLibGateway } from './ports.js';
 import { FourLibKnowledgePort, FourLibParamPort, FourLibRulePort } from './fourlib-ports.js';
 import type { DshMnemonClient } from './memory/mnemon-client.js';
 import { MnemonMemoryPort } from './memory/mnemon-memory-port.js';
+import { NOOP_GATEWAY_AUDIT_SINK, type GatewayAuditSink } from './audit-sink.js';
 
 export interface GatewayOptions {
   fourlib: FourLibService;
   mnemon: DshMnemonClient;
+  /** 越界召回命中审计下沉；缺省 no-op。 */
+  auditSink?: GatewayAuditSink;
 }
 
 export function createGateway(options: GatewayOptions): FourLibGateway {
   return {
-    memory: new MnemonMemoryPort(options.mnemon),
+    memory: new MnemonMemoryPort(options.mnemon, options.auditSink ?? NOOP_GATEWAY_AUDIT_SINK),
     knowledge: new FourLibKnowledgePort(options.fourlib),
     rule: new FourLibRulePort(options.fourlib),
     param: new FourLibParamPort(options.fourlib),

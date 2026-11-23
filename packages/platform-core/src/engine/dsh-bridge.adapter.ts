@@ -115,16 +115,26 @@ export class DshBridgeAdapter implements EngineAdapter {
     const metadata = request.metadata ?? {};
     // 工作区目录固定为 <workspaceRoot>/<sessionId>，不依赖调用方 metadata.cwd，防池内复用串文件
     const cwd = `${this.config.workspaceRoot}/${sessionId}`;
-    const body = await this.requestJson<{ sessionId?: string; session_id?: string; cwd?: string }>(
-      resolved.engineUrl,
-      'POST',
-      this.config.paths.openSession,
-      {
-        ...(resumeId ? { sessionId: resumeId } : {}),
-        cwd,
-        ...(metadata.env ? { env: metadata.env } : {}),
-      },
-    );
+    let body: { sessionId?: string; session_id?: string; cwd?: string };
+    try {
+      body = await this.requestJson<{ sessionId?: string; session_id?: string; cwd?: string }>(
+        resolved.engineUrl,
+        'POST',
+        this.config.paths.openSession,
+        {
+          ...(resumeId ? { sessionId: resumeId } : {}),
+          cwd,
+          ...(metadata.env ? { env: metadata.env } : {}),
+        },
+      );
+    } catch (openError) {
+      // BLK-10：resolve 已成功分配实例，但桥 open 非 2xx → best-effort release 恰好一次，
+      // 释放失败不覆盖原始 open 错误；registry 未登记（成功才 set），无需回滚条目。
+      if (this.resolver) {
+        await this.resolver.release(sessionId).catch(() => undefined);
+      }
+      throw openError;
+    }
     const bridgeSessionId = body.sessionId ?? body.session_id ?? sessionId;
 
     this.registry.set(sessionId, { engineUrl: resolved.engineUrl, bridgeSessionId });

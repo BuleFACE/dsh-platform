@@ -15,7 +15,10 @@ const argvOut = process.env.FAKE_DSH_ARGV_OUT;
 if (argvOut) fs.writeFileSync(argvOut, JSON.stringify(process.argv.slice(2)));
 if (process.argv.includes('--version')) { console.log('0.2.1-test'); process.exit(0); }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const envOut = process.env.FAKE_DSH_ENV_OUT;
+if (envOut) fs.writeFileSync(envOut, JSON.stringify(process.env));
 if (scenario === 'crash') { console.error('boom-stderr-line'); process.exit(3); }
+if (scenario === 'envdump') { process.exit(0); }
 if (scenario === 'hang') { setInterval(() => {}, 1000); }
 const lines = [
   '{"type":"session","sessionId":"session-real-123","cwd":"/root"}',
@@ -69,6 +72,8 @@ async function postSession(base: string, body: Record<string, unknown>): Promise
   });
   return { status: res.status, json: (await res.json()) as { sessionId: string; cwd?: string } };
 }
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 async function postTurn(base: string, sid: string, body: Record<string, unknown>) {
   const res = await fetch(`${base}/v1/sessions/${sid}/turns`, {
@@ -321,5 +326,73 @@ describe('engine-bridge', () => {
 
     const miss = await fetch(`${bridge.base}/v1/nope`, { method: 'GET' });
     expect(miss.status).toBe(404);
+  });
+
+  it('BLK-9：同 session 在途 turn 未结束 → 第二轮 409 SESSION_BUSY，不新增第二个子进程', async () => {
+    const hang = await startBridge(5_000);
+    try {
+      const { json } = await postSession(hang.base, { env: { FAKE_DSH_SCENARIO: 'hang' } });
+      const sid: string = json.sessionId;
+
+      const first = fetch(`${hang.base}/v1/sessions/${sid}/turns`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: '挂起任务' }),
+      });
+      await sleep(150); // 等首个子进程起来并保持在途
+      expect(hang.runner.hasActiveTurn(sid)).toBe(true);
+
+      const second = await fetch(`${hang.base}/v1/sessions/${sid}/turns`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input: '第二轮' }),
+      });
+      expect(second.status).toBe(409);
+      const secondBody = await second.json();
+      expect(secondBody.error.code).toBe('SESSION_BUSY');
+
+      // 忙锁仍在：第二轮未起新进程，首个 turn 继续在途
+      expect(hang.runner.hasActiveTurn(sid)).toBe(true);
+      await hang.runner.closeSession(sid);
+      await first.catch(() => undefined);
+    } finally {
+      await hang.server.close();
+    }
+  });
+
+  it('IMP-17：敏感/受保护环境变量经请求拒绝（400 FORBIDDEN_ENV）；父进程非白名单凭据不进子进程', async () => {
+    const sensitive: Record<string, string>[] = [
+      { DOUBAO_API_KEY: 'leak' },
+      { X_TOKEN: 'tok' },
+      { MY_SECRET: 's' },
+      { PATH: '/evil' },
+      { 'BAD KEY': 'v' },
+    ];
+    for (const env of sensitive) {
+      const res = await fetch(`${bridge.base}/v1/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ env }),
+      });
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.error.code).toBe('FORBIDDEN_ENV');
+    }
+
+    // 父进程注入一个非白名单秘密变量；请求侧普通变量可透传，秘密变量不得进入子进程环境
+    process.env.REVIEW_PARENT_SECRET = 'parent-secret-xyz';
+    try {
+      const envOut = path.join(bridge.workspaceRoot, `env-${randomUUID()}.json`);
+      const opened = await postSession(bridge.base, {
+        env: { FAKE_DSH_SCENARIO: 'envdump', FAKE_DSH_ENV_OUT: envOut, REVIEW_PUBLIC: 'public-ok' },
+      });
+      await postTurn(bridge.base, opened.json.sessionId, { input: 'env-check' });
+
+      const childEnv = JSON.parse(fs.readFileSync(envOut, 'utf-8')) as Record<string, string | undefined>;
+      expect(childEnv.REVIEW_PARENT_SECRET).toBeUndefined();
+      expect(childEnv.REVIEW_PUBLIC).toBe('public-ok');
+    } finally {
+      delete process.env.REVIEW_PARENT_SECRET;
+    }
   });
 });

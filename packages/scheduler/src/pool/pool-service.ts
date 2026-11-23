@@ -227,6 +227,8 @@ export class PoolService {
   /** 空闲实例优先出队：FIFO 顺序分配；受全局/用户上限约束。 */
   private promoteQueue(): void {
     for (const q of this.store.listQueue()) {
+      // 出队前复核门闩：恢复未完成的排队会话不绑定实例（与 allocate 入口同一守卫口径）。
+      if (this.latch.isPending(q.sessionId)) continue;
       const candidates = this.freeCandidates();
       if (candidates.length === 0) break;
       const active = this.store.listSessions();
@@ -485,15 +487,47 @@ export class PoolService {
       deploy.image !== image ||
       deploy.revision !== revision ||
       deploy.cpuRequest !== spec.cpuRequest ||
-      deploy.memoryRequest !== spec.memoryRequest;
+      deploy.memoryRequest !== spec.memoryRequest ||
+      deploy.cpuLimit !== spec.cpuLimit ||
+      deploy.memoryLimit !== spec.memoryLimit;
     if (specDiff) {
       await this.k8s.applyDeployment(namespace, spec);
       this.audit.record('deploy-upgrade', '暖池 Deployment 滚动升级（镜像/修订/资源变更）', {
         detail: {
-          from: { image: deploy.image, revision: deploy.revision, cpuRequest: deploy.cpuRequest, memoryRequest: deploy.memoryRequest },
-          to: { image, revision, cpuRequest: spec.cpuRequest, memoryRequest: spec.memoryRequest },
+          from: {
+            image: deploy.image,
+            revision: deploy.revision,
+            cpuRequest: deploy.cpuRequest,
+            memoryRequest: deploy.memoryRequest,
+            cpuLimit: deploy.cpuLimit,
+            memoryLimit: deploy.memoryLimit,
+          },
+          to: {
+            image,
+            revision,
+            cpuRequest: spec.cpuRequest,
+            memoryRequest: spec.memoryRequest,
+            cpuLimit: spec.cpuLimit,
+            memoryLimit: spec.memoryLimit,
+          },
         },
       });
+      // 回读比对：apply 后再读 Deployment，limits/requests/镜像仍漂移则记审计，避免全量替换被静默吞掉。
+      const after = await this.k8s.getDeployment(namespace, deploymentName);
+      if (after) {
+        const drift =
+          after.image !== spec.image ||
+          after.revision !== spec.revision ||
+          after.cpuRequest !== spec.cpuRequest ||
+          after.memoryRequest !== spec.memoryRequest ||
+          after.cpuLimit !== spec.cpuLimit ||
+          after.memoryLimit !== spec.memoryLimit;
+        if (drift) {
+          this.audit.record('deploy-apply-drift', 'apply 回读发现规格仍漂移', {
+            detail: { expected: spec, actual: after },
+          });
+        }
+      }
       return;
     }
     if (deploy.replicas !== spec.replicas) {
@@ -528,7 +562,7 @@ export class PoolService {
     return Boolean(inst.engineUrl);
   }
 
-  /** 单个实例探活；连续失败达阈值即删 Pod 重建。 */
+  /** 单个实例探活；连续失败达阈值即删 Pod 重建。忙会话实例豁免强删（IMP-23）。 */
   private async probeInstance(inst: InstanceRecord): Promise<void> {
     const ok = await this.probe(`${inst.engineUrl}/healthz`, this.config.k8s.probeTimeoutMs);
     if (ok) {
@@ -538,17 +572,33 @@ export class PoolService {
       inst.healthy = true;
       inst.failureCount = 0;
       inst.note = '';
-    } else {
-      inst.failureCount += 1;
+      return;
+    }
+
+    // 忙会话豁免：在途 turn 所在实例不因探针失败被强杀；只标 unhealthy、保留失败计数，
+    // 待忙锁释放后的下一轮巡检再按阈值判定。节点抖动 / NetworkPolicy / 回环不可达不杀在途会话。
+    const busySession = inst.sessions
+      .map((sid) => this.store.getSession(sid))
+      .find((s) => s?.busy);
+    if (busySession) {
       inst.healthy = false;
-      if (inst.failureCount >= this.config.k8s.probeFailureThreshold) {
-        this.audit.record('probe-rebuild', `探活连续失败 ${inst.failureCount} 次，删 Pod 重建`, {
-          pod: inst.pod,
-          detail: { failures: inst.failureCount },
-        });
-        await this.k8s.deletePod(this.config.k8s.namespace, inst.pod);
-        inst.note = 'probe-rebuild-scheduled';
-      }
+      inst.note = 'probe-busy-protected';
+      this.audit.record('probe-busy-skip', '实例存在忙会话，探活失败不强删，待忙锁释放后再巡检', {
+        pod: inst.pod,
+        detail: { session: busySession.sessionId },
+      });
+      return;
+    }
+
+    inst.failureCount += 1;
+    inst.healthy = false;
+    if (inst.failureCount >= this.config.k8s.probeFailureThreshold) {
+      this.audit.record('probe-rebuild', `探活连续失败 ${inst.failureCount} 次，删 Pod 重建`, {
+        pod: inst.pod,
+        detail: { failures: inst.failureCount },
+      });
+      await this.k8s.deletePod(this.config.k8s.namespace, inst.pod);
+      inst.note = 'probe-rebuild-scheduled';
     }
   }
 

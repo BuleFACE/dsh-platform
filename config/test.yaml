@@ -20,6 +20,14 @@ server:
 facade:
   toolCallMode: suppress
 
+# 四库 PG：test 基线默认内存 provider；真 PG 集成测试由 DSH_E2E_PG_URL 单独控制
+# （缺失时 describe.skip）。模块装配需要 PG 时经 DSH__FOURLIB__PG__ENABLED / __URL 注入。
+fourlib:
+  pg:
+    enabled: false
+    url: postgres://127.0.0.1:5432/dsh_fourlib
+    poolMax: 5
+
 # 审计鉴权：test 为内网联调环境，沿用空 token + 显式逃生舱（启动会打醒目 WARN）。
 # 生产（prod.yaml）必须注入 DSH__AUDIT__INGESTTOKEN / ADMINTOKEN，禁止开启 allowNoAuth。
 audit:

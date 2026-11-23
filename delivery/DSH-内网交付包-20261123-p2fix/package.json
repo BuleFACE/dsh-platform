@@ -1,0 +1,26 @@
+{
+  "name": "dsh-platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSH 产品化重构 monorepo：DSH 作为 headless 引擎，LibreChat 作为门户，自研核心收窄为适配器/调度器/四库网关/任务中心",
+  "packageManager": "pnpm@9.15.9",
+  "engines": {
+    "node": ">=24 <25",
+    "pnpm": ">=9"
+  },
+  "scripts": {
+    "lint": "pnpm -r --workspace-concurrency=2 run lint",
+    "test": "pnpm -r --workspace-concurrency=2 run test",
+    "build": "pnpm -r --workspace-concurrency=2 run build",
+    "verify": "pnpm lint && pnpm test && pnpm build",
+    "clean": "pnpm -r run clean"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.13.0",
+    "@types/node": "^22.7.5",
+    "eslint": "^9.13.0",
+    "typescript": "^5.6.3",
+    "typescript-eslint": "^8.11.0",
+    "vitest": "^2.1.3"
+  }
+}

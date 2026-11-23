@@ -24,6 +24,8 @@ export interface DeploymentInfo {
   revision: string;
   cpuRequest: string;
   memoryRequest: string;
+  cpuLimit: string;
+  memoryLimit: string;
 }
 
 export interface WarmpoolDeploymentSpec {

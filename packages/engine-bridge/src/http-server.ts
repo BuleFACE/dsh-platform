@@ -1,8 +1,22 @@
 import http from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import type { BridgeConfig, TurnRequest } from './types.js';
 import { BridgeHttpError, EngineRunner } from './runner.js';
 
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/** 内部端点令牌常量时间校验；配置为空或缺头一律 fail-closed 401。 */
+function assertInternalToken(req: http.IncomingMessage, config: BridgeConfig): void {
+  const provided = typeof req.headers['x-internal-token'] === 'string' ? req.headers['x-internal-token'] : undefined;
+  const expected = config.internalToken ?? '';
+  let ok = false;
+  if (expected && provided && !/\s/.test(provided)) {
+    const a = Buffer.from(provided, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    ok = a.length === b.length && timingSafeEqual(a, b);
+  }
+  if (!ok) throw new BridgeHttpError(401, 'UNAUTHORIZED', '无效的内部令牌');
+}
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -103,6 +117,11 @@ async function handle(
       throw new BridgeHttpError(400, 'MISSING_INPUT', 'turn.input 为必填非空字符串');
     }
 
+    // BLK-9：同 session 在途 turn 未结束 → 409 SESSION_BUSY，不起第二个子进程
+    if (runner.hasActiveTurn(sid)) {
+      throw new BridgeHttpError(409, 'SESSION_BUSY', `会话 ${sid} 已有在途 turn，拒绝并发第二轮`);
+    }
+
     const record = runner.getSession(sid) ?? runner.openSession({ sessionId: sid });
     res.writeHead(200, {
       'Content-Type': 'application/x-ndjson; charset=utf-8',
@@ -131,8 +150,9 @@ async function handle(
     sink.writeLine(JSON.stringify({ type: 'bridge.session', sessionId: record.sessionId, cwd: record.cwd }));
     runner.startTurn(sid, turn.input, sink);
 
-    req.on('close', () => {
-      if (!finished) {
+    // BLK-3：以响应体 close + writableEnded 判定真实断连；响应未正常写完才中止子进程。
+    res.on('close', () => {
+      if (!finished && !res.writableEnded) {
         finished = true;
         runner.abortSession(sid);
       }
@@ -164,6 +184,7 @@ async function handle(
 
   const restoreMatch = path.match(/^\/internal\/sessions\/([A-Za-z0-9._-]+)\/restore$/);
   if (req.method === 'POST' && restoreMatch) {
+    assertInternalToken(req, config);
     const sid = restoreMatch[1] as string;
     if (!SESSION_ID_RE.test(sid)) {
       throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
@@ -180,6 +201,7 @@ async function handle(
 
   const statusMatch = path.match(/^\/internal\/sessions\/([A-Za-z0-9._-]+)\/archive-status$/);
   if (req.method === 'GET' && statusMatch) {
+    assertInternalToken(req, config);
     const sid = statusMatch[1] as string;
     if (!SESSION_ID_RE.test(sid)) {
       throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');

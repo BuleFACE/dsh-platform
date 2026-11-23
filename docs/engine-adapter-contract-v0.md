@@ -340,7 +340,8 @@ data: [DONE]
 
 - 按 `{ mainTokenId, userId, pluginId, sessionId, server, allowedTools, ttlMs }` 签发；scope 限该 `server` + `allowedTools`；`expiresAt = 签发时刻 + ttlMs`，**TTL 跟会话**。
 - `rotate(tokenId, ttlMs)`：签发新令牌并继承会话 / scope，`rotatedFrom` 指向旧令牌，旧令牌吊销；`revoke`；`auditExport()` 不含明文 / hash / salt。
-- 非法入参（空 `pluginId` / `sessionId` / `server`、非正 `ttlMs`、空 `allowedTools`）抛 `McpTokenError`；过期或已吊销 `verify` 返回 `null`。
+- 非法入参（空 `userId` / `pluginId` / `sessionId` / `server`、非正 `ttlMs`、空 `allowedTools` 或含空串项）抛 `McpTokenError`；`mainTokenId` 必须反查到存在且未吊销的主令牌，且派生 `userId` 与主令牌主体一致，否则拒绝签发。
+- `verify` 联动主令牌状态：主令牌一旦吊销 / 记录缺失，派生令牌立即返回 `null`，不沿用旧有效期；派生令牌自身过期或已吊销同样返回 `null`。
 
 ### 9.2 令牌字段表
 
@@ -376,15 +377,23 @@ data: [DONE]
 | `allowedTools` | 片段声明 | 是（非空数组、无空串） | — | 同上；参与三级交集（§9.4） |
 | `lazy` | 片段声明 | 否 | — | 同上 |
 | `timeout` | 片段声明 | 否 | — | 同上 |
+| `nonce` | 签发时生成随机数 | 是 | — | 参与 HMAC；验签通过后一次性消费，重放即拒 |
+| `expiresAt` | 服务端计算（epoch ms） | 是 | — | `Date.now() <= expiresAt` 才有效；参与 HMAC |
+| `principal` | 签发入参（绑定 userId） | 是 | — | 参与 HMAC；验签时与调用方已认证主体比对 |
 | `pluginId` / `signature` | `SignedFragment` | 是 | — | 验签对象 |
 
-**验签**：`HmacFragmentVerifier` 以 HMAC-SHA256 对规范化 JSON（`pluginId + endpoint + tokenRef + sorted(allowedTools) + lazy + timeout`）签名 / 校验，恒定时间比对；验签失败抛 `McpPolicyError`，拒绝生效。
+**验签**：`HmacFragmentVerifier` 以 HMAC-SHA256 对规范化 JSON（`pluginId + endpoint + tokenRef + sorted(allowedTools) + lazy + timeout + nonce + expiresAt + principal`）签名 / 校验，恒定时间比对；验签失败抛 `McpPolicyError`，拒绝生效。
 
 **策略校验**：
 
 - `endpoint` 精确命中 `endpointWhitelist`（平台预置 MCPHub 地址）；
-- `tokenRef` 命中 `tokenRefNamespaceWhitelist` 前缀（如 `mcp:hub:`）；
-- `allowedTools` 为非空字符串数组且无空串。
+- `tokenRef` 命中 `tokenRefNamespaceWhitelist`：按 `:` 命名空间**段边界**逐段匹配；拒绝空前缀、空段、`.` / `..` 段与 `/`、`\` 穿越字符，句柄段命中白名单字符集（`[A-Za-z0-9_-]`）；
+- `allowedTools` 为非空字符串数组且无空串；
+- **时效**：`Date.now() > expiresAt` 拒绝；
+- **主体绑定**：传入 `expectedPrincipal` 时，`fragment.principal` 必须一致，否则拒绝；
+- **nonce 一次性消费**：验签 / 时效 / 主体 / 白名单全部通过后登记 nonce；同一 nonce 二次使用拒绝。nonce 库存由 `FileNonceStore` 落盘（路径取 `archive.stateRoot` 下 `mcp/fragment-nonces.json`，工厂注入，不硬编码绝对路径），进程重启 / 新实例后已消费 nonce 仍不可重放；过期记录惰性清理。
+
+**向后兼容**：缺 `nonce` / `expiresAt` / `principal` 任一字段的旧格式片段必须拒绝，**不允许降级**为无时效 / 无主体 / 可重放的旧链路。
 
 ### 9.4 三级工具交集（`mcp/tool-intersection.ts`）
 
@@ -404,8 +413,9 @@ data: [DONE]
 | `mcp.endpointWhitelist[]` | 平台预置 MCPHub endpoint 白名单 | 按部署环境填 |
 | `mcp.tokenRefNamespaceWhitelist[]` | 允许的 tokenRef 命名空间前缀 | 如 `mcp:hub:` |
 | `mcp.derivedTokenTtlMs` | 派生令牌缺省 TTL（跟会话） | 演示用 60000ms |
+| nonce 持久化路径 | 复用 `archive.stateRoot`（`<stateRoot>/mcp/fragment-nonces.json`） | 不新增 mcp 配置键；由工厂注入路径 |
 
 ### 9.7 段 1 落地与段 2 遗留
 
-- **段 1 已落地**：主 / 派生令牌内存服务、片段验签与白名单策略、三级交集、审计 principal；证据与计数见 `_probe/phase2/segment1/gateway-token-receipt.md`。
-- **段 2 遗留**：令牌库存 / 审计 PG 持久化；`mcp.fragment.yml` 的 YAML 解析、插件包内读取与签名装载（段 1 只校验已反序列化的 `SignedFragment` 对象）；令牌轮换单独审计条目；会话销毁时派生令牌批量清理联动（session → tokens）；KMS / 密钥托管后置（§7.6）。
+- **段 1 已落地**：主 / 派生令牌内存服务、片段验签与白名单策略、三级交集、审计 principal；BLK-8 修复后片段携带 `nonce / expiresAt / principal` 并纳入 HMAC，验签链覆盖时效、主体绑定与 nonce 一次性消费（`FileNonceStore` 文件持久化，重启不可重放）；IMP-14 签发校验（空主体 / 空工具集 / 主令牌反查）、IMP-15 主吊销联动派生失效、IMP-16 tokenRef 段边界校验；证据与计数见 `_probe/phase2/blockers/mcp/receipt.md`。
+- **段 2 遗留**：令牌库存 / 审计 / nonce 库存的 PG 持久化（段 1 nonce 为本地文件持久化，随状态库迁移）；`mcp.fragment.yml` 的 YAML 解析、插件包内读取与签名装载（段 1 只校验已反序列化的 `SignedFragment` 对象）；令牌轮换单独审计条目；会话销毁时派生令牌批量清理联动（session → tokens）；KMS / 密钥托管后置（§7.6）。

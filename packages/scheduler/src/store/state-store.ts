@@ -2,6 +2,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import type { LatchEntry } from '../archive/restore-latch.js';
 
 export type InstancePhase = 'warming' | 'free' | 'bound' | 'draining';
 
@@ -58,6 +59,8 @@ interface PersistedState {
   instances: InstanceRecord[];
   sessions: SessionRecord[];
   queue: QueuedSession[];
+  /** 恢复门闩段（IMP-24）：重启后重建 pending/ready/failed；旧格式文件可缺省。 */
+  latch?: Record<string, LatchEntry>;
   updatedAt: string;
 }
 
@@ -69,6 +72,7 @@ export class StateStore {
   private readonly instances = new Map<string, InstanceRecord>();
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly queue = new Map<string, QueuedSession>();
+  private readonly latch = new Map<string, LatchEntry>();
 
   constructor(private readonly statePath: string) {}
 
@@ -103,6 +107,13 @@ export class StateStore {
       });
     }
     for (const q of raw.queue ?? []) this.queue.set(q.sessionId, q);
+    // 兼容旧状态文件：缺省 latch 段视为空；条目状态非法时跳过。
+    const latchStates = new Set(['pending', 'ready', 'failed']);
+    for (const [sid, entry] of Object.entries(raw.latch ?? {})) {
+      if (entry && latchStates.has(entry.state)) {
+        this.latch.set(sid, { ...entry, sessionId: sid });
+      }
+    }
   }
 
   persist(): void {
@@ -110,6 +121,7 @@ export class StateStore {
       instances: [...this.instances.values()],
       sessions: [...this.sessions.values()],
       queue: [...this.queue.values()],
+      latch: Object.fromEntries(this.latch),
       updatedAt: new Date().toISOString(),
     };
     mkdirSync(dirname(this.statePath), { recursive: true });
@@ -164,5 +176,19 @@ export class StateStore {
 
   listQueue(): QueuedSession[] {
     return [...this.queue.values()];
+  }
+
+  // ------------------------------------------------------------- latch 段（IMP-24）
+
+  listLatch(): LatchEntry[] {
+    return [...this.latch.values()];
+  }
+
+  upsertLatch(entry: LatchEntry): void {
+    this.latch.set(entry.sessionId, entry);
+  }
+
+  removeLatch(sessionId: string): void {
+    this.latch.delete(sessionId);
   }
 }

@@ -18,7 +18,11 @@ export interface MemoryWrite {
 export interface MemoryRecallHit {
   key: string;
   value: string;
-  /** 命中来源作用域 */
+  /**
+   * 命中来源作用域。注意：后端（mnemon / mem0）自报的 scope / scopeId 是不可信输入，
+   * 端口层必须按调用 ctx 白名单复核（见 memory/mnemon-memory-port.ts `isHitInScope`），
+   * 越界条目丢弃并审计，不得原样带入上下文。
+   */
   scope: import('../fourlib/fourlib.types.js').Scope;
   scopeId: string | null;
   score?: number;

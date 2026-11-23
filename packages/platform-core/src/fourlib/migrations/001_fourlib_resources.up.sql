@@ -22,5 +22,11 @@ CREATE TABLE IF NOT EXISTS fourlib_resources (
   CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key)
 );
 
+-- platform 层 scope_id 恒为 NULL：PostgreSQL 唯一索引中 NULL 视为互异，
+-- 需用部分唯一索引保证平台层同 key 只存一条。
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_platform
+  ON fourlib_resources (resource_type, scope, key)
+  WHERE scope_id IS NULL;
+
 CREATE INDEX IF NOT EXISTS idx_fourlib_lookup ON fourlib_resources (resource_type, scope, scope_id);
 CREATE INDEX IF NOT EXISTS idx_fourlib_key    ON fourlib_resources (key);

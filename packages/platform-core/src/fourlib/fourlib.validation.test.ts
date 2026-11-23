@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MemoryFourLibProvider } from './memory-provider.js';
 import { FourLibValidationError } from './fourlib.types.js';
@@ -35,8 +36,8 @@ describe('fourlib 边界：空 scope / 非法资源类型 / 身份约束', () =>
 });
 
 describe('fourlib 迁移 SQL 与内嵌 DDL 对齐', () => {
-  const upSql = readFileSync(new URL('./migrations/001_fourlib_resources.up.sql', import.meta.url), 'utf8');
-  const downSql = readFileSync(new URL('./migrations/001_fourlib_resources.down.sql', import.meta.url), 'utf8');
+  const upSql = readFileSync(path.join(__dirname, 'migrations', '001_fourlib_resources.up.sql'), 'utf8');
+  const downSql = readFileSync(path.join(__dirname, 'migrations', '001_fourlib_resources.down.sql'), 'utf8');
 
   it('up：表名、四类资源、四作用域、唯一约束、scope_id 约束、索引齐全', () => {
     expect(upSql).toContain('CREATE TABLE IF NOT EXISTS fourlib_resources');

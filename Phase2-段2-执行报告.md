@@ -8,6 +8,23 @@
 
 ---
 
+## 0. 2026-11-23 阻断修复补记（本轮，覆盖旧口径）
+
+> 本节是同日随后完成的 `CodeReview-Phase2.md` 10 条阻断修复结果；**与下文旧快照冲突时，以本节为准**。旧“247 pass / 四库仅可达性核查”口径已被取代。
+
+| 项 | 本轮结果 | 证据 |
+|---|---|---|
+| 10 条阻断（BLK-1…BLK-10） | 代码侧全部转绿；含条件性 IMP-24 门闩持久化 | 逐条见 `Phase2-阻断修复报告.md` §2 与 `_probe/phase2/blockers/*/receipt.md` |
+| 四库 | 已落真 PG provider + 迁移 001/002 + 归属表 + SQL 谓词；网关真实装配；**不再是“仅可达性核查”** | 真 PG `fourlib.pg.integration.test.ts` 6/6；真实 Nest + 真 PG `pg-gateway-final.log` |
+| MinIO | prune await + 5xx 墓碑 + GC + failing 上报；真 MinIO 删除失败注入通过，E2E 1/1 | `archive/green/green-output.txt`、`minio-e2e-final.txt` |
+| MCP | nonce/expiry/principal 入签 + FileNonceStore 重放拒绝 + 令牌联动；42 例全绿 | `_probe/phase2/blockers/mcp/receipt.md` |
+| 离线门禁 | 5 包 **327 passed / 7 skipped / 0 failed**；7 skip = 真 PG 6 + 真 MinIO 1，外部补跑均通过 | `.tmp/final-gate/logs/*-test-final2.txt`、`platform-core-final3.txt` |
+| lint/build | 5 包全 exit 0 | `.tmp/final-gate/logs/*-lint-final2.txt`、`*-build-final2.txt` |
+| 平台启动 | local `/healthz` 200；prod 缺 `DSH__FOURLIB__PG__URL` 拒启（fail-closed） | `platform-start2.out.txt`、`platform-prod-nopg.out.txt` |
+| 线上 VM | **未部署本轮 scheduler 新代码**，仍 `node24-v2`；暖池仍 2/2；arm64 / 门户 / 真四库联调未做 | 按用户约束 |
+
+---
+
 ## 1. 结论摘要
 
 **一行总体：** 段 2 暖池复测 10/10 项已验证 PASS；工作区存档在 Local 既有能力之上补出 MinIO 自建后端，单测与真机 E2E 双 Node 运行时 PASS；调度器 amd64 Node24 镜像已构建、固化进 containerd 并上线，轻量回归 PASS；收尾修复 scale 子资源 RBAC 与 PATCH 媒体类型后，暖池已由对账自动缩到常驻 2/峰值 8，PASS；arm64 镜像仅完成构建与 manifest 架构证明，未运行；**四库只完成可达性核查，未完成任何真实联调，不计 PASS**，阻塞项集中在四库服务未起 / 凭据缺失 / 镜像未导入 / 记忆路线未选型。

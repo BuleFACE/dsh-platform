@@ -16,3 +16,11 @@ engine:
 storage:
   mongo:
     uri: mongodb://127.0.0.1:27017/dsh
+
+fourlib:
+  # 本地形态默认内存 provider；接本地/VM 临时 PG 时置 enabled=true 并覆盖 url
+  # （或 DSH__FOURLIB__PG__ENABLED=true / DSH__FOURLIB__PG__URL）。
+  pg:
+    enabled: false
+    url: postgres://127.0.0.1:5432/dsh_fourlib
+    poolMax: 5

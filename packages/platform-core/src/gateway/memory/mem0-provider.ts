@@ -47,7 +47,13 @@ export class Mem0MemoryProvider implements MnemonBackendProvider {
   async search(ctx: ScopeContext, query: string, limit: number): Promise<BackendHit[]> {
     const res = await jsonPost<Mem0SearchResponse>(
       `${this.options.endpoint}/v3/search`,
-      { query, user_id: ctx.userId ?? null, agent_id: ctx.assistantId ?? null, limit },
+      {
+        query,
+        user_id: ctx.userId ?? null,
+        agent_id: ctx.assistantId ?? null,
+        project_id: ctx.projectId ?? null,
+        limit,
+      },
       this.options,
     );
     return res.results.map((item, index) => ({

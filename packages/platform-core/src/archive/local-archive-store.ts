@@ -15,6 +15,7 @@ import type {
   ArchiveManifest,
   ArchiveStore,
   ArchiveFileEntry,
+  PruneReport,
 } from './archive.types.js';
 import { SESSION_ID_RE } from './archive.types.js';
 
@@ -160,31 +161,77 @@ export class LocalArchiveStore implements ArchiveStore {
     };
   }
 
-  async pruneGenerations(sessionId: string, retain: number): Promise<void> {
-    if (retain < 1) return;
+  async pruneGenerations(sessionId: string, retain: number): Promise<PruneReport> {
+    const report: PruneReport = { deleted: 0, tombstoned: 0, failures: [] };
+    if (retain < 1) return report;
     const generations = await this.listGenerations(sessionId);
-    if (generations.length <= retain) return;
+    if (generations.length <= retain) return report;
     const stale = generations.slice(0, generations.length - retain);
     for (const gen of stale) {
-      this.pruneOne(sessionId, gen.generation);
+      this.pruneOne(sessionId, gen.generation, report);
     }
+    return report;
   }
 
   /**
-   * 移除一代存档，尽力而为、不向调用方抛删除错误：
+   * 墓碑 / 孤儿载荷 GC 重试（IMP-12）：
+   * 扫描已墓碑代次，重试删除残留载荷；载荷清除后回收墓碑；仍失败记入报告并告警。
+   */
+  async gcTombstones(sessionId?: string): Promise<PruneReport> {
+    const report: PruneReport = { deleted: 0, tombstoned: 0, failures: [] };
+    const sessionDirs = sessionId
+      ? [this.genDir(sessionId)]
+      : existsSync(path.join(this.root, 'generations'))
+        ? readdirSync(path.join(this.root, 'generations')).map((sid) => path.join(this.root, 'generations', sid))
+        : [];
+    for (const dir of sessionDirs) {
+      if (!existsSync(dir)) continue;
+      for (const file of readdirSync(dir).filter((f) => f.endsWith('.manifest.json.pruned'))) {
+        const generation = Number(file.replace(/\.manifest\.json\.pruned$/u, ''));
+        if (!Number.isInteger(generation)) continue;
+        const tombstone = path.join(dir, file);
+        const manifestFile = this.manifestPath(path.basename(dir), generation);
+        const orphan = `${this.payloadPath(path.basename(dir), generation)}.orphan`;
+        const plainPayload = this.payloadPath(path.basename(dir), generation);
+        try {
+          rmSync(manifestFile, { force: true });
+          rmSync(orphan, { force: true });
+          rmSync(plainPayload, { force: true });
+          if (!existsSync(orphan) && !existsSync(plainPayload) && !existsSync(manifestFile)) {
+            rmSync(tombstone, { force: true });
+            report.deleted += 1;
+          } else {
+            report.failures.push({
+              generation,
+              reason: '孤儿载荷/清单仍被环境拦截删除',
+              failedAt: new Date().toISOString(),
+            });
+          }
+        } catch (err) {
+          report.failures.push({ generation, reason: errText(err), failedAt: new Date().toISOString() });
+        }
+      }
+    }
+    return report;
+  }
+
+  /**
+   * 移除一代存档：
    * 1) 先 `rmSync(force)` 物理删除（生产 Linux 正常路径）；
    * 2) 删除被环境拦截（不抛错但文件仍在）：清单 rename 为 `<gen>.manifest.json.pruned` 墓碑，
    *    载荷 rename 为 `<gen>.tar.zst.orphan` 孤儿，使 `listGenerations` / `readGeneration`
    *    不再识别原名；
    * 3) rename 也失败：尽力写墓碑侧车，`listGenerations` 按墓碑跳过该代。
+   * 删除失败不向调用方抛错，但写入报告（墓碑数 / 失败明细），由服务层置 failing 并告警。
    */
-  private pruneOne(sessionId: string, generation: number): void {
+  private pruneOne(sessionId: string, generation: number, report: PruneReport): void {
     const manifestFile = this.manifestPath(sessionId, generation);
     const payloadFile = this.payloadPath(sessionId, generation);
 
     rmSync(payloadFile, { force: true });
     rmSync(manifestFile, { force: true });
 
+    let tombstoned = false;
     if (existsSync(manifestFile)) {
       const tombstone = `${manifestFile}.pruned`;
       try {
@@ -193,9 +240,10 @@ export class LocalArchiveStore implements ArchiveStore {
         try {
           writeFileSync(tombstone, '', 'utf8');
         } catch {
-          // 墓碑也写不进：放弃，不抛
+          // 墓碑也写不进：记入失败，不抛
         }
       }
+      tombstoned = true;
     }
 
     if (existsSync(payloadFile)) {
@@ -203,8 +251,20 @@ export class LocalArchiveStore implements ArchiveStore {
       try {
         renameSync(payloadFile, orphan);
       } catch {
-        // 载荷离场失败：清单隐藏后 readGeneration 不会再读到；不抛
+        // 载荷离场失败：清单隐藏后 readGeneration 不会再读到；记入失败
       }
+      tombstoned = true;
+    }
+
+    if (!existsSync(manifestFile) && !existsSync(payloadFile)) {
+      report.deleted += 1;
+    } else {
+      if (tombstoned) report.tombstoned += 1;
+      report.failures.push({
+        generation,
+        reason: '本地删除被环境拦截，已写墓碑/孤儿，留待 GC 重试',
+        failedAt: new Date().toISOString(),
+      });
     }
   }
 
@@ -226,6 +286,10 @@ export class LocalArchiveStore implements ArchiveStore {
 function renameSyncSafe(from: string, to: string): void {
   // 同目录 tmp→目标 rename 为原子替换，崩溃不留下半截载荷/清单。
   renameSync(from, to);
+}
+
+function errText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** 校验产物相对路径：拒绝绝对路径与 `..` 逃逸；归一为 POSIX 分隔符。 */

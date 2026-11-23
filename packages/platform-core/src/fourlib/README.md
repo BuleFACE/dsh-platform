@@ -1,7 +1,7 @@
 # fourlib · 四库统一作用域（M2.1 / Phase 2 段 1）
 
 memory / knowledge / rule / param 四类资源，统一挂到 `platform / assistant / user / project` 四作用域。
-本模块只负责 schema 契约、内存存储底座、跨层合并、参数解析与模板 token 渲染；**不接网关、不做 MCP 令牌、不依赖真实 PG**。
+本模块负责 schema 契约、内存 / PG 两种存储底座、归属断言、跨层合并、参数解析与模板 token 渲染；**不做 MCP 令牌、不依赖审计 / 会话线**。
 
 ## 1. 作用域与资源类型
 
@@ -49,20 +49,33 @@ memory / knowledge / rule / param 四类资源，统一挂到 `platform / assist
   - `throw`：抛 `FourLibValidationError`（reason = missing-param）。
 - `{{param:}}`、`{{other:x}}` 等非法 / 未知占位不匹配本语法，原样保留。
 
-## 6. 存储底座
+## 6. 存储底座与归属模型
 
 `FourLibProvider` 接口（`provider.ts`）：`upsert / list / get / delete`。
 
-- 当前实现：`MemoryFourLibProvider`（内存 Map，单测与本地形态使用）。
-- PG provider 后续按同一接口接入；唯一性 / 约束语义以 `migrations/001_fourlib_resources.up.sql` 为准。
+- `MemoryFourLibProvider`：内存 Map，单测与本地形态使用。
+- `PgFourLibProvider`（`pg-provider.ts`）：真实 PG 实现；所有 `list / get / upsert / delete`
+  均为参数化 SQL，谓词恒带 `resource_type + scope + scope_id`（get/delete 再带 `key`），
+  禁止全表扫描后内存过滤。
+- 归属注册表（`ownership.ts` / `pg-ownership.ts` / `MemoryOwnershipRegistry`）：
+  - `assistant ∈ user`：`fourlib_assistant_ownership(assistant_id PK, owner_user_id NOT NULL)`；
+  - `project ∈ user / assistant`：`fourlib_project_ownership(project_id PK, owner_user_id NOT NULL, assistant_id?)`，
+    `assistant_id` 外键指向 assistant 归属表；
+  - 组装侧 `assertContextOwnership`（merge / resolveParams / render 前断言）与
+    写入侧 `assertWriteOwnership`（`upsertFor` 落库前断言）双侧校验；
+  - 归属未登记的主体视为本地 / mock 未纳管对象放行；PG 装配路径下写入前先登记归属。
 
 ## 7. 迁移 SQL
 
 | 文件 | 内容 |
 |---|---|
-| `migrations/001_fourlib_resources.up.sql` | 幂等建表 `fourlib_resources` + 索引 + CHECK / 唯一约束 |
+| `migrations/001_fourlib_resources.up.sql` | 幂等建表 `fourlib_resources` + 索引 + CHECK / 唯一约束（含 platform 层部分唯一索引） |
 | `migrations/001_fourlib_resources.down.sql` | 回滚：先删索引再删表 |
+| `migrations/002_fourlib_ownership.up.sql` | 幂等建两张归属表：主键 + CHECK + 外键 + 索引 |
+| `migrations/002_fourlib_ownership.down.sql` | 回滚：先删 project 表再删 assistant 表 |
 | `migrations/schema.ts` | 内嵌同份 up / down DDL 字符串（避免编译产物丢失 .sql），单测校验两份一致 |
+
+迁移入口：`node dist/fourlib/migrate.js`（连接串走 `fourlib.pg.url` / `DSH__FOURLIB__PG__URL`）。
 
 ## 8. 目录
 
@@ -70,18 +83,23 @@ memory / knowledge / rule / param 四类资源，统一挂到 `platform / assist
 src/fourlib/
 ├── fourlib.types.ts        # 枚举 / 契约 / 校验
 ├── provider.ts             # 存储底座接口
-├── memory-provider.ts       # 内存实现
-├── scope-context.ts         # 上下文 → 可见层
-├── merge.ts                 # 跨层合并
-├── params.ts                # 参数优先级解析
-├── render.ts                # token 渲染
-├── fourlib.service.ts       # 组合服务
-├── migrations/              # up / down SQL + 内嵌 DDL
-└── *.test.ts                # 隔离 / 合并 / 参数 / 渲染 / 边界单测
+├── memory-provider.ts      # 内存实现
+├── ownership.ts             # 归属模型 / 组装侧 + 写入侧断言 / 内存注册表
+├── pg-pool.ts              # PG 连接池最小抽象（惰性加载 pg）
+├── pg-provider.ts          # PG provider（参数化 SQL + 作用域谓词）
+├── pg-ownership.ts         # PG 归属注册表
+├── scope-context.ts        # 上下文 → 可见层
+├── merge.ts                # 跨层合并
+├── params.ts               # 参数优先级解析
+├── render.ts               # token 渲染
+├── fourlib.service.ts      # 组合服务（可选注入归属注册表）
+├── migrate.ts              # 迁移 runner 入口
+├── migrations/             # up / down SQL + 内嵌 DDL
+└── *.test.ts               # 隔离 / 归属 / 合并 / 参数 / 渲染 / PG 集成测试
 ```
 
 ## 9. 本模块不做
 
-- 不接四库网关、不做 MCP 令牌生命周期；
-- 不改 `config.loader.ts`、facade / session / engine、scheduler / engine-bridge；
-- 不连 VM / 生产；PG provider 与真实库迁移执行留待后续线段。
+- 不做 MCP 令牌生命周期、不直连审计 PG；
+- facade / session / engine、scheduler / engine-bridge 不在本模块改动范围；
+- 生产 PG 连接串由配置 overlay / 环境变量注入，代码内不写死地址与凭据。

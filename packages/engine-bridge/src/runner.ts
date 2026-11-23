@@ -15,6 +15,15 @@ import type { HookRestoreResult } from './archive/port.js';
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** stderr 收集上限（字节），超出只保留尾部。 */
 const STDERR_CAP = 8192;
+/**
+ * 敏感/受保护环境变量模式：请求 env 不得覆盖凭据、令牌、路径、运行时注入变量。
+ * 命中即拒绝（400 FORBIDDEN_ENV），防止调用方劫持二进制解析路径或窃取/注入凭据。
+ */
+const SENSITIVE_ENV_RE = /^(DOUBAO_API_KEY|.*_KEY|.*_TOKEN|.*SECRET.*|PATH|HOME|DSH_.+|NODE_.+|LD_.+)$/i;
+/** 父进程环境透传白名单：仅复制少数非敏感运行时变量，内部凭据/注入变量不进子进程。 */
+const PARENT_ENV_ALLOWLIST = new Set(['LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', 'TMP', 'TEMP', 'USER', 'USERNAME', 'PATH']);
+/** 请求 env 键名合法字符集。 */
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** 关闭会话等待子进程退出的默认超时（ms）：超时后 SIGKILL 并再等一次。 */
 const DEFAULT_EXIT_WAIT_MS = 3_000;
 /** SIGKILL 后等待子进程退出的默认超时（ms）。 */
@@ -105,7 +114,7 @@ export class EngineRunner {
   }
 
   openSession(req: OpenSessionRequest): SessionRecord {
-    const env = { ...(req.env ?? {}) };
+    const env = sanitizeRequestEnv(req.env);
 
     if (req.sessionId !== undefined && req.sessionId !== '') {
       if (!SESSION_ID_RE.test(req.sessionId)) {
@@ -264,6 +273,11 @@ export class EngineRunner {
     }
   }
 
+  /** 是否存在尚未收尾的活动 turn（BLK-9：同 session 在途并发拦截）。 */
+  hasActiveTurn(sessionId: string): boolean {
+    return (this.active.get(sessionId) ?? []).some((t) => !t.settled);
+  }
+
   /** 客户端断开连接时调用：终止该会话全部活动 turn。 */
   abortSession(sessionId: string): void {
     const turns = this.active.get(sessionId) ?? [];
@@ -294,6 +308,9 @@ export class EngineRunner {
    * 首行由 HTTP 层补 bridge.session；本方法只负责引擎事件流与异常/断流处理。
    */
   startTurn(sessionId: string, input: string, sink: TurnSink): void {
+    if (this.hasActiveTurn(sessionId)) {
+      throw new BridgeHttpError(409, 'SESSION_BUSY', `会话 ${sessionId} 已有在途 turn，拒绝并发第二轮`);
+    }
     let record = this.sessions.get(sessionId);
     if (!record) {
       // 惰性登记：客户端持已知 id 直接打 turns（如桥重启后续接），按续接处理。
@@ -311,7 +328,7 @@ export class EngineRunner {
     }
 
     const argv = this.buildArgv(record);
-    const childEnv = { ...process.env, ...record.env };
+    const childEnv = buildChildEnv(record);
     const file = this.config.dshCommand[0] ?? 'dsh';
     const pre = this.config.dshCommand.slice(1);
 
@@ -450,6 +467,36 @@ export class EngineRunner {
       this.active.set(sessionId, next);
     }
   }
+}
+
+/**
+ * 校验并归一请求 env：键名合法、非敏感；敏感/受保护环境变量拒绝落库。
+ * 违反任一键即整体 400，不做静默丢弃（避免调用方误以为覆盖生效）。
+ */
+function sanitizeRequestEnv(env: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (!ENV_KEY_RE.test(key)) {
+      throw new BridgeHttpError(400, 'FORBIDDEN_ENV', `环境变量键名非法: ${key}`);
+    }
+    if (SENSITIVE_ENV_RE.test(key)) {
+      throw new BridgeHttpError(400, 'FORBIDDEN_ENV', `环境变量 ${key} 为敏感/受保护键，禁止经请求覆盖`);
+    }
+    out[key] = String(value);
+  }
+  return out;
+}
+
+/** 组装子进程环境：父进程仅取白名单非敏感变量，请求 env 追加在后（已过敏感校验）。 */
+function buildChildEnv(record: SessionRecord): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = {};
+  for (const key of PARENT_ENV_ALLOWLIST) {
+    if (process.env[key] !== undefined) childEnv[key] = process.env[key];
+  }
+  for (const [key, value] of Object.entries(record.env)) {
+    childEnv[key] = value;
+  }
+  return childEnv;
 }
 
 /** HTTP 层可识别的带状态码错误。 */

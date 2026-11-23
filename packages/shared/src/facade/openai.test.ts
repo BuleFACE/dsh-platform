@@ -136,6 +136,46 @@ describe('OpenAI 兼容 facade', () => {
     expect(raw.trimEnd().endsWith('data: [DONE]')).toBe(true);
   });
 
+  it('IMP-3：流内 error 事件后不再补发 stop finish chunk / [DONE]，finally 仍 end', async () => {
+    const handle = {
+      sessionId: 's-err',
+      engineRef: 'mock://x',
+      userId: 'u1',
+      status: 'ready' as const,
+      createdAt: new Date().toISOString(),
+    };
+    const stub = {
+      kind: 'stub',
+      capabilities: { multiSession: false, streaming: true, toolCalls: true, continuation: false },
+      async openSession() {
+        return handle;
+      },
+      async closeSession() {},
+      async *streamTurn() {
+        yield {
+          type: 'error',
+          sessionId: handle.sessionId,
+          turnId: 't-1',
+          code: 'MISSING_CREDENTIAL',
+          message: 'no api key',
+          retryable: false,
+        } as never;
+      },
+    } as unknown as EngineAdapter;
+    const sink = collector();
+
+    await pipeChatCompletion(stub, handle, { model: 'm', messages: [] }, sink);
+
+    const raw = sink.text();
+    expect(raw).toContain('"error"');
+    expect(raw).toContain('MISSING_CREDENTIAL');
+    expect(raw).not.toContain('[DONE]');
+    const chunks = parseDataLines(raw) as Array<{ choices?: Array<{ finish_reason?: string | null }> }>;
+    const reasons = chunks.map((c) => c.choices?.[0]?.finish_reason).filter((r): r is string => Boolean(r));
+    expect(reasons).not.toContain('stop');
+    expect(sink.ended()).toBe(true);
+  });
+
   it('客户端断连：abort 后不补发 error 帧 / finish / [DONE]，finally 仍 end', async () => {
     const adapter = new MockEngineAdapter({ delayMs: 30, withToolCall: false, tokens: ['a', 'b', 'c', 'd', 'e'] });
     const handle = await adapter.openSession({ userId: 'u1' });

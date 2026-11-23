@@ -31,6 +31,8 @@ class StubHook implements ArchiveHook {
   }
 }
 
+const BRIDGE_TOKEN = 'bridge-internal-secret';
+
 function makeConfig(workspaceRoot: string): BridgeConfig {
   return {
     port: 0,
@@ -39,6 +41,7 @@ function makeConfig(workspaceRoot: string): BridgeConfig {
     workspaceRoot,
     idleTimeoutMs: 800,
     maxBodyBytes: 1_048_576,
+    internalToken: BRIDGE_TOKEN,
   };
 }
 
@@ -127,7 +130,7 @@ describe('桥内部存档端点', () => {
 
     const restore = await fetch(`${base}/internal/sessions/sid-9/restore`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-internal-token': BRIDGE_TOKEN },
       body: JSON.stringify({ generation: 5 }),
     });
     expect(restore.status).toBe(200);
@@ -135,7 +138,9 @@ describe('桥内部存档端点', () => {
     expect(restoreBody).toMatchObject({ sessionId: 'sid-9', restored: true, generation: 5 });
     expect(hook.restores).toContainEqual({ sessionId: 'sid-9', generation: 5 });
 
-    const status = await fetch(`${base}/internal/sessions/sid-9/archive-status`);
+    const status = await fetch(`${base}/internal/sessions/sid-9/archive-status`, {
+      headers: { 'x-internal-token': BRIDGE_TOKEN },
+    });
     expect(status.status).toBe(200);
     const statusBody = await status.json();
     expect(statusBody).toMatchObject({ sessionId: 'sid-9', status: 'ok' });

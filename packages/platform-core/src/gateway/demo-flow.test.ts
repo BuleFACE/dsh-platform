@@ -3,6 +3,10 @@
  * 会话 → 注入 scope → 四库检索合并 → 参数渲染 → 派生令牌 → 三级交集 → 审计 principal。
  * 输出由回执脚本采集到 _probe/phase2/segment1/gateway-token-demo.txt。
  */
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { MemoryFourLibProvider } from '../fourlib/memory-provider.js';
 import { FourLibService } from '../fourlib/fourlib.service.js';
@@ -11,7 +15,8 @@ import { DshMnemonClient, type MnemonTransport, type MnemonRecallResponse } from
 import { createGateway } from './gateway.js';
 import { assembleContextView } from './context-view.js';
 import { MainTokenService, DerivedTokenService } from '../mcp/tokens.js';
-import { HmacFragmentVerifier, McpFragmentService } from '../mcp/fragment.js';
+import { HmacFragmentVerifier, McpFragmentService, type McpFragment } from '../mcp/fragment.js';
+import { FileNonceStore } from '../mcp/nonce-store.js';
 import { intersectTools } from '../mcp/tool-intersection.js';
 import { McpAuditLog } from '../mcp/audit.js';
 
@@ -75,37 +80,41 @@ describe('演示链路：网关 + 令牌（全 mock）', () => {
     const derivedRecord = derivedTokens.verify(derived.plaintext);
     log(`5. 主令牌 tokenId=${mainIssued.tokenId}（明文不落库）；派生令牌 tokenId=${derived.tokenId} server=${server} tools=[${derivedRecord?.allowedTools.join(',')}] session=${sessionId}`);
 
-    // 6. fragment 验签 + 三级交集
+    // 6. fragment 验签 + 三级交集（BLK-8：nonce/expiresAt/principal 入签，nonce 一次性消费）
     const verifier = new HmacFragmentVerifier('demo-fragment-secret');
-    const fragmentService = new McpFragmentService(verifier, {
-      endpointWhitelist: ['http://mcphub.local/weknora'],
-      tokenRefNamespaceWhitelist: ['mcp:hub:'],
+    const nonceStore = new FileNonceStore({
+      filePath: path.join(mkdtempSync(path.join(tmpdir(), 'dsh-demo-')), 'nonces.json'),
     });
-    const fragment = fragmentService.validate({
-      pluginId,
-      fragment: {
-        endpoint: 'http://mcphub.local/weknora',
-        tokenRef: 'mcp:hub:weknora-key',
-        allowedTools: ['search', 'read', 'upload'],
-        lazy: true,
-        timeout: 5000,
+    const fragmentService = new McpFragmentService(
+      verifier,
+      {
+        endpointWhitelist: ['http://mcphub.local/weknora'],
+        tokenRefNamespaceWhitelist: ['mcp:hub:'],
       },
-      signature: verifier.sign(pluginId, {
-        endpoint: 'http://mcphub.local/weknora',
-        tokenRef: 'mcp:hub:weknora-key',
-        allowedTools: ['search', 'read', 'upload'],
-        lazy: true,
-        timeout: 5000,
-      }),
-    });
+      nonceStore,
+    );
+    const fragmentBody: McpFragment = {
+      endpoint: 'http://mcphub.local/weknora',
+      tokenRef: 'mcp:hub:weknora-key',
+      allowedTools: ['search', 'read', 'upload'],
+      lazy: true,
+      timeout: 5000,
+      nonce: randomBytes(12).toString('hex'),
+      expiresAt: Date.now() + 60_000,
+      principal: ctx.userId,
+    };
+    const fragment = fragmentService.validate(
+      { pluginId, fragment: fragmentBody, signature: verifier.sign(pluginId, fragmentBody) },
+      ctx.userId,
+    );
     const platformAllow = ['search', 'read', 'admin'];
     const intersection = intersectTools(platformAllow, fragment.allowedTools, derivedRecord?.allowedTools ?? []);
     log(`6. 三级交集 platform=[${platformAllow}] plugin=[${fragment.allowedTools}] token=[${derivedRecord?.allowedTools.join(',')}] → allowed=[${intersection.allowed}] excluded=[${intersection.excluded}]`);
 
     // 7. 审计 principal（不落明文）
     const audit = new McpAuditLog();
-    audit.record(
-      { user_id: ctx.userId, plugin_id: pluginId, token_id: derived.tokenId },
+    audit.recordVerified(
+      { userId: ctx.userId, pluginId, tokenId: derived.tokenId },
       'mcp.tool.call',
       { server, tools: intersection.allowed, result: 'ok' },
     );
