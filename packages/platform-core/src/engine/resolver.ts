@@ -20,6 +20,8 @@ export interface ResolvedEngine {
   engineUrl: string;
   pod?: string;
   created?: boolean;
+  /** 调度器 allocate 响应的工作区归档代次；保留到可观测处，不要求写审计。 */
+  workspaceGeneration?: number;
 }
 
 export interface EngineResolver {
@@ -54,7 +56,24 @@ interface SchedulerResolverOptions {
   url: string;
   token: string;
   timeoutMs: number;
+  /** 恢复未完成（429 SESSION_RESTORE_PENDING）重试间隔毫秒；默认 500 */
+  restoreRetryIntervalMs?: number;
+  /** 恢复未完成时 allocate 最大尝试次数（含首次）；默认 20 */
+  restoreMaxAttempts?: number;
+  /** 睡眠注入（测试可控）；缺省用 setTimeout */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/** 单次 allocate 的处置结果：成功 / 等待恢复 / 直接上抛 */
+type AllocateOutcome =
+  | { kind: 'ok'; engine: ResolvedEngine }
+  | { kind: 'pending'; message: string }
+  | { kind: 'error'; error: EngineError };
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 export class SchedulerResolver implements EngineResolver {
   readonly kind = 'scheduler';
@@ -85,31 +104,83 @@ export class SchedulerResolver implements EngineResolver {
   }
 
   async resolve(request: AllocateRequest): Promise<ResolvedEngine> {
+    const maxAttempts = this.options.restoreMaxAttempts ?? 20;
+    const interval = this.options.restoreRetryIntervalMs ?? 500;
+    const sleep = this.options.sleep ?? defaultSleep;
+    let pendingMessage: string | undefined;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const outcome = await this.allocateOnce(request);
+      if (outcome.kind === 'ok') return outcome.engine;
+      if (outcome.kind === 'error') throw outcome.error;
+      // SESSION_RESTORE_PENDING：归档恢复未完成，有界轮询重发 allocate，恢复完成拿到 engineUrl 再 open
+      pendingMessage = outcome.message;
+      if (attempt < maxAttempts) await sleep(interval);
+    }
+
+    throw new EngineError(
+      'ENGINE_UNAVAILABLE',
+      `会话恢复未完成：已尝试 ${maxAttempts} 次仍 SESSION_RESTORE_PENDING${pendingMessage ? `（${pendingMessage}）` : ''}`,
+      false,
+    );
+  }
+
+  private async allocateOnce(request: AllocateRequest): Promise<AllocateOutcome> {
     const res = await this.call('POST', '/v1/allocate', {
       sessionId: request.sessionId,
       ...(request.userId ? { userId: request.userId } : {}),
       ...(request.affinity ? { affinity: request.affinity } : {}),
     });
+
     if (res.status === 429) {
-      // 排队满额：解析 retryAfterSeconds，映射为可读错误；适配器/门户按建议等待，不做无限重试
-      const queue = await res.json().catch(() => ({})) as { error?: { code?: string; retryAfterSeconds?: number } };
-      const retryAfter = Number(queue.error?.retryAfterSeconds ?? 0);
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: { code?: string; message?: string; retryAfterSeconds?: number };
+      };
+      const code = body.error?.code;
+      if (code === 'SESSION_RESTORE_PENDING') {
+        return { kind: 'pending', message: body.error?.message ?? '会话归档恢复中' };
+      }
+      // 排队满额（其他 429）：解析 retryAfterSeconds，映射为可读错误；适配器/门户按建议等待，不做无限重试
+      const retryAfter = Number(body.error?.retryAfterSeconds ?? 0);
       const waitText = retryAfter > 0 ? `，请约 ${retryAfter} 秒后重试` : '，请稍后重试';
-      throw new EngineError(
-        'POOL_QUEUE_FULL',
-        `引擎实例排队已满${waitText}`,
-        true,
-        retryAfter > 0 ? retryAfter : undefined,
-      );
+      return {
+        kind: 'error',
+        error: new EngineError(
+          'POOL_QUEUE_FULL',
+          `引擎实例排队已满${waitText}`,
+          true,
+          retryAfter > 0 ? retryAfter : undefined,
+        ),
+      };
     }
     if (!res.ok) {
-      throw new EngineError('ENGINE_UNAVAILABLE', `调度器分配失败：HTTP ${res.status}`, res.status >= 500);
+      return {
+        kind: 'error',
+        error: new EngineError('ENGINE_UNAVAILABLE', `调度器分配失败：HTTP ${res.status}`, res.status >= 500),
+      };
     }
-    const body = (await res.json()) as { engineUrl?: string; pod?: string; created?: boolean };
+    const body = (await res.json()) as {
+      engineUrl?: string;
+      pod?: string;
+      created?: boolean;
+      workspaceGeneration?: number;
+    };
     if (!body.engineUrl) {
-      throw new EngineError('PROTOCOL_ERROR', '调度器 allocate 响应缺少 engineUrl', false);
+      return { kind: 'error', error: new EngineError('PROTOCOL_ERROR', '调度器 allocate 响应缺少 engineUrl', false) };
     }
-    return { engineUrl: body.engineUrl, pod: body.pod, created: body.created };
+    const workspaceGeneration =
+      typeof body.workspaceGeneration === 'number' && Number.isInteger(body.workspaceGeneration) && body.workspaceGeneration > 0
+        ? body.workspaceGeneration
+        : undefined;
+    return {
+      kind: 'ok',
+      engine: {
+        engineUrl: body.engineUrl,
+        pod: body.pod,
+        created: body.created,
+        workspaceGeneration,
+      },
+    };
   }
 
   async markBusy(sessionId: string, busy: boolean, ttlSeconds?: number): Promise<void> {
@@ -144,9 +215,18 @@ export function createResolver(config: {
   schedulerUrl: string;
   schedulerToken: string;
   timeoutMs: number;
+  /** 恢复未完成有界重试参数（取自 config.archive）；static 解析器忽略 */
+  restoreRetryIntervalMs?: number;
+  restoreMaxAttempts?: number;
 }): EngineResolver {
   if (config.resolver === 'scheduler') {
-    return new SchedulerResolver({ url: config.schedulerUrl, token: config.schedulerToken, timeoutMs: config.timeoutMs });
+    return new SchedulerResolver({
+      url: config.schedulerUrl,
+      token: config.schedulerToken,
+      timeoutMs: config.timeoutMs,
+      restoreRetryIntervalMs: config.restoreRetryIntervalMs,
+      restoreMaxAttempts: config.restoreMaxAttempts,
+    });
   }
   return new StaticResolver(config.baseUrl);
 }

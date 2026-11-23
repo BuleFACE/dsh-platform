@@ -30,6 +30,18 @@ async function bootstrap(): Promise<void> {
   for (const warning of config.audit.warnings) {
     logger.warn(`[审计鉴权] ${warning}`);
   }
+  for (const warning of config.facade.warnings) {
+    logger.warn(`[门面鉴权] ${warning}`);
+  }
+  for (const warning of config.mcp.warnings) {
+    logger.warn(`[MCP 令牌/片段] ${warning}`);
+  }
+  for (const warning of config.archive.warnings) {
+    logger.warn(`[工作区存档] ${warning}`);
+  }
+  for (const warning of config.gateway.warnings) {
+    logger.warn(`[记忆网关] ${warning}`);
+  }
 }
 
 void bootstrap();

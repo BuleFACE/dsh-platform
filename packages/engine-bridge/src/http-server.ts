@@ -147,9 +147,10 @@ async function handle(
       // 未知会话：404 NOT_FOUND；适配器侧按幂等放行，重复关闭可据此观测桥内已清空
       throw new BridgeHttpError(404, 'NOT_FOUND', `桥会话不存在: ${sid}`);
     }
-    // purge=1 显式清理会话目录；缺省 close 只杀进程、移登记，目录保留供多轮/续接复用
+    // purge=1 显式清理会话目录；缺省 close 只杀进程、移登记，目录保留供多轮/续接复用。
+    // 等待进程退出与目录删除完成：purge 失败上抛 500 PURGE_FAILED，不得回 204 假成功。
     const purge = url.searchParams.get('purge') === '1';
-    runner.closeSession(sid, purge);
+    await runner.closeSession(sid, purge);
     res.writeHead(204);
     res.end();
     return;
@@ -157,6 +158,34 @@ async function handle(
 
   if (req.method === 'POST' && /^\/v1\/sessions\/[^/]+$/.test(path)) {
     throw new BridgeHttpError(405, 'METHOD_NOT_ALLOWED', '该路径仅支持 DELETE');
+  }
+
+  // ---- 内部存档动作（不进对外契约；鉴权由部署层网络策略约束，段 2 接平台内部 token） ----
+
+  const restoreMatch = path.match(/^\/internal\/sessions\/([A-Za-z0-9._-]+)\/restore$/);
+  if (req.method === 'POST' && restoreMatch) {
+    const sid = restoreMatch[1] as string;
+    if (!SESSION_ID_RE.test(sid)) {
+      throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
+    }
+    const body = await parseJsonBody(req, config.maxBodyBytes);
+    const generation = body.generation === undefined ? undefined : Number(body.generation);
+    if (generation !== undefined && (!Number.isInteger(generation) || generation < 1)) {
+      throw new BridgeHttpError(400, 'INVALID_GENERATION', 'generation 必须为正整数');
+    }
+    const result = await runner.restoreSession(sid, generation);
+    sendJson(res, 200, { sessionId: sid, ...result });
+    return;
+  }
+
+  const statusMatch = path.match(/^\/internal\/sessions\/([A-Za-z0-9._-]+)\/archive-status$/);
+  if (req.method === 'GET' && statusMatch) {
+    const sid = statusMatch[1] as string;
+    if (!SESSION_ID_RE.test(sid)) {
+      throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
+    }
+    sendJson(res, 200, { sessionId: sid, status: runner.getArchiveStatus(sid) });
+    return;
   }
 
   sendError(res, 404, 'NOT_FOUND', `路径不存在: ${path}`);

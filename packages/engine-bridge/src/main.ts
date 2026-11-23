@@ -1,10 +1,14 @@
 import { loadConfig } from './config.js';
 import { EngineRunner } from './runner.js';
 import { createServer } from './http-server.js';
+import { BridgeArchivist } from './archive/bridge-archivist.js';
+import { NOOP_ARCHIVE_HOOK } from './archive/port.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
-  const runner = new EngineRunner(config);
+  // 段 1：归档钩子注入 no-op 实现；段 2 接平台内部端点/MinIO 时替换为真实实现。
+  const archivist = new BridgeArchivist(NOOP_ARCHIVE_HOOK);
+  const runner = new EngineRunner(config, archivist);
   await runner.init();
 
   const server = createServer(runner, config);

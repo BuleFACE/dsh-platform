@@ -29,7 +29,7 @@ export class AuditingResolver implements EngineResolver {
         sessionId: request.sessionId,
         status: 'success',
         latencyMs: Date.now() - start,
-        payload: { pod: resolved.pod, created: resolved.created },
+        payload: { pod: resolved.pod, created: resolved.created, workspaceGeneration: resolved.workspaceGeneration },
       });
       return resolved;
     } catch (error) {

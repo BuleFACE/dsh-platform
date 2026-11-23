@@ -21,6 +21,8 @@ export function createEngineAdapter(config: PlatformConfig, audit?: AuditService
     schedulerUrl: config.engine.schedulerUrl,
     schedulerToken: config.engine.schedulerToken,
     timeoutMs: config.engine.timeoutMs,
+    restoreRetryIntervalMs: config.archive.restoreRetryIntervalMs,
+    restoreMaxAttempts: config.archive.restoreMaxAttempts,
   });
   const resolver =
     config.engine.resolver === 'scheduler' && audit ? new AuditingResolver(baseResolver, audit) : baseResolver;

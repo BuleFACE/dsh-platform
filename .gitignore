@@ -33,3 +33,7 @@ logs/
 # 本地临时目录（探针脚本、上传件、npm 缓存），不入库
 _inbox/
 .npm-cache/
+
+# 本地存档仓库（M2.6 段 1 本地实现；段 2 切 MinIO 后此目录不再产生）
+.archive-store/
+**/.archive-store/

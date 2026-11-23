@@ -28,9 +28,41 @@ export interface PlatformConfig {
     session: { reusePolicy: string };
     paths: { openSession: string; stream: string; closeSession: string };
   };
-  facade: { basePath: string; models: FacadeModelConfig[]; toolCallMode: FacadeToolCallMode };
+  facade: {
+    basePath: string;
+    models: FacadeModelConfig[];
+    toolCallMode: FacadeToolCallMode;
+    /** 门户 Bearer 访问密钥；空串表示未启用（仅 local 允许，非 local 拒绝启动） */
+    apiKey: string;
+    /** 启动期门面告警（如 local 空 key），由启动日志逐条输出 */
+    warnings: string[];
+  };
   scheduler: { warmPool: { min: number; max: number }; sessionPod: { idleTtlSeconds: number } };
   storage: { mongo: { uri: string; dbName: string } };
+  gateway: {
+    mnemon: { endpoint: string; timeoutMs: number };
+    mem0: { endpoint: string; apiKeyRef: string; timeoutMs: number };
+    context: { maxMemory: number; maxKnowledge: number; maxRules: number; maxValueChars: number };
+    warnings: string[];
+  };
+  mcp: {
+    fragment: { hmacSecret: string };
+    endpointWhitelist: string[];
+    tokenRefNamespaceWhitelist: string[];
+    derivedTokenTtlMs: number;
+    warnings: string[];
+  };
+  archive: {
+    store: { type: 'local' | 'minio'; localPath: string };
+    maxArchiveBytes: number;
+    retainedGenerations: number;
+    workspaceRoot: string;
+    stateRoot: string;
+    internalToken: string;
+    restoreRetryIntervalMs: number;
+    restoreMaxAttempts: number;
+    warnings: string[];
+  };
   audit: {
     pg: { enabled: boolean; url: string; poolMax: number };
     ingestToken: string;
@@ -48,6 +80,30 @@ export class ConfigError extends Error {
 }
 
 type Plain = Record<string, unknown>;
+
+function positiveInt(raw: unknown, fallback: number, field: string): number {
+  const n = Number(raw ?? fallback);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new ConfigError(`${field} 非法：${String(raw)}（需正整数）`);
+  }
+  return n;
+}
+
+function nonNegativeInt(raw: unknown, fallback: number, field: string): number {
+  const n = Number(raw ?? fallback);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new ConfigError(`${field} 非法：${String(raw)}（需非负整数）`);
+  }
+  return n;
+}
+
+function nonEmptyStringArray(raw: unknown, fallback: string[], field: string): string[] {
+  const list = Array.isArray(raw) ? raw : fallback;
+  if (list.length === 0 || list.some((x) => typeof x !== 'string' || x.trim() === '')) {
+    throw new ConfigError(`${field} 必须为非空字符串数组`);
+  }
+  return [...list];
+}
 
 function isPlainObject(value: unknown): value is Plain {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -191,6 +247,99 @@ function validate(cfg: Plain): PlatformConfig {
     throw new ConfigError(`facade.toolCallMode 非法：${toolCallMode}（允许 passthrough | suppress）`);
   }
 
+  // 门面访问密钥守卫：非 local 环境 apiKey 为空必须拒绝启动；local 允许空但打 WARN。
+  // 与 audit token 不同，facade 不设 allowNoAuth 逃生舱——门户入口不允许生产裸奔。
+  const facadeRaw = isPlainObject(cfg.facade) ? cfg.facade : {};
+  const facadeApiKey = String(lookup(facadeRaw, 'apiKey') ?? '');
+  const facadeEnvName = String(lookup(cfg.app, 'env') ?? 'base');
+  const facadeWarnings: string[] = [];
+  if (!facadeApiKey) {
+    if (facadeEnvName !== 'local') {
+      throw new ConfigError(
+        'facade.apiKey 为空；非 local 环境必须配置门户访问密钥（环境变量 DSH__FACADE__APIKEY）',
+      );
+    }
+    facadeWarnings.push(
+      'facade.apiKey 为空，门户 Bearer 鉴权未启用（local 开发环境）；仅限内网联调，禁止用于生产环境',
+    );
+  }
+
+  // ---- gateway 段：记忆/知识接入参数；外部地址留空表示未接入（local 联调可空，不拒绝启动）----
+  const gatewayRaw = isPlainObject(cfg.gateway) ? cfg.gateway : {};
+  const mnemonRaw = isPlainObject(lookup(gatewayRaw, 'mnemon')) ? lookup(gatewayRaw, 'mnemon') : {};
+  const mem0Raw = isPlainObject(lookup(gatewayRaw, 'mem0')) ? lookup(gatewayRaw, 'mem0') : {};
+  const contextRaw = isPlainObject(lookup(gatewayRaw, 'context')) ? lookup(gatewayRaw, 'context') : {};
+  const mnemonEndpoint = String(lookup(mnemonRaw, 'endpoint') ?? '');
+  const mnemonTimeoutMs = positiveInt(lookup(mnemonRaw, 'timeoutMs'), 3000, 'gateway.mnemon.timeoutMs');
+  const mem0Endpoint = String(lookup(mem0Raw, 'endpoint') ?? '');
+  const mem0ApiKeyRef = String(lookup(mem0Raw, 'apiKeyRef') ?? '');
+  const mem0TimeoutMs = positiveInt(lookup(mem0Raw, 'timeoutMs'), 3000, 'gateway.mem0.timeoutMs');
+  const maxMemory = nonNegativeInt(lookup(contextRaw, 'maxMemory'), 20, 'gateway.context.maxMemory');
+  const maxKnowledge = nonNegativeInt(lookup(contextRaw, 'maxKnowledge'), 10, 'gateway.context.maxKnowledge');
+  const maxRules = nonNegativeInt(lookup(contextRaw, 'maxRules'), 20, 'gateway.context.maxRules');
+  const maxValueChars = nonNegativeInt(lookup(contextRaw, 'maxValueChars'), 2000, 'gateway.context.maxValueChars');
+  const gatewayWarnings: string[] = [];
+
+  // ---- mcp 段：fragment 验签密钥 + endpoint/tokenRef 白名单 + 派生令牌 TTL ----
+  const mcpRaw = isPlainObject(cfg.mcp) ? cfg.mcp : {};
+  const fragmentRaw = isPlainObject(lookup(mcpRaw, 'fragment')) ? lookup(mcpRaw, 'fragment') : {};
+  const hmacSecret = String(lookup(fragmentRaw, 'hmacSecret') ?? '');
+  const endpointWhitelist = nonEmptyStringArray(
+    lookup(mcpRaw, 'endpointWhitelist'),
+    ['mcp-hub'],
+    'mcp.endpointWhitelist',
+  );
+  const tokenRefNamespaceWhitelist = nonEmptyStringArray(
+    lookup(mcpRaw, 'tokenRefNamespaceWhitelist'),
+    ['mcp:hub:'],
+    'mcp.tokenRefNamespaceWhitelist',
+  );
+  const derivedTokenTtlMs = positiveInt(lookup(mcpRaw, 'derivedTokenTtlMs'), 30 * 60 * 1000, 'mcp.derivedTokenTtlMs');
+  const mcpWarnings: string[] = [];
+  if (!hmacSecret) {
+    if (facadeEnvName !== 'local') {
+      throw new ConfigError(
+        'mcp.fragment.hmacSecret 为空；非 local 环境必须注入 fragment 验签密钥（环境变量 DSH__MCP__FRAGMENT__HMACSECRET）',
+      );
+    }
+    mcpWarnings.push('mcp.fragment.hmacSecret 为空，fragment 验签未启用（local 开发环境）；禁止用于生产环境');
+  }
+
+  // ---- archive 段：工作区存档/恢复；internal token 与门户、审计同口径，非 local 拒绝空 ----
+  const archiveRaw = isPlainObject(cfg.archive) ? cfg.archive : {};
+  const storeRaw = isPlainObject(lookup(archiveRaw, 'store')) ? lookup(archiveRaw, 'store') : {};
+  const storeType = String(lookup(storeRaw, 'type') ?? 'local');
+  if (storeType !== 'local' && storeType !== 'minio') {
+    throw new ConfigError(`archive.store.type 非法：${storeType}（允许 local | minio）`);
+  }
+  const archiveLocalPath = String(lookup(storeRaw, 'localPath') ?? './.archive-store');
+  const maxArchiveBytes = positiveInt(
+    lookup(archiveRaw, 'maxArchiveBytes'),
+    200 * 1024 * 1024,
+    'archive.maxArchiveBytes',
+  );
+  const retainedGenerations = positiveInt(lookup(archiveRaw, 'retainedGenerations'), 10, 'archive.retainedGenerations');
+  const archiveWorkspaceRoot = String(lookup(archiveRaw, 'workspaceRoot') ?? '/workspace');
+  const archiveStateRoot = String(lookup(archiveRaw, 'stateRoot') ?? '/root/.dsh');
+  if (!archiveWorkspaceRoot.trim()) throw new ConfigError('archive.workspaceRoot 不能为空');
+  if (!archiveStateRoot.trim()) throw new ConfigError('archive.stateRoot 不能为空');
+  const internalToken = String(lookup(archiveRaw, 'internalToken') ?? '');
+  const restoreRetryIntervalMs = nonNegativeInt(
+    lookup(archiveRaw, 'restoreRetryIntervalMs'),
+    500,
+    'archive.restoreRetryIntervalMs',
+  );
+  const restoreMaxAttempts = positiveInt(lookup(archiveRaw, 'restoreMaxAttempts'), 20, 'archive.restoreMaxAttempts');
+  const archiveWarnings: string[] = [];
+  if (!internalToken) {
+    if (facadeEnvName !== 'local') {
+      throw new ConfigError(
+        'archive.internalToken 为空；非 local 环境必须注入存档内部端点 token（环境变量 DSH__ARCHIVE__INTERNALTOKEN）',
+      );
+    }
+    archiveWarnings.push('archive.internalToken 为空，internal 存档端点鉴权未启用（local 开发环境）；禁止用于生产环境');
+  }
+
   // 审计鉴权守卫：非 local 环境 token 为空必须拒绝启动，除非显式 allowNoAuth 逃生舱；
   // local 允许空但打 WARN。告警经 audit.warnings 带出，由启动日志逐条醒目输出。
   const auditRaw = isPlainObject(cfg.audit) ? cfg.audit : {};
@@ -245,6 +394,8 @@ function validate(cfg: Plain): PlatformConfig {
       basePath: String(pick(cfg.facade, 'basePath', '/v1')),
       models,
       toolCallMode: toolCallMode as FacadeToolCallMode,
+      apiKey: facadeApiKey,
+      warnings: facadeWarnings,
     },
     scheduler: {
       warmPool: {
@@ -258,6 +409,30 @@ function validate(cfg: Plain): PlatformConfig {
         uri: String(pick(pick(cfg.storage, 'mongo', {}), 'uri', 'mongodb://127.0.0.1:27017/dsh')),
         dbName: String(pick(pick(cfg.storage, 'mongo', {}), 'dbName', 'dsh')),
       },
+    },
+    gateway: {
+      mnemon: { endpoint: mnemonEndpoint, timeoutMs: mnemonTimeoutMs },
+      mem0: { endpoint: mem0Endpoint, apiKeyRef: mem0ApiKeyRef, timeoutMs: mem0TimeoutMs },
+      context: { maxMemory, maxKnowledge, maxRules, maxValueChars },
+      warnings: gatewayWarnings,
+    },
+    mcp: {
+      fragment: { hmacSecret },
+      endpointWhitelist,
+      tokenRefNamespaceWhitelist,
+      derivedTokenTtlMs,
+      warnings: mcpWarnings,
+    },
+    archive: {
+      store: { type: storeType as 'local' | 'minio', localPath: archiveLocalPath },
+      maxArchiveBytes,
+      retainedGenerations,
+      workspaceRoot: archiveWorkspaceRoot,
+      stateRoot: archiveStateRoot,
+      internalToken,
+      restoreRetryIntervalMs,
+      restoreMaxAttempts,
+      warnings: archiveWarnings,
     },
     audit: {
       pg: {

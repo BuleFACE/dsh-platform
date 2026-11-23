@@ -59,4 +59,8 @@ export interface BridgeConfig {
   idleTimeoutMs: number;
   /** HTTP 请求体上限（字节）。 */
   maxBodyBytes: number;
+  /** 关闭会话时等待 turn 子进程退出的超时（ms）；超时后 SIGKILL 并再等一次。缺省 3000。 */
+  exitWaitMs?: number;
+  /** SIGKILL 后等待子进程退出的超时（ms）。缺省 1000。 */
+  killWaitMs?: number;
 }

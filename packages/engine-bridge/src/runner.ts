@@ -8,11 +8,23 @@ import type {
   OpenSessionRequest,
   SessionRecord,
 } from './types.js';
+import type { BridgeArchivist } from './archive/bridge-archivist.js';
+import type { HookRestoreResult } from './archive/port.js';
 
 /** 会话句柄合法字符集：字母数字开头，可含 . _ -。 */
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** stderr 收集上限（字节），超出只保留尾部。 */
 const STDERR_CAP = 8192;
+/** 关闭会话等待子进程退出的默认超时（ms）：超时后 SIGKILL 并再等一次。 */
+const DEFAULT_EXIT_WAIT_MS = 3_000;
+/** SIGKILL 后等待子进程退出的默认超时（ms）。 */
+const DEFAULT_KILL_WAIT_MS = 1_000;
+/** purge 目录失败后的退避重试间隔（ms）；首轮立即尝试，随后按表重试 3 次。 */
+const PURGE_BACKOFF_MS = [100, 200, 400];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export interface TurnSink {
   /** 原样写入一行 NDJSON（不含换行符）。 */
@@ -31,14 +43,25 @@ interface ActiveTurn {
   settled: boolean;
 }
 
+/** 目录删除动作（可注入桩便于单测 purge 失败语义）。 */
+export type Purger = (cwd: string) => void;
+
 export class EngineRunner {
   private readonly config: BridgeConfig;
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly active = new Map<string, ActiveTurn[]>();
+  private readonly archivist: BridgeArchivist | null;
+  private readonly purger: Purger;
+  private readonly exitWaitMs: number;
+  private readonly killWaitMs: number;
   version = 'unknown';
 
-  constructor(config: BridgeConfig) {
+  constructor(config: BridgeConfig, archivist?: BridgeArchivist, purger?: Purger) {
     this.config = config;
+    this.archivist = archivist ?? null;
+    this.purger = purger ?? ((cwd: string) => rmSync(cwd, { recursive: true, force: true }));
+    this.exitWaitMs = config.exitWaitMs ?? DEFAULT_EXIT_WAIT_MS;
+    this.killWaitMs = config.killWaitMs ?? DEFAULT_KILL_WAIT_MS;
   }
 
   /** 启动期探测 dsh 版本；失败不阻断启动，version 留 'unknown'。 */
@@ -128,27 +151,99 @@ export class EngineRunner {
     return this.sessions.get(sessionId);
   }
 
+  /** 恢复动作（供分配链路经内部端点调用）；未接归档钩子时返回未恢复业务结果。 */
+  async restoreSession(sessionId: string, generation?: number): Promise<HookRestoreResult> {
+    if (!SESSION_ID_RE.test(sessionId)) {
+      throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
+    }
+    if (!this.archivist) return { restored: false, message: 'archive hook 未接线' };
+    return this.archivist.restore(sessionId, generation);
+  }
+
+  /** 桥内归档状态观测（idle | ok | failing）。 */
+  getArchiveStatus(sessionId: string): string {
+    return this.archivist?.getStatus(sessionId) ?? 'idle';
+  }
+
+  /** turn 自然结束/异常收尾后异步触发归档与产物上传；不阻塞响应，失败只记日志。 */
+  private triggerAfterTurn(record: SessionRecord): void {
+    if (!this.archivist) return;
+    void this.archivist.afterTurn(record.sessionId, record.cwd).catch((error: unknown) => {
+      console.warn(`[bridge] afterTurn 归档钩子异常 ${record.sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }
+
   /**
-   * 关闭会话：杀掉活动 turn 进程并移除登记。
-   * 默认保留会话目录（保证多轮 / 续接复用）；仅 purge=true 时 best-effort 删除该会话目录，失败只记日志。
+   * 关闭会话：终止活动 turn 进程、等待其退出并移除登记。
+   * 默认保留会话目录（保证多轮 / 续接复用）；仅 purge=true 时删除该会话目录。
+   * Windows 下子进程以会话目录为 cwd，未退出前持有目录句柄会导致 rmSync EBUSY，
+   * 因此先等进程退出再清理；purge 失败退避重试后仍失败时上抛 500 PURGE_FAILED，不假成功。
    */
-  closeSession(sessionId: string, purge = false): void {
+  async closeSession(sessionId: string, purge = false): Promise<void> {
     const record = this.sessions.get(sessionId);
     const turns = this.active.get(sessionId) ?? [];
     for (const turn of turns) {
       turn.settled = true;
-      this.killTurn(turn, 'SESSION_CLOSED');
+      this.terminateTurn(turn);
+    }
+    // 等待子进程退出释放目录句柄；超时再 SIGKILL 等一次。
+    for (const turn of turns) {
+      await this.waitTurnExit(turn.child, this.exitWaitMs);
+      if (!turn.child.killed) {
+        turn.child.kill('SIGKILL');
+        await this.waitTurnExit(turn.child, this.killWaitMs);
+      }
     }
     this.active.delete(sessionId);
     this.sessions.delete(sessionId);
 
     if (purge && record) {
+      await this.purgeDirectory(record.cwd);
+    }
+  }
+
+  /** 等待子进程退出（exit/close/error），超时照常放行交后续 SIGKILL 兜底。 */
+  private waitTurnExit(child: ChildProcess, timeoutMs: number): Promise<void> {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      timer.unref();
+      child.once('exit', finish);
+      child.once('close', finish);
+      child.once('error', finish);
+    });
+  }
+
+  /** purge 会话目录：立即尝试一次，失败按退避表重试；仍失败上抛 PURGE_FAILED。 */
+  private async purgeDirectory(cwd: string): Promise<void> {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= PURGE_BACKOFF_MS.length; attempt += 1) {
       try {
-        rmSync(record.cwd, { recursive: true, force: true });
+        this.purger(cwd);
+        // 兜底校验：个别平台/文件系统删除静默不生效（未抛错但目录仍在），按失败计入重试。
+        if (!existsSync(cwd)) return;
+        throw new Error('删除后目录仍存在');
       } catch (err) {
-        console.warn(`[bridge] purge 会话目录失败 ${record.cwd}: ${err instanceof Error ? err.message : String(err)}`);
+        lastErr = err;
+        console.warn(`[bridge] purge 会话目录失败(第 ${attempt + 1} 次) ${cwd}: ${err instanceof Error ? err.message : String(err)}`);
+        if (attempt < PURGE_BACKOFF_MS.length) {
+          const delay = PURGE_BACKOFF_MS[attempt];
+          if (delay !== undefined) await sleep(delay);
+        }
       }
     }
+    throw new BridgeHttpError(
+      500,
+      'PURGE_FAILED',
+      `会话目录清理失败: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`,
+    );
   }
 
   /** cwd 必须位于 workspaceRoot 前缀内；拒绝 `..`、绝对路径越界（/etc、/root/.dsh 等）。 */
@@ -275,6 +370,7 @@ export class EngineRunner {
           stderr: turn.stderr.trim() || undefined,
         });
       }
+      this.triggerAfterTurn(record);
     });
 
     child.on('error', (err) => {
@@ -288,6 +384,7 @@ export class EngineRunner {
         message: err.message,
         stderr: turn.stderr.trim() || undefined,
       });
+      this.triggerAfterTurn(record);
     });
 
     child.stdin.write(input);
@@ -333,6 +430,14 @@ export class EngineRunner {
     clearTimeout(turn.timer);
     if (!turn.child.killed) {
       turn.child.kill('SIGKILL');
+    }
+  }
+
+  /** 关闭会话先走 SIGTERM，给子进程清理机会；退出等待由 closeSession 负责。 */
+  private terminateTurn(turn: ActiveTurn): void {
+    clearTimeout(turn.timer);
+    if (!turn.child.killed) {
+      turn.child.kill('SIGTERM');
     }
   }
 

@@ -29,10 +29,29 @@ engine:
   paths: { openSession: /v1/sessions, stream: /v1/sessions/:id/turns, closeSession: /v1/sessions/:id }
 facade:
   basePath: /v1
+  apiKey: "test-facade-key"
   models:
     - { id: dsh-default, displayName: DSH 默认, contextLength: 32768 }
 scheduler: { warmPool: { min: 0, max: 8 }, sessionPod: { idleTtlSeconds: 900 } }
 storage: { mongo: { uri: "mongodb://127.0.0.1:27017/dsh", dbName: dsh } }
+gateway:
+  mnemon: { endpoint: "", timeoutMs: 3000 }
+  mem0: { endpoint: "", apiKeyRef: "", timeoutMs: 3000 }
+  context: { maxMemory: 20, maxKnowledge: 10, maxRules: 20, maxValueChars: 2000 }
+mcp:
+  fragment: { hmacSecret: "test-fragment" }
+  endpointWhitelist: [mcp-hub]
+  tokenRefNamespaceWhitelist: ["mcp:hub:"]
+  derivedTokenTtlMs: 1800000
+archive:
+  store: { type: local, localPath: "./.archive-store" }
+  maxArchiveBytes: 209715200
+  retainedGenerations: 10
+  workspaceRoot: /workspace
+  stateRoot: /root/.dsh
+  internalToken: "test-archive"
+  restoreRetryIntervalMs: 500
+  restoreMaxAttempts: 20
 audit:
   pg: { enabled: false, url: "postgres://127.0.0.1:5432/dsh", poolMax: 5 }
   ingestToken: "test-ingest"
@@ -156,6 +175,42 @@ audit:
     expect(() => loadConfig({ configDir: dir, env: 'local' })).toThrow(ConfigError);
   });
 
+  it('local 环境 facade.apiKey 为空允许启动并产出 WARN', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\nfacade: { apiKey: "" }',
+    });
+    const cfg = loadConfig({ configDir: dir, env: 'local' });
+    expect(cfg.facade.apiKey).toBe('');
+    expect(cfg.facade.warnings.length).toBeGreaterThan(0);
+    expect(cfg.facade.warnings.join('\n')).toContain('facade.apiKey');
+  });
+
+  it('非 local 环境 facade.apiKey 为空 → 启动拒绝（ConfigError）', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\nfacade: { apiKey: "" }',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(ConfigError);
+  });
+
+  it('env 键规范化覆盖 facade.apiKey（camel/snake 两种写法）', () => {
+    const dir = writeConfigDir({ 'base.yaml': BASE, 'local.yaml': 'app: { env: local }' });
+    const camel = loadConfig({
+      configDir: dir,
+      env: 'local',
+      envVars: { DSH__FACADE__APIKEY: 'env-key' },
+    });
+    expect(camel.facade.apiKey).toBe('env-key');
+
+    const snake = loadConfig({
+      configDir: dir,
+      env: 'local',
+      envVars: { DSH__FACADE__API_KEY: 'env-key' },
+    });
+    expect(snake.facade.apiKey).toBe('env-key');
+  });
+
   it('env 键名规范化：camelCase 与 snake_case 写法都能覆盖 audit.ingestToken', () => {
     const dir = writeConfigDir({ 'base.yaml': BASE, 'local.yaml': 'app: { env: local }' });
     const camel = loadConfig({
@@ -208,7 +263,7 @@ audit:
     );
     const dir = writeConfigDir({
       'base.yaml': emptyBase,
-      'prod.yaml': 'app: { env: prod }\naudit: { allowNoAuth: true }',
+      'prod.yaml': 'app: { env: prod }\naudit: { allowNoAuth: true }\nfacade: { apiKey: "prod-key" }',
     });
     const cfg = loadConfig({ configDir: dir, env: 'prod' });
     expect(cfg.audit.allowNoAuth).toBe(true);
@@ -225,5 +280,94 @@ audit:
     const cfg = loadConfig({ configDir: dir, env: 'local' });
     expect(cfg.audit.warnings.length).toBeGreaterThan(0);
     expect(cfg.audit.warnings.join('\n')).toContain('local');
+  });
+
+  it('gateway/mcp/archive 默认值随 BASE 生效', () => {
+    const dir = writeConfigDir({ 'base.yaml': BASE });
+    const cfg = loadConfig({ configDir: dir, env: 'base' });
+    expect(cfg.gateway.mnemon.timeoutMs).toBe(3000);
+    expect(cfg.gateway.context.maxMemory).toBe(20);
+    expect(cfg.mcp.endpointWhitelist).toEqual(['mcp-hub']);
+    expect(cfg.mcp.derivedTokenTtlMs).toBe(1800000);
+    expect(cfg.archive.store.type).toBe('local');
+    expect(cfg.archive.retainedGenerations).toBe(10);
+    expect(cfg.archive.restoreMaxAttempts).toBe(20);
+  });
+
+  it('local 空 hmacSecret/internalToken 允许启动并产出 WARN', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml':
+        'app: { env: local }\nmcp: { fragment: { hmacSecret: "" } }\narchive: { internalToken: "" }',
+    });
+    const cfg = loadConfig({ configDir: dir, env: 'local' });
+    expect(cfg.mcp.warnings.join('\n')).toContain('hmacSecret');
+    expect(cfg.archive.warnings.join('\n')).toContain('internalToken');
+  });
+
+  it('非 local 空 hmacSecret → 启动拒绝', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\nmcp: { fragment: { hmacSecret: "" } }',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(ConfigError);
+  });
+
+  it('非 local 空 internalToken → 启动拒绝', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\narchive: { internalToken: "" }',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(ConfigError);
+  });
+
+  it('archive.store.type 枚举校验：minio 放行（段 2 预留），非法值拒绝', () => {
+    const ok = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\narchive: { store: { type: minio } }',
+    });
+    expect(loadConfig({ configDir: ok, env: 'local' }).archive.store.type).toBe('minio');
+    const bad = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\narchive: { store: { type: ftp } }',
+    });
+    expect(() => loadConfig({ configDir: bad, env: 'local' })).toThrow(ConfigError);
+  });
+
+  it('mcp 白名单非空数组 + ttlMs 正整数校验', () => {
+    const empty = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\nmcp: { endpointWhitelist: [] }',
+    });
+    expect(() => loadConfig({ configDir: empty, env: 'local' })).toThrow(ConfigError);
+    const ttl = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\nmcp: { derivedTokenTtlMs: 0 }',
+    });
+    expect(() => loadConfig({ configDir: ttl, env: 'local' })).toThrow(ConfigError);
+  });
+
+  it('archive 数值上限正整数校验', () => {
+    const bad = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\narchive: { maxArchiveBytes: -1, retainedGenerations: 0 }',
+    });
+    expect(() => loadConfig({ configDir: bad, env: 'local' })).toThrow(ConfigError);
+  });
+
+  it('env 覆盖 hmacSecret（camel/snake 两种写法同效）', () => {
+    const dir = writeConfigDir({ 'base.yaml': BASE, 'local.yaml': 'app: { env: local }' });
+    const camel = loadConfig({
+      configDir: dir,
+      env: 'local',
+      envVars: { DSH__MCP__FRAGMENT__HMACSECRET: 'env-secret' },
+    });
+    expect(camel.mcp.fragment.hmacSecret).toBe('env-secret');
+    const snake = loadConfig({
+      configDir: dir,
+      env: 'local',
+      envVars: { DSH__MCP__FRAGMENT__HMAC_SECRET: 'env-secret2' },
+    });
+    expect(snake.mcp.fragment.hmacSecret).toBe('env-secret2');
   });
 });

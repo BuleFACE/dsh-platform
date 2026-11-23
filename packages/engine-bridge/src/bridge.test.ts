@@ -2,9 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { BridgeConfig } from './types.js';
-import { EngineRunner } from './runner.js';
+import { EngineRunner, type Purger } from './runner.js';
 import { createServer } from './http-server.js';
 
 const FAKE_DSH = `
@@ -78,6 +79,31 @@ async function postTurn(base: string, sid: string, body: Record<string, unknown>
   const text = await res.text();
   const lines = text.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
   return { status: res.status, lines };
+}
+
+/**
+ * 最小探针：验证当前运行时是否具备文件删除能力。
+ * 在仓库内 `.tmp-vitest` 建临时文件 → unlinkSync → 复查 existsSync；
+ * true 表示删除可用，false 表示删除类 syscall 被环境拦截（不抛错但文件残留）。
+ * 探针文件用完尽力清理，清不掉不影响断言。
+ */
+function deleteProbeAvailable(): boolean {
+  const tmpRoot = path.join(process.cwd(), '..', '..', '.tmp-vitest');
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  const probeFile = path.join(tmpRoot, `delete-probe-${randomUUID()}.txt`);
+  try {
+    fs.writeFileSync(probeFile, 'probe');
+    fs.unlinkSync(probeFile);
+    return !fs.existsSync(probeFile);
+  } catch {
+    return false;
+  } finally {
+    try {
+      fs.rmSync(probeFile, { force: true });
+    } catch {
+      // 清不掉不影响断言
+    }
+  }
 }
 
 describe('engine-bridge', () => {
@@ -199,7 +225,7 @@ describe('engine-bridge', () => {
     }
   });
 
-  it('普通 close 保留目录、续接复用文件；显式 purge=1 close 删除会话目录', async () => {
+  it('普通 close 保留目录、续接复用文件；purge=1 按真实删除能力返回 204（目录已删）或 500 PURGE_FAILED（删除能力不可用）', async () => {
     const { json } = await postSession(bridge.base, {});
     const sid: string = json.sessionId;
     const cwd: string = json.cwd ?? '';
@@ -215,8 +241,54 @@ describe('engine-bridge', () => {
     expect(fs.readFileSync(path.join(cwd, 'out', 'note.txt'), 'utf-8')).toBe('keep-me');
 
     const purged = await fetch(`${bridge.base}/v1/sessions/${sid}?purge=1`, { method: 'DELETE' });
-    expect(purged.status).toBe(204);
-    expect(fs.existsSync(cwd)).toBe(false);
+    if (purged.status === 204) {
+      // 删除能力可用：目录必须真实消失；绝不允许「204 且目录还在」
+      expect(fs.existsSync(cwd)).toBe(false);
+    } else {
+      // 删除能力不可用：必须是 500 PURGE_FAILED，且探针证明本运行时删除被拦截；目录残留可接受
+      expect(purged.status).toBe(500);
+      const body = await purged.json();
+      expect(body.error.code).toBe('PURGE_FAILED');
+      expect(deleteProbeAvailable()).toBe(false);
+    }
+  });
+
+  it('purge 目录连续失败：DELETE purge=1 返回 500 PURGE_FAILED，不假成功', async () => {
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-ws-purge-'));
+    const config: BridgeConfig = {
+      port: 0,
+      patchPath: null,
+      dshCommand: [process.execPath, fakePath],
+      workspaceRoot,
+      idleTimeoutMs: 800,
+      maxBodyBytes: 1_048_576,
+      exitWaitMs: 1_000,
+      killWaitMs: 500,
+    };
+    let purgeCalls = 0;
+    const failingPurger: Purger = () => {
+      purgeCalls += 1;
+      throw new Error('EBUSY: mock 目录被占用');
+    };
+    const purgerRunner = new EngineRunner(config, undefined, failingPurger);
+    await purgerRunner.init();
+    const purgerServer = createServer(purgerRunner, config);
+    await new Promise<void>((resolve) => purgerServer.listen(0, '127.0.0.1', resolve));
+    const addr = purgerServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('listen 未拿到端口');
+    const purgerBase = `http://127.0.0.1:${addr.port}`;
+    try {
+      const opened = await postSession(purgerBase, {});
+      const sid: string = opened.json.sessionId;
+      const res = await fetch(`${purgerBase}/v1/sessions/${sid}?purge=1`, { method: 'DELETE' });
+      expect(res.status).toBe(500);
+      const body = await res.json();
+      expect(body.error.code).toBe('PURGE_FAILED');
+      // 首轮立即尝试 + 3 次退避重试，共 4 次删除尝试
+      expect(purgeCalls).toBe(4);
+    } finally {
+      await purgerServer.close();
+    }
   });
 
   it('新会话 open 不删除其他会话目录：A close 默认保留后，开 B 不清扫 A 的文件', async () => {

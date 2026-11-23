@@ -13,8 +13,9 @@ interface SchedulerRequest {
   token?: string;
 }
 
-function startFakeScheduler(opts: { failStatus?: number; queueFull?: boolean } = {}): Promise<{ url: string; requests: SchedulerRequest[]; close: () => Promise<void> }> {
+function startFakeScheduler(opts: { failStatus?: number; queueFull?: boolean; pending?: number } = {}): Promise<{ url: string; requests: SchedulerRequest[]; close: () => Promise<void> }> {
   const requests: SchedulerRequest[] = [];
+  let pendingLeft = opts.pending ?? 0;
   const server: Server = createServer((req, res) => {
     let raw = '';
     req.on('data', (c) => (raw += c));
@@ -22,6 +23,12 @@ function startFakeScheduler(opts: { failStatus?: number; queueFull?: boolean } =
       const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
       requests.push({ method: req.method ?? 'GET', path: req.url ?? '', body, token: req.headers['x-scheduler-token'] as string | undefined });
       if (req.url === '/v1/allocate') {
+        if (pendingLeft > 0) {
+          pendingLeft -= 1;
+          res.writeHead(429, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 'SESSION_RESTORE_PENDING', message: '归档恢复中' } }));
+          return;
+        }
         if (opts.queueFull) {
           res.writeHead(429, { 'content-type': 'application/json' });
           res.end(JSON.stringify({ error: { code: 'POOL_QUEUE_FULL', retryAfterSeconds: 30, message: 'queue full' } }));
@@ -33,7 +40,7 @@ function startFakeScheduler(opts: { failStatus?: number; queueFull?: boolean } =
           return;
         }
         res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ sessionId: body.sessionId, pod: 'warmpool-3', engineUrl: 'http://10.42.0.10:8100', created: false }));
+        res.end(JSON.stringify({ sessionId: body.sessionId, pod: 'warmpool-3', engineUrl: 'http://10.42.0.10:8100', created: false, workspaceGeneration: 7 }));
         return;
       }
       if (req.url === '/v1/release') {
@@ -112,6 +119,48 @@ describe('EngineResolver', () => {
 
     const allocate = scheduler.requests.find((r) => r.path === '/v1/allocate');
     expect(allocate?.body).toMatchObject({ sessionId: 's-q', userId: 'u-1' });
+  });
+
+  it('scheduler：429 SESSION_RESTORE_PENDING 有界重试，恢复完成后返回 engineUrl 与 workspaceGeneration', async () => {
+    const scheduler = await startFakeScheduler({ pending: 2 });
+    servers.push(scheduler);
+    const resolver = new SchedulerResolver({
+      url: scheduler.url,
+      token: 't',
+      timeoutMs: 1000,
+      restoreRetryIntervalMs: 1,
+      restoreMaxAttempts: 5,
+      sleep: async () => {},
+    });
+
+    const resolved = await resolver.resolve({ sessionId: 's-restore', userId: 'u-1' });
+    expect(resolved.engineUrl).toBe('http://10.42.0.10:8100');
+    expect(resolved.workspaceGeneration).toBe(7);
+
+    const allocates = scheduler.requests.filter((r) => r.path === '/v1/allocate');
+    expect(allocates).toHaveLength(3); // 2 次 pending + 1 次成功
+  });
+
+  it('scheduler：SESSION_RESTORE_PENDING 超上限 → ENGINE_UNAVAILABLE（不归 POOL_QUEUE_FULL，retryable=false）', async () => {
+    const scheduler = await startFakeScheduler({ pending: 100 });
+    servers.push(scheduler);
+    const resolver = new SchedulerResolver({
+      url: scheduler.url,
+      token: 't',
+      timeoutMs: 1000,
+      restoreRetryIntervalMs: 1,
+      restoreMaxAttempts: 3,
+      sleep: async () => {},
+    });
+
+    const err = await resolver.resolve({ sessionId: 's-pend' }).catch((e) => e);
+    expect(err).toBeInstanceOf(EngineError);
+    expect(err).toMatchObject({ code: 'ENGINE_UNAVAILABLE', retryable: false });
+    expect(err.code).not.toBe('POOL_QUEUE_FULL');
+    expect(err.message).toContain('SESSION_RESTORE_PENDING');
+
+    const allocates = scheduler.requests.filter((r) => r.path === '/v1/allocate');
+    expect(allocates).toHaveLength(3);
   });
 
   it('scheduler：markBusy 回调 /v1/sessions/{sid}/busy，true/false 与 token 正确', async () => {
