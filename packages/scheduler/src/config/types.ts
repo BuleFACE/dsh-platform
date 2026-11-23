@@ -12,6 +12,8 @@ export interface WarmPoolConfig {
 export interface SessionPodConfig {
   /** 空闲会话 TTL（秒）；到期未活动即回收，实例回到暖池。 */
   idleTtlSeconds: number;
+  /** 空闲回收扫描间隔（秒）；reapIdle 定时器周期。 */
+  reapIntervalSeconds: number;
   /** 单用户并发活跃会话上限（按 userId 计数；缺省 userId 不计用户维度限制）。 */
   maxSessionsPerUser: number;
   /** 全局并发活跃会话上限（暖池扩容到 max 前的硬上限）。 */
@@ -22,6 +24,12 @@ export interface SessionPodConfig {
   busyLockTimeoutSeconds: number;
   /** 排队满/无实例时返回的 retryAfterSeconds（秒）。 */
   queueRetryAfterSeconds: number;
+}
+
+/** 调度器自身 HTTP 服务参数（归属 scheduler 段，与顶层共享 server 地址/端口解耦）。 */
+export interface SchedulerHttpConfig {
+  /** 请求体大小上限（字节）。 */
+  maxBodyBytes: number;
 }
 
 export interface K8sConfig {
@@ -41,8 +49,14 @@ export interface K8sConfig {
   probeIntervalSeconds: number;
   /** 单次探活超时（毫秒）。 */
   probeTimeoutMs: number;
+  /** 探活并发数；1 保持串行默认行为。 */
+  probeConcurrency: number;
   /** 连续失败达到该阈值即判定不健康并删 Pod 重建。 */
   probeFailureThreshold: number;
+  /** REST k8s API 单次调用超时（毫秒）。 */
+  apiTimeoutMs: number;
+  /** kubectl 命令单次执行超时（毫秒）。 */
+  kubectlTimeoutMs: number;
   /** 对账循环间隔（秒）。 */
   reconcileIntervalSeconds: number;
   /** 分配表/实例表持久化 JSON 路径。 */
@@ -70,5 +84,6 @@ export interface SchedulerConfig {
   token: string;
   warmPool: WarmPoolConfig;
   sessionPod: SessionPodConfig;
+  http: SchedulerHttpConfig;
   k8s: K8sConfig;
 }

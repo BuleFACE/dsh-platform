@@ -17,6 +17,8 @@ async function collect(iterable: AsyncIterable<EngineEvent>): Promise<EngineEven
   return events;
 }
 
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
 function makeAdapter(bridge: FakeBridge, idleTimeoutMs = 100): DshBridgeAdapter {
   return new DshBridgeAdapter(
     { baseUrl: bridge.url, timeoutMs: 2000, idleTimeoutMs, workspaceRoot: '/workspace', paths: PATHS },
@@ -199,6 +201,27 @@ describe('DshBridgeAdapter（fake 桥，不联网）', () => {
       code: 'STREAM_TIMEOUT',
       retryable: true,
     });
+  });
+
+  it('外部 signal abort → CLIENT_ABORTED（retryable=false），finally 释放 busy=false', async () => {
+    const bridge = await start('timeout');
+    const calls: BusyCall[] = [];
+    const resolver = makeStubResolver(bridge.url, calls);
+    const adapter = new DshBridgeAdapter(
+      { baseUrl: bridge.url, timeoutMs: 2000, idleTimeoutMs: 1000, workspaceRoot: '/workspace', paths: PATHS },
+      resolver,
+    );
+    const handle = await adapter.openSession({ userId: 'u-1' });
+    const ac = new AbortController();
+
+    const pending = collect(adapter.streamTurn(handle, { messages: [{ role: 'user', content: 'hi' }] }, ac.signal));
+    await sleep(20);
+    ac.abort();
+
+    await expect(pending).rejects.toMatchObject({ code: 'CLIENT_ABORTED', retryable: false });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ sessionId: handle.sessionId, busy: true });
+    expect(calls[1]).toMatchObject({ sessionId: handle.sessionId, busy: false });
   });
 
   it('异常退出：连接关闭但无 final → 兜底 error 事件', async () => {

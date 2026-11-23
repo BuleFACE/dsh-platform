@@ -183,23 +183,44 @@ export class DshBridgeAdapter implements EngineAdapter {
     }
   }
 
-  async *streamTurn(handle: SessionHandle, turn: TurnRequest): AsyncIterable<EngineEvent> {
+  async *streamTurn(
+    handle: SessionHandle,
+    turn: TurnRequest,
+    signal?: AbortSignal,
+  ): AsyncIterable<EngineEvent> {
     const entry = this.registry.get(handle.sessionId);
     if (!entry) {
       throw new EngineError('SESSION_CLOSED', `会话 ${handle.sessionId} 已关闭`, false);
+    }
+    if (signal?.aborted) {
+      throw new EngineError('CLIENT_ABORTED', '客户端断开连接，轮次已中止', false);
     }
 
     const turnId = turn.turnId ?? `turn-${Date.now()}`;
     const state = createBridgeStreamState(handle.sessionId, turnId);
     const controller = new AbortController();
+    let abortedBy: 'idle' | 'client' | undefined;
     let idleTimer: NodeJS.Timeout | undefined;
+
+    // 外部 signal（facade 客户端断连）→ 转发中止内部 fetch/reader；与空闲超时区分归因。
+    const onExternalAbort = (): void => {
+      abortedBy = 'client';
+      controller.abort(new Error('client-aborted'));
+    };
+    if (signal) {
+      if (signal.aborted) onExternalAbort();
+      else signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
 
     // 忙锁：turn 开始置 busy（防止 TTL 回收/draining 抢占）；失败降级不阻断正文流
     await this.resolver?.markBusy(handle.sessionId, true).catch(() => undefined);
 
     const armIdleTimer = (): void => {
       if (idleTimer) clearTimeout(idleTimer);
-      idleTimer = setTimeout(() => controller.abort(new Error('idle-timeout')), this.config.idleTimeoutMs);
+      idleTimer = setTimeout(() => {
+        abortedBy = 'idle';
+        controller.abort(new Error('idle-timeout'));
+      }, this.config.idleTimeoutMs);
       idleTimer.unref?.();
     };
 
@@ -219,7 +240,7 @@ export class DshBridgeAdapter implements EngineAdapter {
           signal: controller.signal,
         });
       } catch (error) {
-        throw this.toStreamError(error, 'ENGINE_UNAVAILABLE');
+        throw this.toStreamError(error, 'ENGINE_UNAVAILABLE', abortedBy);
       }
 
       if (!res.ok || !res.body) {
@@ -234,7 +255,7 @@ export class DshBridgeAdapter implements EngineAdapter {
         try {
           read = await reader.read();
         } catch (error) {
-          throw this.toStreamError(error, 'ENGINE_UNAVAILABLE');
+          throw this.toStreamError(error, 'ENGINE_UNAVAILABLE', abortedBy);
         }
         if (read.done) break;
         armIdleTimer();
@@ -267,16 +288,28 @@ export class DshBridgeAdapter implements EngineAdapter {
           retryable: true,
         };
       }
+    } catch (error) {
+      // 中止（客户端断连 / 空闲超时）时主动取消 reader，释放底层连接；失败不阻断收尾
+      reader?.cancel().catch(() => undefined);
+      throw error;
     } finally {
       if (idleTimer) clearTimeout(idleTimer);
+      signal?.removeEventListener('abort', onExternalAbort);
       reader?.releaseLock();
       // turn 结束（成功/失败/断开）释放忙锁；失败同样降级，不阻断主流程与上层错误处理
       await this.resolver?.markBusy(handle.sessionId, false).catch(() => undefined);
     }
   }
 
-  private toStreamError(error: unknown, fallback: 'ENGINE_UNAVAILABLE' | 'STREAM_TIMEOUT'): EngineError {
+  private toStreamError(
+    error: unknown,
+    fallback: 'ENGINE_UNAVAILABLE' | 'STREAM_TIMEOUT',
+    abortedBy?: 'idle' | 'client',
+  ): EngineError {
     if (error instanceof EngineError) return error;
+    if (abortedBy === 'client') {
+      return new EngineError('CLIENT_ABORTED', '客户端断开连接，轮次已中止', false);
+    }
     if (controllerAborted(error)) {
       return new EngineError('STREAM_TIMEOUT', 'turn 流空闲超时或被中断', true);
     }

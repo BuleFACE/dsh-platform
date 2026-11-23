@@ -5,6 +5,9 @@ import { join } from 'node:path';
 
 export type InstancePhase = 'warming' | 'free' | 'bound' | 'draining';
 
+/** 归档状态口径与 platform-core 对齐：idle 未产生 / ok 最近一次归档或恢复成功 / failing 最近一次失败。 */
+export type ArchiveStatus = 'idle' | 'ok' | 'failing';
+
 export interface InstanceRecord {
   pod: string;
   suffix: string;
@@ -22,6 +25,8 @@ export interface InstanceRecord {
   draining: boolean;
   revision: string;
   note: string;
+  /** 实例归档/恢复状态（M2.6）。 */
+  archiveStatus: ArchiveStatus;
 }
 
 export interface SessionRecord {
@@ -36,6 +41,10 @@ export interface SessionRecord {
   busy: boolean;
   /** 忙锁到期时刻（ISO 字符串）；兜底超时自动解锁。 */
   busyUntil: string | null;
+  /** 会话工作区代次（恢复完成后回填；未恢复为 null）。 */
+  workspaceGeneration: string | null;
+  /** 会话归档/恢复状态（M2.6）。 */
+  archiveStatus: ArchiveStatus;
 }
 
 /** 排队条目：暖池无空闲实例或触达上限时进入 FIFO 队列。 */
@@ -79,14 +88,18 @@ export class StateStore {
       }
       return;
     }
-    for (const inst of raw.instances ?? []) this.instances.set(inst.pod, inst);
+    for (const inst of raw.instances ?? []) {
+      this.instances.set(inst.pod, { ...inst, archiveStatus: inst.archiveStatus ?? 'idle' });
+    }
     for (const sess of raw.sessions ?? []) {
-      // 兼容旧状态文件：缺省忙锁/用户字段。
+      // 兼容旧状态文件：缺省忙锁/用户字段/归档字段。
       this.sessions.set(sess.sessionId, {
         ...sess,
         userId: sess.userId ?? '',
         busy: sess.busy ?? false,
         busyUntil: sess.busyUntil ?? null,
+        workspaceGeneration: sess.workspaceGeneration ?? null,
+        archiveStatus: sess.archiveStatus ?? 'idle',
       });
     }
     for (const q of raw.queue ?? []) this.queue.set(q.sessionId, q);

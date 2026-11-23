@@ -1,8 +1,9 @@
 import type { SchedulerConfig } from '../config/types.js';
 import type { K8sClient, PodInfo } from '../k8s/client.js';
 import { WARMPOOL_SELECTOR, podServiceName, podSuffix, isOwnResourceName } from '../k8s/client.js';
-import type { InstanceRecord, SessionRecord, StateStore } from '../store/state-store.js';
+import type { ArchiveStatus, InstanceRecord, SessionRecord, StateStore } from '../store/state-store.js';
 import type { AuditLog } from '../audit/audit-log.js';
+import { RestoreLatch, type LatchState } from '../archive/restore-latch.js';
 
 export class SchedulerError extends Error {
   constructor(
@@ -27,11 +28,20 @@ export class PoolQueueFullError extends SchedulerError {
   }
 }
 
+/** 会话工作区恢复未完成：allocate 返回等待/重试语义，不给出 engineUrl。 */
+export class RestorePendingError extends SchedulerError {
+  constructor(public readonly retryAfterSeconds: number) {
+    super(429, 'session workspace restore pending: retry after restore completes', 'SESSION_RESTORE_PENDING');
+  }
+}
+
 export interface AllocResult {
   sessionId: string;
   pod: string;
   engineUrl: string;
   created: boolean;
+  /** 会话工作区代次；未恢复/新会话为 null。 */
+  workspaceGeneration: string | null;
 }
 
 export interface PoolStatusSession {
@@ -40,11 +50,19 @@ export interface PoolStatusSession {
   lastUsedAt: string;
   busy: boolean;
   userId: string;
+  workspaceGeneration: string | null;
+  archiveStatus: ArchiveStatus;
+}
+
+export interface PoolStatusInstance {
+  pod: string;
+  archiveStatus: ArchiveStatus;
 }
 
 export interface PoolStatus {
   pool: { min: number; max: number; ready: number };
   sessions: PoolStatusSession[];
+  instances: PoolStatusInstance[];
   queue: Array<{ sessionId: string; userId: string; queuedAt: string }>;
 }
 
@@ -53,6 +71,7 @@ interface ProbeDeps {
   k8s: K8sClient;
   store: StateStore;
   audit: AuditLog;
+  latch?: RestoreLatch;
   clock?: () => number;
   probe?: (url: string, timeoutMs: number) => Promise<boolean>;
 }
@@ -75,6 +94,7 @@ export class PoolService {
   private readonly k8s: K8sClient;
   private readonly store: StateStore;
   private readonly audit: AuditLog;
+  private readonly latch: RestoreLatch;
   private readonly clock: () => number;
   private readonly probe: (url: string, timeoutMs: number) => Promise<boolean>;
   /** 最近一次对账的存活 Pod 集合（allocate 粘滞/迁移判定依据）。 */
@@ -85,6 +105,7 @@ export class PoolService {
     this.k8s = deps.k8s;
     this.store = deps.store;
     this.audit = deps.audit;
+    this.latch = deps.latch ?? new RestoreLatch();
     this.clock = deps.clock ?? (() => Date.now());
     this.probe = deps.probe ?? defaultProbe;
   }
@@ -97,6 +118,13 @@ export class PoolService {
 
   async allocate(sessionId: string, _affinity?: string, userId = ''): Promise<AllocResult> {
     if (!sessionId) throw new SchedulerError(400, 'sessionId 必填');
+
+    // 恢复门闩：工作区恢复未完成前不返回 engineUrl，按等待/重试语义抛 429。
+    if (this.latch.isPending(sessionId)) {
+      this.audit.record('restore-pending', '会话工作区恢复中，allocate 等待重试', { sessionId });
+      throw new RestorePendingError(this.config.sessionPod.queueRetryAfterSeconds);
+    }
+
     const existing = this.store.getSession(sessionId);
 
     if (existing) {
@@ -109,7 +137,13 @@ export class PoolService {
         inst.lastUsedAt = this.isoNow();
         this.audit.record('sticky', '同 sessionId 粘滞返回既有实例', { sessionId, pod: inst.pod });
         this.store.persist();
-        return { sessionId, pod: inst.pod, engineUrl: inst.engineUrl, created: false };
+        return {
+          sessionId,
+          pod: inst.pod,
+          engineUrl: inst.engineUrl,
+          created: false,
+          workspaceGeneration: existing.workspaceGeneration,
+        };
       }
       this.audit.record('migrate', '既有实例不可用，会话迁移到新实例', {
         sessionId,
@@ -148,15 +182,17 @@ export class PoolService {
       userId,
       busy: false,
       busyUntil: null,
+      workspaceGeneration: this.latch.generation(sessionId),
+      archiveStatus: this.archiveStatusFromLatch(sessionId),
     };
     this.store.upsertSession(record);
     this.audit.record('allocate', '分配暖池实例', {
       sessionId,
       pod: inst.pod,
-      detail: { engineUrl: inst.engineUrl, userId },
+      detail: { engineUrl: inst.engineUrl, userId, workspaceGeneration: record.workspaceGeneration },
     });
     this.store.persist();
-    return { sessionId, pod: inst.pod, engineUrl: inst.engineUrl, created: true };
+    return { sessionId, pod: inst.pod, engineUrl: inst.engineUrl, created: true, workspaceGeneration: record.workspaceGeneration };
   }
 
   /** 空闲且可分配的实例（单活跃会话不变量：实例上不得挂会话）。 */
@@ -216,6 +252,8 @@ export class PoolService {
         userId: q.userId,
         busy: false,
         busyUntil: null,
+        workspaceGeneration: this.latch.generation(q.sessionId),
+        archiveStatus: this.archiveStatusFromLatch(q.sessionId),
       };
       this.store.upsertSession(record);
       this.audit.record('dequeue', '排队会话出队分配实例', { sessionId: q.sessionId, pod: inst.pod });
@@ -269,9 +307,58 @@ export class PoolService {
         lastUsedAt: s.lastUsedAt,
         busy: s.busy,
         userId: s.userId,
+        workspaceGeneration: s.workspaceGeneration,
+        archiveStatus: s.archiveStatus,
       })),
+      instances: this.store.listInstances().map((i) => ({ pod: i.pod, archiveStatus: i.archiveStatus })),
       queue: this.store.listQueue(),
     };
+  }
+
+  /** 门闩状态 → 会话归档状态：ready=ok，failed=failing，其余 idle。 */
+  private archiveStatusFromLatch(sessionId: string): ArchiveStatus {
+    const state = this.latch.state(sessionId);
+    if (state === 'ready') return 'ok';
+    if (state === 'failed') return 'failing';
+    return 'idle';
+  }
+
+  // ------------------------------------------------------- archive / latch
+
+  /**
+   * 恢复门闩状态回写（内部端点调用）：
+   * pending → 阻塞 allocate；ready → 放行并回填代次；failed → 解除阻塞，状态置 failing。
+   */
+  markRestoreState(sessionId: string, state: LatchState, generation?: string | null): void {
+    const sess = this.store.getSession(sessionId);
+    if (state === 'pending') {
+      this.latch.markRestoring(sessionId, this.clock);
+      if (sess) sess.archiveStatus = 'failing';
+    } else if (state === 'ready') {
+      const gen = generation ?? this.latch.generation(sessionId);
+      this.latch.markRestored(sessionId, gen, this.clock);
+      if (sess) {
+        sess.workspaceGeneration = gen;
+        sess.archiveStatus = 'ok';
+      }
+    } else {
+      this.latch.markFailed(sessionId, this.clock);
+      if (sess) sess.archiveStatus = 'failing';
+    }
+    this.audit.record('restore-state', `恢复门闩 → ${state}`, {
+      sessionId,
+      detail: { generation: this.latch.generation(sessionId) },
+    });
+    this.store.persist();
+  }
+
+  /** 实例级归档状态回写（归档/恢复动作观测上报）。 */
+  setInstanceArchiveStatus(pod: string, status: ArchiveStatus): void {
+    const inst = this.store.getInstance(pod);
+    if (!inst) throw new SchedulerError(404, 'instance not found', 'INSTANCE_NOT_FOUND');
+    inst.archiveStatus = status;
+    this.audit.record('archive-status', `实例归档状态 → ${status}`, { pod });
+    this.store.persist();
   }
 
   // --------------------------------------------------------------- reconcile
@@ -363,6 +450,7 @@ export class PoolService {
       draining: false,
       revision: pod.annotations['dsh/revision'] ?? '',
       note: '',
+      archiveStatus: 'idle',
     };
   }
 
@@ -415,36 +503,53 @@ export class PoolService {
 
   // ------------------------------------------------------------------ probe
 
-  /** 巡检所有实例 /healthz；连续失败达阈值即删 Pod 重建。 */
+  /** 巡检所有实例 /healthz；并发度由 k8s.probeConcurrency 配置（默认 1，保持串行）。 */
   async probeAll(): Promise<void> {
+    const eligible = this.store.listInstances().filter((inst) => this.shouldProbe(inst));
+    const concurrency = Math.max(1, Math.floor(this.config.k8s.probeConcurrency));
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+      while (cursor < eligible.length) {
+        const inst = eligible[cursor++];
+        if (!inst) return;
+        await this.probeInstance(inst);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, eligible.length) }, worker));
+    this.store.persist();
+  }
+
+  /** 是否纳入本轮探活：归属自有 + 存活集合 + 已有 engineUrl。 */
+  private shouldProbe(inst: InstanceRecord): boolean {
     const { deploymentName } = this.config.k8s;
-    for (const inst of this.store.listInstances()) {
-      if (!isOwnResourceName(deploymentName, inst.pod)) continue;
-      // 已不在存活 Pod 集合中的残留实例不探活（reconcile 会摘除），避免串行探活打在失效 NodePort 上。
-      if (!this.livePods.has(inst.pod)) continue;
-      if (!inst.engineUrl) continue;
-      const ok = await this.probe(`${inst.engineUrl}/healthz`, this.config.k8s.probeTimeoutMs);
-      if (ok) {
-        if (!inst.healthy || inst.failureCount > 0) {
-          this.audit.record('probe-recovered', '实例探活恢复', { pod: inst.pod });
-        }
-        inst.healthy = true;
-        inst.failureCount = 0;
-        inst.note = '';
-      } else {
-        inst.failureCount += 1;
-        inst.healthy = false;
-        if (inst.failureCount >= this.config.k8s.probeFailureThreshold) {
-          this.audit.record('probe-rebuild', `探活连续失败 ${inst.failureCount} 次，删 Pod 重建`, {
-            pod: inst.pod,
-            detail: { failures: inst.failureCount },
-          });
-          await this.k8s.deletePod(this.config.k8s.namespace, inst.pod);
-          inst.note = 'probe-rebuild-scheduled';
-        }
+    if (!isOwnResourceName(deploymentName, inst.pod)) return false;
+    // 已不在存活 Pod 集合中的残留实例不探活（reconcile 会摘除），避免探活打在失效 NodePort 上。
+    if (!this.livePods.has(inst.pod)) return false;
+    return Boolean(inst.engineUrl);
+  }
+
+  /** 单个实例探活；连续失败达阈值即删 Pod 重建。 */
+  private async probeInstance(inst: InstanceRecord): Promise<void> {
+    const ok = await this.probe(`${inst.engineUrl}/healthz`, this.config.k8s.probeTimeoutMs);
+    if (ok) {
+      if (!inst.healthy || inst.failureCount > 0) {
+        this.audit.record('probe-recovered', '实例探活恢复', { pod: inst.pod });
+      }
+      inst.healthy = true;
+      inst.failureCount = 0;
+      inst.note = '';
+    } else {
+      inst.failureCount += 1;
+      inst.healthy = false;
+      if (inst.failureCount >= this.config.k8s.probeFailureThreshold) {
+        this.audit.record('probe-rebuild', `探活连续失败 ${inst.failureCount} 次，删 Pod 重建`, {
+          pod: inst.pod,
+          detail: { failures: inst.failureCount },
+        });
+        await this.k8s.deletePod(this.config.k8s.namespace, inst.pod);
+        inst.note = 'probe-rebuild-scheduled';
       }
     }
-    this.store.persist();
   }
 
   // ------------------------------------------------------------------- TTL

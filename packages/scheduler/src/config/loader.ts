@@ -81,12 +81,14 @@ const DEFAULTS: SchedulerConfig = {
   warmPool: { min: 0, max: 8, size: 8 },
   sessionPod: {
     idleTtlSeconds: 900,
+    reapIntervalSeconds: 30,
     maxSessionsPerUser: 4,
     globalMaxSessions: 8,
     queueMax: 8,
     busyLockTimeoutSeconds: 120,
     queueRetryAfterSeconds: 30,
   },
+  http: { maxBodyBytes: 1 << 20 },
   k8s: {
     mode: 'incluster',
     kubeconfigPath: '',
@@ -96,7 +98,10 @@ const DEFAULTS: SchedulerConfig = {
     externalHost: '',
     probeIntervalSeconds: 15,
     probeTimeoutMs: 3000,
+    probeConcurrency: 1,
     probeFailureThreshold: 2,
+    apiTimeoutMs: 5000,
+    kubectlTimeoutMs: 180_000,
     reconcileIntervalSeconds: 10,
     statePath: '/data/scheduler-state.json',
     revision: 'phase1-v1',
@@ -127,6 +132,7 @@ export function loadConfig(options: LoadConfigOptions): SchedulerConfig {
   const scheduler = isPlainObject(merged.scheduler) ? merged.scheduler : {};
   const warmPool = isPlainObject(scheduler.warmPool) ? scheduler.warmPool : {};
   const sessionPod = isPlainObject(scheduler.sessionPod) ? scheduler.sessionPod : {};
+  const http = isPlainObject(scheduler.http) ? scheduler.http : {};
   const k8s = isPlainObject(scheduler.k8s) ? scheduler.k8s : {};
 
   const config: SchedulerConfig = {
@@ -144,13 +150,23 @@ export function loadConfig(options: LoadConfigOptions): SchedulerConfig {
     },
     sessionPod: {
       idleTtlSeconds: Number(pick(sessionPod, 'idleTtlSeconds', DEFAULTS.sessionPod.idleTtlSeconds)),
+      reapIntervalSeconds: Number(pick(sessionPod, 'reapIntervalSeconds', DEFAULTS.sessionPod.reapIntervalSeconds)),
       maxSessionsPerUser: Number(pick(sessionPod, 'maxSessionsPerUser', DEFAULTS.sessionPod.maxSessionsPerUser)),
       globalMaxSessions: Number(pick(sessionPod, 'globalMaxSessions', DEFAULTS.sessionPod.globalMaxSessions)),
       queueMax: Number(pick(sessionPod, 'queueMax', DEFAULTS.sessionPod.queueMax)),
       busyLockTimeoutSeconds: Number(pick(sessionPod, 'busyLockTimeoutSeconds', DEFAULTS.sessionPod.busyLockTimeoutSeconds)),
       queueRetryAfterSeconds: Number(pick(sessionPod, 'queueRetryAfterSeconds', DEFAULTS.sessionPod.queueRetryAfterSeconds)),
     },
-    k8s: { ...DEFAULTS.k8s, ...(k8s as Record<string, unknown>) } as SchedulerConfig['k8s'],
+    http: {
+      maxBodyBytes: Number(pick(http, 'maxBodyBytes', DEFAULTS.http.maxBodyBytes)),
+    },
+    k8s: {
+      ...DEFAULTS.k8s,
+      ...(k8s as Record<string, unknown>),
+      probeConcurrency: Number(pick(k8s, 'probeConcurrency', DEFAULTS.k8s.probeConcurrency)),
+      apiTimeoutMs: Number(pick(k8s, 'apiTimeoutMs', DEFAULTS.k8s.apiTimeoutMs)),
+      kubectlTimeoutMs: Number(pick(k8s, 'kubectlTimeoutMs', DEFAULTS.k8s.kubectlTimeoutMs)),
+    } as SchedulerConfig['k8s'],
   };
 
   const envConfig = applyEnvOverrides(config, options.envVars ?? {});
@@ -163,6 +179,20 @@ function pick<T>(obj: unknown, key: string, fallback: T): T {
   return (value === undefined ? fallback : value) as T;
 }
 
+/**
+ * 鉴权启动守卫结果：
+ * - ok：token 已配置；
+ * - warn-local-empty：local 环境空 token，允许启动但打 WARN；
+ * - fail-nonlocal-empty：非 local 环境空 token，fail-fast 拒绝启动。
+ */
+export type TokenGuardResult = 'ok' | 'warn-local-empty' | 'fail-nonlocal-empty';
+
+/** 鉴权 token 启动守卫判定（环境口径沿用 cfg.app.env，与 externalHost 守卫一致）。 */
+export function evaluateTokenGuard(cfg: SchedulerConfig): TokenGuardResult {
+  if (cfg.token && cfg.token.trim()) return 'ok';
+  return cfg.app.env === 'local' ? 'warn-local-empty' : 'fail-nonlocal-empty';
+}
+
 function validate(cfg: SchedulerConfig): void {
   const { port } = cfg.server;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new ConfigError(`server.port 非法：${String(port)}`);
@@ -171,12 +201,20 @@ function validate(cfg: SchedulerConfig): void {
     throw new ConfigError(`warmPool 非法：min=${min} max=${max} size=${size}`);
   }
   if (cfg.sessionPod.idleTtlSeconds < 0) throw new ConfigError('sessionPod.idleTtlSeconds 不能为负');
+  if (cfg.sessionPod.reapIntervalSeconds < 1) throw new ConfigError('sessionPod.reapIntervalSeconds 不能小于 1');
   if (cfg.sessionPod.maxSessionsPerUser < 1) throw new ConfigError('sessionPod.maxSessionsPerUser 不能小于 1');
   if (cfg.sessionPod.globalMaxSessions < 1) throw new ConfigError('sessionPod.globalMaxSessions 不能小于 1');
   if (cfg.sessionPod.queueMax < 0) throw new ConfigError('sessionPod.queueMax 不能为负');
   if (cfg.sessionPod.busyLockTimeoutSeconds < 1) throw new ConfigError('sessionPod.busyLockTimeoutSeconds 不能小于 1');
+  if (cfg.k8s.probeConcurrency < 1) throw new ConfigError('k8s.probeConcurrency 不能小于 1');
+  if (cfg.k8s.apiTimeoutMs < 1) throw new ConfigError('k8s.apiTimeoutMs 不能小于 1');
+  if (cfg.k8s.kubectlTimeoutMs < 1) throw new ConfigError('k8s.kubectlTimeoutMs 不能小于 1');
+  if (cfg.http.maxBodyBytes < 1) throw new ConfigError('http.maxBodyBytes 不能小于 1');
   if (!cfg.k8s.externalHost && cfg.app.env !== 'local') {
     throw new ConfigError('k8s.externalHost 必填（engineUrl 对外可达地址，禁止写死）');
+  }
+  if (evaluateTokenGuard(cfg) === 'fail-nonlocal-empty') {
+    throw new ConfigError('token 为空：非 local 环境必须配置 X-Scheduler-Token（Secret/环境注入）');
   }
 }
 

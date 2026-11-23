@@ -158,7 +158,11 @@ export interface EngineAdapter {
 
   closeSession(handle: SessionHandle, reason?: string): Promise<void>;
 
-  streamTurn(handle: SessionHandle, turn: TurnRequest): AsyncIterable<EngineEvent>;
+  /**
+   * 一次对话轮次；可选 `signal` 由调用方（facade）在客户端断连时 abort，
+   * 适配器据此取消 reader / 终止 fetch 流，并按 `CLIENT_ABORTED` 语义收尾。
+   */
+  streamTurn(handle: SessionHandle, turn: TurnRequest, signal?: AbortSignal): AsyncIterable<EngineEvent>;
 
   /** 可选：取消进行中的轮次 */
   cancelTurn?(handle: SessionHandle, turnId: TurnId): Promise<void>;

@@ -1,9 +1,10 @@
 import path from 'node:path';
-import { loadConfig, resolveConfigDir, resolveEnvName } from './config/loader.js';
+import { loadConfig, resolveConfigDir, resolveEnvName, evaluateTokenGuard } from './config/loader.js';
 import { createK8sClient } from './k8s/factory.js';
 import { StateStore } from './store/state-store.js';
 import { AuditLog } from './audit/audit-log.js';
 import { PoolService } from './pool/pool-service.js';
+import { RestoreLatch } from './archive/restore-latch.js';
 import { createServer } from './http/server.js';
 
 async function bootstrap(): Promise<void> {
@@ -21,12 +22,18 @@ async function bootstrap(): Promise<void> {
     envVars: process.env,
   });
 
+  // local 环境空 token：启动守卫放行但打醒目 WARN；非 local 空 token 已在 loader 校验阶段 fail-fast。
+  if (evaluateTokenGuard(config) === 'warn-local-empty') {
+    console.warn('[warn] scheduler token 为空：local 环境允许无鉴权启动，禁止用于非本地环境');
+  }
+
   const k8s = createK8sClient(config.k8s);
   const store = new StateStore(config.k8s.statePath);
   store.load();
   const auditPath = path.join(path.dirname(config.k8s.statePath), 'audit.log');
   const audit = new AuditLog(auditPath);
-  const pool = new PoolService({ config, k8s, store, audit });
+  const latch = new RestoreLatch();
+  const pool = new PoolService({ config, k8s, store, audit, latch });
 
   // 关键顺序：先把 HTTP 监听起来，再做首次对账。
   // 若把 reconcile（多次串行 k8s API 调用）放在 listen 之前 await，启动期端口未监听，
@@ -47,7 +54,7 @@ async function bootstrap(): Promise<void> {
   const probeTimer = setInterval(() => {
     void pool.probeAll().catch((err) => console.error('probe failed', err));
   }, config.k8s.probeIntervalSeconds * 1000);
-  const reapTimer = setInterval(() => pool.reapIdle(), 30_000);
+  const reapTimer = setInterval(() => pool.reapIdle(), config.sessionPod.reapIntervalSeconds * 1000);
 
   const shutdown = (): void => {
     clearInterval(reconcileTimer);

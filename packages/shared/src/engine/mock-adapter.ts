@@ -76,7 +76,11 @@ export class MockEngineAdapter implements EngineAdapter {
     this.sessions.delete(handle.sessionId);
   }
 
-  async *streamTurn(handle: SessionHandle, turn: TurnRequest): AsyncIterable<EngineEvent> {
+  async *streamTurn(
+    handle: SessionHandle,
+    turn: TurnRequest,
+    signal?: AbortSignal,
+  ): AsyncIterable<EngineEvent> {
     if (!this.sessions.has(handle.sessionId)) {
       throw new EngineError('SESSION_CLOSED', `会话 ${handle.sessionId} 已关闭`, false);
     }
@@ -91,6 +95,9 @@ export class MockEngineAdapter implements EngineAdapter {
     for (let i = 0; i < this.opts.tokens.length; i += 1) {
       if (this.opts.delayMs > 0) {
         await new Promise((r) => setTimeout(r, this.opts.delayMs));
+      }
+      if (signal?.aborted) {
+        throw new EngineError('CLIENT_ABORTED', '客户端断开连接，轮次已中止', false);
       }
       yield {
         type: 'stream.delta',

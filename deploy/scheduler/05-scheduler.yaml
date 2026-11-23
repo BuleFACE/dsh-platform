@@ -39,6 +39,8 @@ spec:
                 secretKeyRef:
                   name: scheduler-token
                   key: token
+                  # 鉴权为非敏感必填：Secret 缺失直接启动失败（fail-fast），不允许降级为无鉴权启动
+                  optional: false
           volumeMounts:
             - name: data
               mountPath: /data

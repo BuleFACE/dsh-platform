@@ -37,7 +37,7 @@ interface ServiceItem {
 export class KubectlK8sClient implements K8sClient {
   private readonly base: string[];
 
-  constructor(kubectlCmd: string) {
+  constructor(kubectlCmd: string, private readonly kubectlTimeoutMs: number) {
     this.base = kubectlCmd.split(/\s+/).filter(Boolean);
     if (this.base.length === 0) throw new KubectlError(500, 'kubectlCmd 为空');
   }
@@ -48,7 +48,7 @@ export class KubectlK8sClient implements K8sClient {
     const proc = spawnSync(cmd, [...this.base.slice(1), ...args], {
       input: stdin,
       encoding: 'utf8',
-      timeout: 180_000,
+      timeout: this.kubectlTimeoutMs,
       maxBuffer: 8 * 1024 * 1024,
     });
     if (proc.error) throw new KubectlError(500, String(proc.error));

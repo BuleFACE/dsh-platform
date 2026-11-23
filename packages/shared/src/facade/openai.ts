@@ -85,6 +85,8 @@ export interface PipeOptions {
   toolCallMode?: ToolCallMode;
   /** suppress 模式下是否在正文末尾附一行轻量工具提示（默认 false，不污染正文主体） */
   annotateSuppressedTools?: boolean;
+  /** 客户端断连信号；abort 后不再向 sink 补发 error 帧 / finish / [DONE] */
+  signal?: AbortSignal;
 }
 
 export function buildModelList(models: FacadeModelCard[], owner = 'dsh'): OpenAIModelList {
@@ -157,6 +159,8 @@ export async function pipeChatCompletion(
     heartbeat.unref?.();
   }
 
+  const signal = options.signal;
+
   try {
     const turn = {
       messages: request.messages,
@@ -164,13 +168,16 @@ export async function pipeChatCompletion(
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
     };
 
-    for await (const event of adapter.streamTurn(handle, turn)) {
+    for await (const event of adapter.streamTurn(handle, turn, signal)) {
       handleEvent(event);
     }
 
     emit({}, 'stop');
     sink.write('data: [DONE]\n\n');
   } catch (error) {
+    // 客户端已断连：不再补发 error 帧 / finish / [DONE]（连接已关闭，写无益且可能 EPIPE）；
+    // 断连归 CLIENT_ABORTED，由上层审计记 failure，不在 SSE 内补 success 收尾。
+    if (signal?.aborted) return;
     const err = error instanceof EngineError ? error : new EngineError('UNKNOWN', String(error));
     sink.write(
       sseChunk({

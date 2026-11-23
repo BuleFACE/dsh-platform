@@ -59,6 +59,19 @@ describe('MockEngineAdapter（五类原语）', () => {
     }
   });
 
+  it('外部 signal abort → 抛 CLIENT_ABORTED，不再产出后续 token', async () => {
+    const adapter = new MockEngineAdapter({ delayMs: 5, tokens: ['a', 'b', 'c'] });
+    const handle = await adapter.openSession({ userId: 'u1' });
+    const ac = new AbortController();
+
+    const iter = adapter.streamTurn(handle, { messages: [] }, ac.signal);
+    const first = await iter.next();
+    expect(first.value?.type).toBe('session.opened');
+
+    ac.abort();
+    await expect(iter.next()).rejects.toMatchObject({ code: 'CLIENT_ABORTED', retryable: false });
+  });
+
   it('session.close 后 stream 抛 SESSION_CLOSED', async () => {
     const adapter = new MockEngineAdapter();
     const handle = await adapter.openSession({ userId: 'u1' });

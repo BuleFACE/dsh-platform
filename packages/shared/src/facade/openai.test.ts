@@ -136,6 +136,25 @@ describe('OpenAI 兼容 facade', () => {
     expect(raw.trimEnd().endsWith('data: [DONE]')).toBe(true);
   });
 
+  it('客户端断连：abort 后不补发 error 帧 / finish / [DONE]，finally 仍 end', async () => {
+    const adapter = new MockEngineAdapter({ delayMs: 30, withToolCall: false, tokens: ['a', 'b', 'c', 'd', 'e'] });
+    const handle = await adapter.openSession({ userId: 'u1' });
+    const sink = collector();
+    const ac = new AbortController();
+
+    const pending = pipeChatCompletion(adapter, handle, { model: 'm', messages: [] }, sink, {
+      signal: ac.signal,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    ac.abort();
+    await pending.catch(() => undefined);
+
+    // 断连发生在流中途：error 帧、收尾 stop chunk、[DONE] 均不补发；finally 仍 end
+    expect(sink.text()).not.toContain('"error":');
+    expect(sink.text().trimEnd().endsWith('[DONE]')).toBe(false);
+    expect(sink.ended()).toBe(true);
+  });
+
   it('排队满额错误携带 code 与 retry_after', async () => {
     const stub = {
       kind: 'stub',

@@ -88,10 +88,15 @@ export class SessionService {
     }
     const start = Date.now();
     let status: 'success' | 'failure' = 'success';
+    let errorCode: string | undefined;
+    let errorMessage: string | undefined;
     try {
       yield* this.adapter.streamTurn(handle, turn);
     } catch (error) {
       status = 'failure';
+      // 客户端断连归 CLIENT_ABORTED，仍记 failure，不记 success
+      errorCode = error instanceof EngineError ? error.code : 'UNKNOWN';
+      errorMessage = String(error instanceof Error ? error.message : error);
       throw error;
     } finally {
       await this.audit.record({
@@ -103,6 +108,7 @@ export class SessionService {
         sessionId,
         status,
         latencyMs: Date.now() - start,
+        ...(errorCode ? { payload: { errorCode, errorMessage } } : {}),
       });
     }
   }

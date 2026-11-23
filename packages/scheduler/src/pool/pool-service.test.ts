@@ -293,6 +293,7 @@ describe('忙锁豁免', () => {
       draining: true,
       revision: 'phase1-v1',
       note: '',
+      archiveStatus: 'idle',
     };
     store.upsertInstance(instA);
     pool.setBusy('sid-1', true, 300);

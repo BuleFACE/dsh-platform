@@ -92,7 +92,11 @@ function toServiceInfo(item: Record<string, unknown>): ServiceInfo {
 export class RestK8sClient implements K8sClient {
   private readonly creds: RestCreds;
 
-  constructor(mode: 'incluster' | 'kubeconfig', kubeconfigPath: string) {
+  constructor(
+    mode: 'incluster' | 'kubeconfig',
+    kubeconfigPath: string,
+    private readonly apiTimeoutMs: number,
+  ) {
     this.creds = mode === 'incluster' ? loadInclusterCreds() : loadKubeconfigCreds(kubeconfigPath);
   }
 
@@ -129,9 +133,9 @@ export class RestK8sClient implements K8sClient {
         },
       );
       req.on('error', reject);
-      // 单次 k8s API 调用 5s 超时，避免挂起的连接把对账/探活串行长时间拖住。
-      req.setTimeout(5000, () => {
-        req.destroy(new K8sError(504, `${method} ${pathname} -> request timeout after 5s`));
+      // 单次 k8s API 调用超时可配置，避免挂起的连接把对账/探活串行长时间拖住。
+      req.setTimeout(this.apiTimeoutMs, () => {
+        req.destroy(new K8sError(504, `${method} ${pathname} -> request timeout after ${this.apiTimeoutMs}ms`));
       });
       if (payload) req.write(payload);
       req.end();

@@ -1,5 +1,8 @@
+import { mkdtempSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { applyEnvOverrides } from './loader.js';
+import { applyEnvOverrides, evaluateTokenGuard, loadConfig, ConfigError } from './loader.js';
 import { makeConfig } from '../test-helpers.js';
 
 describe('环境变量覆盖（snake_case 段名 → camelCase）', () => {
@@ -25,5 +28,59 @@ describe('环境变量覆盖（snake_case 段名 → camelCase）', () => {
     const cfg = makeConfig();
     const out = applyEnvOverrides(cfg, { DSH__SESSION_POD__MAX_SESSIONS_PER_USER: '2' });
     expect(out.sessionPod.maxSessionsPerUser).toBe(2);
+  });
+
+  it('新增阈值键 env 映射：reapIntervalSeconds / probeConcurrency / maxBodyBytes', () => {
+    const cfg = makeConfig();
+    const out = applyEnvOverrides(cfg, {
+      DSH__SESSION_POD__REAP_INTERVAL_SECONDS: '10',
+      DSH__K8S__PROBE_CONCURRENCY: '2',
+      DSH__HTTP__MAX_BODY_BYTES: '512000',
+    });
+    expect(out.sessionPod.reapIntervalSeconds).toBe(10);
+    expect(out.k8s.probeConcurrency).toBe(2);
+    expect(out.http.maxBodyBytes).toBe(512000);
+  });
+});
+
+describe('鉴权启动守卫（token）', () => {
+  function tmpConfigDir(): string {
+    return mkdtempSync(path.join(os.tmpdir(), 'dsh-sched-cfg-'));
+  }
+
+  it('非 local 环境空 token：evaluateTokenGuard 判定 fail-nonlocal-empty', () => {
+    const cfg = makeConfig({ app: { name: 'dsh-scheduler', env: 'prod' }, token: '' });
+    expect(evaluateTokenGuard(cfg)).toBe('fail-nonlocal-empty');
+  });
+
+  it('非 local 环境空 token：loadConfig fail-fast 抛 ConfigError', () => {
+    expect(() =>
+      loadConfig({
+        configDir: tmpConfigDir(),
+        env: 'test',
+        envVars: { DSH__K8S__EXTERNAL_HOST: '10.0.0.9' },
+      }),
+    ).toThrow(ConfigError);
+  });
+
+  it('local 环境空 token：启动放行，守卫返回 warn-local-empty', () => {
+    const cfg = loadConfig({ configDir: tmpConfigDir(), env: 'local' });
+    expect(cfg.token).toBe('');
+    expect(evaluateTokenGuard(cfg)).toBe('warn-local-empty');
+  });
+
+  it('token 已配置：守卫返回 ok', () => {
+    expect(evaluateTokenGuard(makeConfig())).toBe('ok');
+  });
+});
+
+describe('M2.5 阈值外置默认值落盘', () => {
+  it('loadConfig 默认层提供新增阈值键默认值（默认行为不变）', () => {
+    const cfg = loadConfig({ configDir: mkdtempSync(path.join(os.tmpdir(), 'dsh-sched-cfg-')), env: 'local' });
+    expect(cfg.sessionPod.reapIntervalSeconds).toBe(30);
+    expect(cfg.k8s.probeConcurrency).toBe(1);
+    expect(cfg.k8s.apiTimeoutMs).toBe(5000);
+    expect(cfg.k8s.kubectlTimeoutMs).toBe(180_000);
+    expect(cfg.http.maxBodyBytes).toBe(1 << 20);
   });
 });

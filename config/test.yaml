@@ -35,3 +35,12 @@ engine:
   baseUrl: http://127.0.0.1:8100
   schedulerUrl: http://192.168.66.10:30820
   schedulerToken: "REPLACE_WITH_SCHEDULER_TOKEN"
+
+# MCP/archive 鉴权：test 为内网联调环境，落占位非空值通过启动守卫；生产必须由
+# DSH__MCP__FRAGMENT__HMACSECRET / DSH__ARCHIVE__INTERNALTOKEN 注入真实值，禁止入库。
+mcp:
+  fragment:
+    hmacSecret: "test-fragment-placeholder"
+
+archive:
+  internalToken: "test-archive-placeholder"

@@ -72,12 +72,18 @@ OpenAI facade 的 SSE 映射：`delta.content` / `delta.tool_calls` / `finish_re
 |---|---|
 | `app` / `server` / `logging` / `facade` / `portal` | LibreChat 环境线 |
 | `engine` / `audit` | 引擎适配器线 |
+| `gateway` / `mcp` / `archive` | 引擎适配器线（platform-core 自研核心：记忆/上下文网关、令牌片段策略、工作区存档） |
 | `scheduler` | 暖池调度线 |
 | `storage` | 冻结，按需由适配器线提改动 |
 
 新增环境覆盖层：`config/local.yaml`（已有）、`config/test.yaml`、`config/prod.yaml`（只写与 base 不同的键，地址/端口/凭据引用全部走配置或环境变量）。
 
 **审计鉴权键（`audit` 段，引擎适配器线）**：`audit.ingestToken` / `audit.adminToken` 为接口鉴权 token；`audit.allowNoAuth`（默认 `false`）为启动守卫逃生舱——非 local 环境任一 token 为空且 `allowNoAuth != true` 时拒绝启动；`true` 仅用于内网联调，启动时打醒目 WARN。local 允许空 token 但同样打 WARN。环境变量覆盖按键名规范化匹配（大小写不敏感，`ingestToken` 与 `INGEST_TOKEN` 两种写法同效）。控制器侧 fail-closed：配置 token 为空时任何请求一律 401，不做短路放行。
+
+**网关/令牌/存档键（`gateway` / `mcp` / `archive` 段，引擎适配器线）**：
+- `gateway.mnemon.{endpoint,timeoutMs}`、`gateway.mem0.{endpoint,apiKeyRef,timeoutMs}`：endpoint 空表示未接入对应后端，不拒绝启动；`timeoutMs` 为正整数毫秒。`gateway.context.{maxMemory,maxKnowledge,maxRules,maxValueChars}` 为非负整数上限。
+- `mcp.fragment.hmacSecret`：非 local 环境为空拒绝启动（无逃生舱），local 为空打 WARN；环境变量 `DSH__MCP__FRAGMENT__HMACSECRET` 覆盖。`mcp.endpointWhitelist` / `mcp.tokenRefNamespaceWhitelist` 为非空字符串数组；`mcp.derivedTokenTtlMs` 为正整数毫秒（默认 30 分钟，跟随会话）。
+- `archive.store.{type,localPath}`：`type ∈ local|minio`（minio 远端对象存储段 2 落地）；`archive.maxArchiveBytes` / `retainedGenerations` / `restoreMaxAttempts` 为正整数，`archive.restoreRetryIntervalMs` 为非负整数毫秒，`archive.workspaceRoot` / `stateRoot` 为非空路径；`archive.internalToken` 非 local 为空拒绝启动，local 为空打 WARN；环境变量 `DSH__ARCHIVE__INTERNALTOKEN` 覆盖。
 
 ## 6. k3s 资源命名（VM 192.168.66.10）
 

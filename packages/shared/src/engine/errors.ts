@@ -5,6 +5,7 @@ export type EngineErrorCode =
   | 'SESSION_CLOSED'
   | 'SESSION_BUSY'
   | 'STREAM_TIMEOUT'
+  | 'CLIENT_ABORTED'
   | 'TOOL_FAILED'
   | 'PROTOCOL_ERROR'
   | 'POOL_QUEUE_FULL'
