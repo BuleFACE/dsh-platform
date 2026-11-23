@@ -38,6 +38,35 @@ cd packages/portal/librechat && git checkout 4700c44
 `docs/librechat-phase1.md` 与 `docs/librechat-local-run.md`，未直接改上游源码即视为"不改上游"的边界；
 若未来必须改上游代码，应在独立 fork 仓库中提交，并把 fork 提交号回填到本文档。
 
+## 独立 fork 仓库（2026-11-23 建立）
+
+门户源码不再依赖"本机 clone 复现"，改为独立的私有仓库：
+
+| 项 | 值 |
+|---|---|
+| 仓库 | `https://gitee.com/bulefacehub/librechat-dsh`（私有） |
+| 默认分支 | `main` |
+| 基线提交 | `1fd506a28218c20661e5a247187df6e28956ad33` |
+| 内容 | 受跟踪文件 8343 个、约 97MB（`dist/`、`node_modules/` 由上游 `.gitignore` 排除） |
+| 克隆 | `git clone https://gitee.com/bulefacehub/librechat-dsh.git packages/portal/librechat` |
+
+**库形态说明（重要）**：本地是 `depth=1` 的浅克隆，Gitee 拒绝浅仓库推送，且经 `ghproxy`
+补全上游历史超时，因此该库以**单提交基线快照**形式建立（无父提交，内容即 `4700c44` 的工作树 +
+二开改动）。要恢复与上游的合并能力，在本地执行：
+
+```bash
+git remote add upstream https://ghproxy.net/https://github.com/danny-avila/LibreChat.git
+git fetch --unshallow upstream      # 网络允许时补全历史
+git checkout -b merge-base <上游提交>  # 之后正常 merge upstream/main
+```
+
+二开改动已随库提交：`librechat.yaml` 三层配置、custom endpoint 指向 DSH facade、依赖锁定
+（`api/package.json`、`packages/api/package.json`、`package-lock.json`）、`vendor/sheetjs-ce-0.20.3.tgz`。
+
+主仓库（`dsh-platform`）不再用 gitlink 指向该目录：原索引里躺着一个 `160000 4700c44` 的
+gitlink 却没有 `.gitmodules`，克隆端拿不到内容，属半坏引用，已移除；门户版本一律以本节的
+仓库地址 + 提交号为准。
+
 ## 已知上游依赖风险
 
 - `xlsx@0.20.3` 官方 tarball 只发布在 `cdn.sheetjs.com`（物理隔离网不可达），已用 npm 透明重发布包
