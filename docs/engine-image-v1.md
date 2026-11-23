@@ -340,7 +340,7 @@ curl -s -X POST http://<podIP>:8100/v1/sessions -H 'Content-Type: application/js
    - 已处置（我方边界内）：Pod 模板加 `dsh/revision: phase1-v1` 注解后，Pod 连续观察 110s+ 无重启、未再被 drain-recycle；`verify.py` 在 Service 缺失时直连 `podIP:8100` 兜底。
    - 未根治：Service 名不匹配 `warmpool-<pod后缀>` 命名，`service-gone` 判定不受 revision 注解影响，本任务 Service 仍可能被周期性删除；调度源码选择器与线上行为不一致属调度线问题，按文件边界禁止改 `packages/scheduler/**` / `deploy/scheduler/**`，需调度线修选择器隔离（只对账 `app=warmpool` 工作负载）。
 2. **NodePort 不稳定**：本任务 Service 被删除后 NodePort 不固定；暖池实例 NodePort 由调度线分配。验证链路以 podIP:8100 为准。
-3. **arm64 镜像未构建**：本阶段测试环境为 x86，仅出 amd64；生产鲲鹏 920 ARM64 镜像待磁盘/构建链路允许后补（`buildx docker-container` 禁用，需原生 arm64 节点或多阶段参数化）。
+3. **arm64 镜像**：测试环境为 x86，Phase 1 仅出 amd64。2026-11-23 段 2 已补调度器 arm64：`192.168.66.10:30002/myapps/dsh-scheduler:node24-arm64-v1`，manifest/config blob 证明 `architecture=arm64`、9 层；**未导入 containerd、未在 x86 运行**，需原生 arm64 节点验证。引擎基线 / 桥 arm64 仍未构建（生产鲲鹏 920 / 麒麟 V10 另立批次）。
 4. **节点内存水位偏紧**：16Gi 节点已绑定 Pod 请求量约 15.4Gi；本镜像单 turn 峰值 RSS ≈ 193MB（dsh 子进程）+ 桥 ≈ 57MB；暖池并发上限需按生产节点内存重算。
 5. **暖池需滚动重建才能拿到新 Secret**：`secretKeyRef` 在 Pod 创建时解析；Secret 创建前已运行的暖池 Pod 仍无 `DOUBAO_API_KEY`（抽查 NO_KEY）。暖池 Deployment 引用已正确指向 `dsh-engine-secret/doubaoApiKey`，**无需改引用**；需调度线触发暖池滚动重建（或等现有实例被回收后新副本拉起），新副本会自动注入。本任务边界不删除暖池 Pod。
 6. **观察到一次 in-place 容器重启（根因未定位）**：验证期间我方 Pod 出现 1 次容器重启，`lastState.exitCode=255`、`reason=Unknown`；dmesg 无 OOM 记录、事件与 kubelet 日志无探针杀死记录、审计无针对我方 Pod 的 drain-recycle。重启后 Pod 自动恢复，复跑端到端验证全部 PASS。当前未复现；后续若再发，需抓桥进程 stderr / runtime 事件进一步定位（不影响本阶段验收结论）。
