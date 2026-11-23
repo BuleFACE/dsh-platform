@@ -67,7 +67,7 @@ Pod（namespace dsh-engine，PVC 挂 /root/.dsh）
 | GET | `/healthz` | — | `200 {"ok":true,"engine":"dsh","version":"<dsh --version>"}` |
 | POST | `/v1/sessions` | `{"sessionId?":"...","cwd?":"/workspace/<sid>","env?":{}}` | `200 {"sessionId":"...","cwd":"/workspace/<sid>"}`；`sessionId` 缺省由桥生成，已知 id 走磁盘续接；cwd 缺省按 `<workspaceRoot>/<sessionId>` 拼出，越出工作区根（`..`、`/etc`、`/root/.dsh` 等）返回 `400 INVALID_CWD` |
 | POST | `/v1/sessions/{sessionId}/turns` | `{"input":"...","stream":true}` | `200 application/x-ndjson`，每行一个 JSON；首行 `bridge.session`，末行之后连接关闭 |
-| DELETE | `/v1/sessions/{sessionId}` | `?purge=1` 可选 | `204`：默认仅回收桥内活动进程并保留会话目录（多轮/续接复用）；`purge=1` 才 best-effort 删除该会话目录，失败只记日志 |
+| DELETE | `/v1/sessions/{sessionId}` | `?purge=1` 可选 | `204`：默认仅回收桥内活动进程并保留会话目录（多轮/续接复用）；`purge=1` 先等子进程退出，再退避重试删除目录——**目录确实消失才回 204，仍失败回 500 `PURGE_FAILED`**，不再吞日志假成功 |
 
 ### 2.1 turn 行为
 
@@ -345,6 +345,13 @@ curl -s -X POST http://<podIP>:8100/v1/sessions -H 'Content-Type: application/js
 5. **暖池需滚动重建才能拿到新 Secret**：`secretKeyRef` 在 Pod 创建时解析；Secret 创建前已运行的暖池 Pod 仍无 `DOUBAO_API_KEY`（抽查 NO_KEY）。暖池 Deployment 引用已正确指向 `dsh-engine-secret/doubaoApiKey`，**无需改引用**；需调度线触发暖池滚动重建（或等现有实例被回收后新副本拉起），新副本会自动注入。本任务边界不删除暖池 Pod。
 6. **观察到一次 in-place 容器重启（根因未定位）**：验证期间我方 Pod 出现 1 次容器重启，`lastState.exitCode=255`、`reason=Unknown`；dmesg 无 OOM 记录、事件与 kubelet 日志无探针杀死记录、审计无针对我方 Pod 的 drain-recycle。重启后 Pod 自动恢复，复跑端到端验证全部 PASS。当前未复现；后续若再发，需抓桥进程 stderr / runtime 事件进一步定位（不影响本阶段验收结论）。
 7. **正式环境凭据**：本阶段 Secret 由测试脚本从既有 dsh Pod 只读抽取创建；生产必须由凭据服务 / 部署流水线管理 Secret 并轮换，禁止 key 入镜像、Manifest 明文或仓库。
+8. **磁盘压力下 kubelet image GC 会清掉 k3s containerd 本地镜像（2026-11-23 实测）**：VM 根盘打满触发 image GC 后，`dsh-engine:phase1-v1`、`dsh-scheduler:phase1-v1`、`warmpool-placeholder:phase1-v1` 从 containerd 被清掉；而 30002 Harbor 当时 Pending、`ss -ltn` 无监听，Pod 重建直接 `ImagePullBackOff`，表象像“暖池挂了”，实为本地镜像缺失。恢复命令：
+   ```bash
+   docker save <ref> | sudo k3s ctr -n k8s.io images import -
+   ```
+   **硬约束：镜像必须能在本地固化/离线导入，不能依赖 30002 可用**；任何一次 GC、Pod 重建或节点重启前，先确认 containerd 内目标 tag 仍在（`sudo k3s ctr -n k8s.io images ls -q | grep <name>`）。构建/导入后把镜像 ID 与 tag 记入发布清单，禁止只留 docker daemon 一份。
+9. **vllm 大层看似删不掉（复盘）**：`vllm/vllm-openai` 与 `docker.m.daocloud.io/vllm/...` 两个 tag 指向同一 image ID，且一个 `Created` 状态容器 `pin` 钉住该层；只删 tag 不会归还空间。先 `docker inspect pin` 留证到 `VM:/home/raticat/pin-container-inspect.json`，再删容器，25G 才真正释放。清理大镜像前必须查 `docker ps -a` 与 `docker image inspect` 的共享层引用，不能只看 `docker images` 的 tag 数。
+
 
 ---
 
