@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AdminModule } from './admin/admin.module.js';
 import { ArchiveModule } from './archive/archive.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { ConfigModule } from './config/config.module.js';
@@ -10,7 +11,7 @@ import { McpModule } from './mcp/mcp.module.js';
 import { SessionModule } from './session/session.module.js';
 
 @Module({
-  imports: [ConfigModule, EngineModule, AuditModule, SessionModule, ArchiveModule, GatewayModule, McpModule],
+  imports: [ConfigModule, EngineModule, AuditModule, SessionModule, ArchiveModule, GatewayModule, McpModule, AdminModule],
   controllers: [HealthController, FacadeController],
 })
 export class AppModule {}

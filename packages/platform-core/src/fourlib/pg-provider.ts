@@ -126,4 +126,12 @@ export class PgFourLibProvider implements FourLibProvider {
     );
     return result.rows.length > 0;
   }
+
+  async listAll(): Promise<FourLibResource[]> {
+    const result = await this.pool.query(
+      `SELECT * FROM fourlib_resources
+       ORDER BY resource_type ASC, scope ASC, scope_id ASC, key ASC`,
+    );
+    return result.rows.map(rowToResource);
+  }
 }

@@ -60,4 +60,25 @@ export class PgOwnershipRegistry implements OwnershipRegistry {
         }
       : null;
   }
+
+  async listAssistants(): Promise<AssistantOwnership[]> {
+    const result = await this.pool.query(
+      `SELECT assistant_id, owner_user_id FROM fourlib_assistant_ownership ORDER BY assistant_id ASC`,
+    );
+    return result.rows.map((row) => ({
+      assistantId: String(row.assistant_id),
+      userId: String(row.owner_user_id),
+    }));
+  }
+
+  async listProjects(): Promise<ProjectOwnership[]> {
+    const result = await this.pool.query(
+      `SELECT project_id, owner_user_id, assistant_id FROM fourlib_project_ownership ORDER BY project_id ASC`,
+    );
+    return result.rows.map((row) => ({
+      projectId: String(row.project_id),
+      userId: String(row.owner_user_id),
+      assistantId: row.assistant_id === null || row.assistant_id === undefined ? null : String(row.assistant_id),
+    }));
+  }
 }

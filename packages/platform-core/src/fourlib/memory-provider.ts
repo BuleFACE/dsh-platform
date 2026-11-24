@@ -86,4 +86,14 @@ export class MemoryFourLibProvider implements FourLibProvider {
     });
     return this.rows.delete(storageKey(identity));
   }
+
+  async listAll(): Promise<FourLibResource[]> {
+    const all = [...this.rows.values()].map((row) => ({ ...row, payload: row.payload ? { ...row.payload } : undefined }));
+    all.sort((a, b) =>
+      `${a.resourceType}:${a.scope}:${a.scopeId ?? ''}:${a.key}`.localeCompare(
+        `${b.resourceType}:${b.scope}:${b.scopeId ?? ''}:${b.key}`,
+      ),
+    );
+    return all;
+  }
 }

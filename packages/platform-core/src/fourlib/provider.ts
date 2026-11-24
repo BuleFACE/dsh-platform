@@ -23,4 +23,10 @@ export interface FourLibProvider {
   get(identity: ResourceIdentity): Promise<FourLibResource | null>;
 
   delete(identity: ResourceIdentity): Promise<boolean>;
+
+  /**
+   * 管理端全量列举（只读台账）；按 resourceType/scope/key 稳定排序。
+   * 可选实现：未提供时管理页按空列表处理，不影响既有写入/读取链路。
+   */
+  listAll?(): Promise<FourLibResource[]>;
 }

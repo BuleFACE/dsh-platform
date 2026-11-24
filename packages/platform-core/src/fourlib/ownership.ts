@@ -55,6 +55,10 @@ export interface OwnershipRegistry {
   registerProject(userId: string, projectId: string, assistantId?: string | null): Promise<void>;
   findAssistant(assistantId: string): Promise<AssistantOwnership | null>;
   findProject(projectId: string): Promise<ProjectOwnership | null>;
+  /** 管理端只读台账：全量助手归属 */
+  listAssistants(): Promise<AssistantOwnership[]>;
+  /** 管理端只读台账：全量项目归属 */
+  listProjects(): Promise<ProjectOwnership[]>;
 }
 
 function trim(value: string | null | undefined): string {
@@ -244,5 +248,17 @@ export class MemoryOwnershipRegistry implements OwnershipRegistry {
   async findProject(projectId: string): Promise<ProjectOwnership | null> {
     const record = this.projects.get(projectId.trim());
     return record ? { projectId: projectId.trim(), ...record } : null;
+  }
+
+  async listAssistants(): Promise<AssistantOwnership[]> {
+    return [...this.assistants.entries()].map(([assistantId, userId]) => ({ assistantId, userId }));
+  }
+
+  async listProjects(): Promise<ProjectOwnership[]> {
+    return [...this.projects.entries()].map(([projectId, record]) => ({
+      projectId,
+      userId: record.userId,
+      assistantId: record.assistantId,
+    }));
   }
 }

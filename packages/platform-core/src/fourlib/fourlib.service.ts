@@ -19,6 +19,7 @@ import { mergeResources } from './merge.js';
 import { resolveParams } from './params.js';
 import { renderTemplate, type RenderOptions, type RenderResult } from './render.js';
 import { assertContextOwnership, assertWriteOwnership, type OwnershipRegistry } from './ownership.js';
+import type { AssistantOwnership, ProjectOwnership } from './ownership.js';
 
 export interface FourLibServiceOptions {
   ownership?: OwnershipRegistry;
@@ -70,5 +71,24 @@ export class FourLibService {
     if (this.options.ownership) {
       await assertContextOwnership(context, this.options.ownership);
     }
+  }
+
+  /**
+   * 管理端只读台账：全量资源 + 归属关系。
+   * 不做上下文归属断言（管理视角跨作用域只读）；不提供任何写操作入口。
+   */
+  async adminOverview(): Promise<{
+    resources: FourLibResource[];
+    ownership: { assistants: AssistantOwnership[]; projects: ProjectOwnership[] };
+  }> {
+    const resources = this.provider.listAll ? await this.provider.listAll() : [];
+    if (!this.options.ownership) {
+      return { resources, ownership: { assistants: [], projects: [] } };
+    }
+    const [assistants, projects] = await Promise.all([
+      this.options.ownership.listAssistants(),
+      this.options.ownership.listProjects(),
+    ]);
+    return { resources, ownership: { assistants, projects } };
   }
 }
