@@ -126,6 +126,27 @@
 - **缺什么**：Owner 拍板 P1 安装包内是否带本地 platform-core / 引擎运行时；若带，需另评估本地 Node 运行时、原生模块、工作区持久化与凭据分发。
 - **怎么做**：P1 先按「壳 + 连接已在跑的本地/远端服务」打包；真引擎入包作为 P2 单列评估，不阻塞本轮出包决策。
 
+### 5.6 本地启动入口与终端兼容口径（P0，2026-11-24 补齐）
+
+**入口两级，主入口是 `.cmd`，不依赖 `pwsh`：**
+
+```bat
+rem 推荐（Owner 终端直接可用：Windows PowerShell 5.1 即可，无需 pwsh/node/pnpm）
+cd /d D:\DoubaoRepo\DSH产品化重构
+scripts\desktop\start-shell.cmd
+```
+
+```powershell
+# 等价写法（已装 PowerShell 7 时也可用 pwsh；未装则用 5.1 的 powershell.exe）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\desktop\start-shell.ps1
+```
+
+- `start-shell.cmd` 内部固定走 `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0start-shell.ps1" %*`，`-Smoke / -NoBuild / -TempCopy / -Direct` 原样透传；**不把 `pwsh` 当第一选择**。
+- 脚本内**自己解析 Node**，不依赖 PATH：`%DSH_NODE_HOME%` → 仓库上一级 `..\tools\node-*\node.exe`（相对探测，不含任何本机绝对路径）→ PATH 兜底；三者皆无时中文报错并提示设置 `DSH_NODE_HOME`。构建走 `& $nodeExe <repo>\node_modules\typescript\bin\tsc`，`pnpm` 仅作兜底且先做存在性判断。
+- **编码规则（硬约束）**：`scripts\desktop\*.ps1` 一律 **UTF-8 with BOM** 保存。Windows PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 解码，中文注释/字符串会乱码并触发 `Unexpected token`；本轮实测过该失败形态，改用 BOM 后同一脚本在 5.1 正常解析。
+- **临时目录（`-TempCopy`）自动判定**，用户无需手动加开关：① 仓库绝对路径含非 ASCII 字符（正则 `[^\x00-\x7F]`）；② 受限会话特征（`DSH_DESKTOP_RESTRICTED=1`、`SESSIONNAME` 为 `Services*`、或 `[Environment]::UserInteractive` 为 false）。命中任一即复制运行时到 `%LOCALAPPDATA%\Temp` 后启动并追加 `--no-sandbox`；纯 ASCII 路径且非受限会话时走直启；`-Direct` 可强制直启，`-TempCopy` 可强制启用。
+- 启动过程另有独立 UTF-8 日志 `.tmp\desktop-shell\launch.log`（记录 Node 解析、构建、门禁、临时目录判定依据、Electron 启动与退出码），避免控制台代码页差异影响取证。
+
 ## 6. 风险与工作量估算
 
 ### 6.1 内网（物理隔离）出包需要带进去的东西
