@@ -40,6 +40,13 @@ export interface ChatCompletionRequest {
   temperature?: number;
   /** 可选会话 id 提示（仅幂等重放/探针关联用；主体仍由服务端派生）。 */
   sessionId?: string;
+  /**
+   * Agent 预设标识（snake_case 自定义字段）；优先于 model 别名解析。
+   * 平台侧按预设清单落到 model/systemPrompt/工具白名单/四库作用域；不带预设时行为不变。
+   */
+  preset_id?: string;
+  /** 门户会话映射 id（门户服务端上送；平台侧据此维护 conversation → session 映射）。 */
+  conversation_id?: string;
 }
 
 /** OpenAI chat.completion.chunk 的字段子集（够 LibreChat 渲染即可） */

@@ -59,6 +59,21 @@ export class BindService {
    * 写入会话绑定；返回新记录。绑定变更下一轮 turn 合成时才进入 patch（§7.3）。
    */
   bind(sessionId: string, principal: string, entries: BindRequestEntry[]): SessionBindRecord {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      throw new BindError(400, 'INVALID_BODY', 'entries 必须为非空数组');
+    }
+    return this.writeBind(sessionId, principal, entries);
+  }
+
+  /**
+   * 会话内启停编排专用：允许空条目集合（清空全部绑定），其余校验链与 `bind` 一致；
+   * 空集合时记录 plugins=[]，patchGeneration 仍递增，证明「下一轮生效」已落地。
+   */
+  replace(sessionId: string, principal: string, entries: BindRequestEntry[]): SessionBindRecord {
+    return this.writeBind(sessionId, principal, entries ?? []);
+  }
+
+  private writeBind(sessionId: string, principal: string, entries: BindRequestEntry[]): SessionBindRecord {
     // 存在性 / 忙锁先于请求体校验：在途会话一律 409，不进入条目策略校验。
     if (!this.sessions.has(sessionId)) {
       throw new BindError(404, 'SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
@@ -72,9 +87,6 @@ export class BindService {
     }
     if (!principal || principal.trim() === '') {
       throw new BindError(400, 'INVALID_PRINCIPAL', 'principal 不能为空');
-    }
-    if (!Array.isArray(entries) || entries.length === 0) {
-      throw new BindError(400, 'INVALID_BODY', 'entries 必须为非空数组');
     }
 
     const plugins = entries.map((entry) => this.bindEntry(sessionId, principal, entry));

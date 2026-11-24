@@ -15,6 +15,7 @@ async function bootstrap(): Promise<void> {
       { path: 'internal/(.*)', method: RequestMethod.ALL },
       { path: 'admin/(.*)', method: RequestMethod.ALL },
       { path: 'v1/sessions/(.*)', method: RequestMethod.ALL },
+      { path: 'v1/conversations/(.*)', method: RequestMethod.ALL },
     ],
   });
   app.enableShutdownHooks();

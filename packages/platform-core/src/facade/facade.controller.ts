@@ -1,11 +1,14 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { Controller, Get, Headers, Inject, Logger, Optional, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
-import { buildModelList, EngineError, pipeChatCompletion, type ChatCompletionRequest, type EngineAdapter, type SseSink } from '@dsh/shared';
+import { BadRequestException, Controller, Get, Headers, Inject, Logger, Optional, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+import { buildModelList, EngineError, pipeChatCompletion, type ChatCompletionRequest, type EngineAdapter, type JsonObject, type SseSink } from '@dsh/shared';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { ENGINE_ADAPTER } from '../engine/engine.module.js';
 import { SessionService } from '../session/session.service.js';
 import { WorkspaceArchiveService } from '../archive/workspace-archive.service.js';
+import { AuditService } from '../audit/audit.service.js';
+import { PresetRegistryService } from '../presets/preset-registry.service.js';
+import { PRESET_ALIAS_PREFIX, type ResolvedPreset } from '../presets/preset.types.js';
 
 interface SseResponse {
   status?: number;
@@ -77,6 +80,8 @@ export class FacadeController {
     @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
     @Inject(SessionService) private readonly sessions: SessionService,
     @Optional() @Inject(WorkspaceArchiveService) private readonly archive?: WorkspaceArchiveService,
+    @Optional() @Inject(PresetRegistryService) private readonly registry?: PresetRegistryService,
+    @Optional() @Inject(AuditService) private readonly audit?: AuditService,
   ) {}
 
   private assertBearer(authorization: string | undefined): void {
@@ -101,14 +106,69 @@ export class FacadeController {
   @Get('models')
   listModels(@Headers('authorization') authorization: string | undefined) {
     this.assertBearer(authorization);
-    return buildModelList(this.config.facade.models, 'dsh');
+    const base = buildModelList(this.config.facade.models, 'dsh');
+    const presets = this.registry?.listPublicPresets() ?? [];
+    if (presets.length === 0) return base;
+    const contextByModel = new Map(this.config.facade.models.map((m) => [m.id, m.contextLength]));
+    const data = [
+      ...base.data,
+      ...presets.map((preset) => ({
+        id: preset.modelId,
+        object: 'model' as const,
+        owned_by: 'dsh',
+        created: 0,
+        ...(contextByModel.get(preset.model) ? { context_length: contextByModel.get(preset.model) } : {}),
+      })),
+    ];
+    return { object: 'list' as const, data };
+  }
+
+  /** GET /v1/presets：用户侧预设清单（仅 enabled；Bearer facade.apiKey）。 */
+  @Get('presets')
+  listPresets(@Headers('authorization') authorization: string | undefined) {
+    this.assertBearer(authorization);
+    return { presets: this.registry?.listPublicPresets() ?? [] };
+  }
+
+  /** GET /v1/plugins：用户侧插件注册表（含运行时 globallyEnabled；Bearer facade.apiKey）。 */
+  @Get('plugins')
+  listPlugins(@Headers('authorization') authorization: string | undefined) {
+    this.assertBearer(authorization);
+    return { plugins: this.registry?.listPublicPlugins() ?? [] };
+  }
+
+  /**
+   * 预设解析：`preset_id` 字段优先，其次模型别名 `dsh-preset-<id>`；
+   * 显式指向未知 / 未启用预设 → 400 INVALID_PRESET；不带预设返回 null（行为与基线逐字节一致）。
+   */
+  /** 门户自定义字段（shared 类型待随 @dsh/shared 下次构建同步；此处本地扩展，避免依赖旧 d.ts）。 */
+  private resolvePreset(body: ChatCompletionRequest & { preset_id?: string; conversation_id?: string }): ResolvedPreset | null {
+    if (!this.registry) return null;
+    const byBody = this.registry.resolveByBody(body.preset_id);
+    if (byBody) return byBody;
+    const byAlias = this.registry.resolveByAlias(body.model);
+    if (byAlias) return byAlias;
+
+    if (typeof body.preset_id === 'string' && body.preset_id.trim() !== '') {
+      throw new BadRequestException({
+        error: { code: 'INVALID_PRESET', message: `预设不存在或未启用：${body.preset_id.trim()}` },
+      });
+    }
+    if (typeof body.model === 'string' && body.model.startsWith(PRESET_ALIAS_PREFIX)) {
+      throw new BadRequestException({
+        error: { code: 'INVALID_PRESET', message: `预设别名不存在或未启用：${body.model}` },
+      });
+    }
+    return null;
   }
 
   @Post('chat/completions')
   async chatCompletions(@Req() req: FacadeRequest, @Res() res: SseResponse): Promise<void> {
     this.assertBearer(req.headers['authorization']);
 
-    const body = req.body;
+    const body = req.body as ChatCompletionRequest & { preset_id?: string; conversation_id?: string };
+    // 预设解析必须在响应头刷出之前完成：未知 / 未启用预设的 400 拒绝需要可改写状态码。
+    const resolved = this.resolvePreset(body);
     res.setHeader('content-type', 'text/event-stream; charset=utf-8');
     res.setHeader('cache-control', 'no-cache, no-transform');
     res.setHeader('connection', 'keep-alive');
@@ -132,13 +192,48 @@ export class FacadeController {
     req.on('aborted', onAbort);
 
     const requestId = req.headers['x-request-id'];
+    // 预设解析结果见上（刷头前完成）；不带预设时 open 入参与基线一致。
+    const openModel = resolved ? resolved.preset.model : body.model;
+    const metadata: JsonObject = { ...(requestId ? { requestId } : {}) };
+    if (typeof body.conversation_id === 'string' && body.conversation_id.trim() !== '') {
+      metadata.conversation_id = body.conversation_id.trim();
+    }
+    if (resolved) {
+      metadata.presetId = resolved.preset.presetId;
+      metadata.fourlibScope = resolved.preset.fourlibScope;
+      metadata.presetTools = resolved.preset.tools;
+    }
     // BLK-2：principal 服务端派生；请求体 user 字段被忽略，不进入句柄/审计。
     const handle = await this.sessions.open({
       userId: this.derivePrincipal(),
-      model: body.model,
+      model: openModel,
+      ...(resolved?.preset.systemPrompt ? { systemPrompt: resolved.preset.systemPrompt } : {}),
       ...(typeof body.sessionId === 'string' && body.sessionId ? { sessionId: body.sessionId } : {}),
-      ...(requestId ? { metadata: { requestId } } : {}),
+      metadata,
     });
+
+    if (resolved) {
+      await this.audit?.record({
+        actor: this.derivePrincipal(),
+        scope: 'user',
+        action: 'preset.apply',
+        resourceType: 'session',
+        resourceId: handle.sessionId,
+        sessionId: handle.sessionId,
+        ...(requestId ? { requestId } : {}),
+        status: 'success',
+        payload: {
+          presetId: resolved.preset.presetId,
+          model: resolved.preset.model,
+          source: resolved.source,
+          fourlibScope: resolved.preset.fourlibScope,
+          tools: resolved.preset.tools,
+        },
+      });
+      this.logger.log(
+        `preset.apply presetId=${resolved.preset.presetId} sessionId=${handle.sessionId} source=${resolved.source}`,
+      );
+    }
 
     // 会话已回传的 out/ 产物清单：随收尾帧挂到助手消息；存档读取失败不阻断对话。
     const artifacts = this.archive

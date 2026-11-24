@@ -8,6 +8,43 @@ export interface FacadeModelConfig {
   contextLength?: number;
 }
 
+/** 四库作用域（与 fourlib.types.SCOPES 同枚举；loader 层不反向依赖 fourlib 模块）。 */
+export type PresetScope = 'platform' | 'assistant' | 'user' | 'project';
+
+/** Agent 预设配置项（契约 §1：平台侧预设清单；一期存 config，不新建数据库表）。 */
+export interface PresetConfig {
+  presetId: string;
+  name: string;
+  description: string;
+  /** 必须命中 facade.models 里的模型 id。 */
+  model: string;
+  /** 可空；非空时作为会话系统提示最前置段。 */
+  systemPrompt: string;
+  /** 插件 id 白名单；"*"=不限；[]=不带任何插件工具。 */
+  tools: string[];
+  /** 允许四库作用域组合。 */
+  fourlibScope: PresetScope[];
+  enabled: boolean;
+}
+
+export type PluginKind = 'dsh-plugin' | 'mcp';
+export type PluginAuthorization = 'admin' | 'user';
+
+/** 插件注册表条目（契约 §1；只读清单 + 运行时全局启停覆盖层）。 */
+export interface PluginConfig {
+  pluginId: string;
+  name: string;
+  version: string;
+  kind: PluginKind;
+  description: string;
+  capabilities: string[];
+  tools: string[];
+  globallyEnabled: boolean;
+  /** admin=仅管理员可全局启停；user=用户可对自己的会话启停。 */
+  authorization: PluginAuthorization;
+  sessionToggle: boolean;
+}
+
 export type EngineAdapterKind = 'mock' | 'dsh-bridge';
 export type EngineResolverKind = 'static' | 'scheduler';
 export type FacadeToolCallMode = 'passthrough' | 'suppress';
@@ -45,6 +82,10 @@ export interface PlatformConfig {
     /** 启动期门面告警（如 local 空 key），由启动日志逐条输出 */
     warnings: string[];
   };
+  /** Agent 预设清单（契约 §1；一期 config 存储，管理侧增改为进程内覆盖层，重启回落 yaml）。 */
+  presets: { enabled: boolean; list: PresetConfig[] };
+  /** 插件注册表（契约 §1；globallyEnabled 可被管理侧进程内覆盖层临时翻转）。 */
+  plugins: { registry: PluginConfig[] };
   scheduler: { warmPool: { min: number; max: number }; sessionPod: { idleTtlSeconds: number } };
   storage: { mongo: { uri: string; dbName: string } };
   fourlib: {
@@ -163,6 +204,94 @@ function nonEmptyStringArray(raw: unknown, fallback: string[], field: string): s
     throw new ConfigError(`${field} 必须为非空字符串数组`);
   }
   return [...list];
+}
+
+const PRESET_ID_RE = /^[a-z0-9-]{2,32}$/;
+const PLUGIN_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const PRESET_SCOPES: readonly string[] = ['platform', 'assistant', 'user', 'project'];
+
+/** 允许空数组的字符串清单：逐项去空白；空串项拒绝（"*" 为合法通配符）。 */
+function stringList(raw: unknown, field: string): string[] {
+  const list = Array.isArray(raw) ? raw : [];
+  if (list.some((x) => typeof x !== 'string' || x.trim() === '')) {
+    throw new ConfigError(`${field} 存在非法项（须为非空字符串）`);
+  }
+  return list.map((x) => x.trim());
+}
+
+function parsePresets(raw: unknown, modelIds: ReadonlySet<string>): { enabled: boolean; list: PresetConfig[] } {
+  const section = isPlainObject(raw) ? raw : {};
+  const enabled = Boolean(lookup(section, 'enabled') ?? true);
+  const listRaw = lookup(section, 'list');
+  if (listRaw === undefined) return { enabled, list: [] };
+  if (!Array.isArray(listRaw)) throw new ConfigError('presets.list 必须为数组');
+
+  const seen = new Set<string>();
+  const list: PresetConfig[] = [];
+  listRaw.forEach((item, i) => {
+    if (!isPlainObject(item)) throw new ConfigError(`presets.list[${i}] 必须为对象`);
+    const presetId = String(lookup(item, 'presetId') ?? '').trim();
+    if (!PRESET_ID_RE.test(presetId)) {
+      throw new ConfigError(`presets.list[${i}].presetId 非法：${presetId}（须命中 [a-z0-9-]{2,32}）`);
+    }
+    if (seen.has(presetId)) throw new ConfigError(`presets.list[${i}].presetId 重复：${presetId}`);
+    seen.add(presetId);
+    const model = String(lookup(item, 'model') ?? '').trim();
+    if (!model) throw new ConfigError(`presets.list[${i}].model 不能为空`);
+    if (!modelIds.has(model)) throw new ConfigError(`presets.list[${i}].model=${model} 未命中 facade.models`);
+    const scopeRaw = lookup(item, 'fourlibScope');
+    const fourlibScope = (Array.isArray(scopeRaw) ? scopeRaw : []).map((s) => String(s));
+    for (const scope of fourlibScope) {
+      if (!PRESET_SCOPES.includes(scope)) throw new ConfigError(`presets.list[${i}].fourlibScope 非法作用域：${scope}`);
+    }
+    list.push({
+      presetId,
+      name: String(lookup(item, 'name') ?? presetId),
+      description: String(lookup(item, 'description') ?? ''),
+      model,
+      systemPrompt: String(lookup(item, 'systemPrompt') ?? ''),
+      tools: stringList(lookup(item, 'tools'), `presets.list[${i}].tools`),
+      fourlibScope: fourlibScope as PresetScope[],
+      enabled: Boolean(lookup(item, 'enabled') ?? true),
+    });
+  });
+  return { enabled, list };
+}
+
+function parsePlugins(raw: unknown): { registry: PluginConfig[] } {
+  const section = isPlainObject(raw) ? raw : {};
+  const regRaw = lookup(section, 'registry');
+  if (regRaw === undefined) return { registry: [] };
+  if (!Array.isArray(regRaw)) throw new ConfigError('plugins.registry 必须为数组');
+
+  const seen = new Set<string>();
+  const registry: PluginConfig[] = [];
+  regRaw.forEach((item, i) => {
+    if (!isPlainObject(item)) throw new ConfigError(`plugins.registry[${i}] 必须为对象`);
+    const pluginId = String(lookup(item, 'pluginId') ?? '').trim();
+    if (!PLUGIN_ID_RE.test(pluginId)) throw new ConfigError(`plugins.registry[${i}].pluginId 非法：${pluginId}`);
+    if (seen.has(pluginId)) throw new ConfigError(`plugins.registry[${i}].pluginId 重复：${pluginId}`);
+    seen.add(pluginId);
+    const kind = String(lookup(item, 'kind') ?? 'dsh-plugin');
+    if (kind !== 'dsh-plugin' && kind !== 'mcp') throw new ConfigError(`plugins.registry[${i}].kind 非法：${kind}`);
+    const authorization = String(lookup(item, 'authorization') ?? 'admin');
+    if (authorization !== 'admin' && authorization !== 'user') {
+      throw new ConfigError(`plugins.registry[${i}].authorization 非法：${authorization}`);
+    }
+    registry.push({
+      pluginId,
+      name: String(lookup(item, 'name') ?? pluginId),
+      version: String(lookup(item, 'version') ?? '0.0.0'),
+      kind: kind as PluginKind,
+      description: String(lookup(item, 'description') ?? ''),
+      capabilities: stringList(lookup(item, 'capabilities'), `plugins.registry[${i}].capabilities`),
+      tools: stringList(lookup(item, 'tools'), `plugins.registry[${i}].tools`),
+      globallyEnabled: Boolean(lookup(item, 'globallyEnabled') ?? true),
+      authorization: authorization as PluginAuthorization,
+      sessionToggle: Boolean(lookup(item, 'sessionToggle') ?? true),
+    });
+  });
+  return { registry };
 }
 
 function isPlainObject(value: unknown): value is Plain {
@@ -306,6 +435,11 @@ function validate(cfg: Plain): PlatformConfig {
   if (toolCallMode !== 'passthrough' && toolCallMode !== 'suppress') {
     throw new ConfigError(`facade.toolCallMode 非法：${toolCallMode}（允许 passthrough | suppress）`);
   }
+
+  // ---- presets / plugins 段：预设清单与插件注册表（契约 §1；一期 config 存储，无数据库表）----
+  const modelIds = new Set(models.map((m) => String(m.id)));
+  const presets = parsePresets(lookup(cfg, 'presets'), modelIds);
+  const plugins = parsePlugins(lookup(cfg, 'plugins'));
 
   // 门面访问密钥守卫：非 local 环境 apiKey 为空必须拒绝启动；local 允许空但打 WARN。
   // 与 audit token 不同，facade 不设 allowNoAuth 逃生舱——门户入口不允许生产裸奔。
@@ -555,6 +689,8 @@ function validate(cfg: Plain): PlatformConfig {
       apiKey: facadeApiKey,
       warnings: facadeWarnings,
     },
+    presets,
+    plugins,
     scheduler: {
       warmPool: {
         min: Number(pick(pick(cfg.scheduler, 'warmPool', {}), 'min', 0)),

@@ -989,3 +989,377 @@ stdout 按行 NDJSON；空行 / 心跳注释行跳过。事件类型与归一映
 - 四组契约齐全：① 门面、② 调度器、③ 桥、④ dsh 子进程，分别见第 1 / 2 / 3 / 4 章。
 - 示例地址与令牌全部变量占位；文档正文与示例不含真实 token / 密码 / 凭据明文。
 - internal 路由与公网边界已在 3.1 / 3.8 明确标注。
+
+## 8. 契约⑤：Agent 预设与插件注册表（platform-core 门户侧接口）
+
+> 本章为门户纠偏（Agent 预设 / 插件页）新增的平台侧接口；字段以 `docs/portal-ui-correction-contract.md`
+> §1 / §2 / §3 / §4.4 为唯一基线。既有第 1～7 章结论不变；本章只做增量登记。
+> 源码：`packages/platform-core/src/presets/`、`src/facade/facade.controller.ts`、
+> `src/session/session.service.ts`、`src/config/config.loader.ts`。
+
+### 8.1 配置模型（一期存 config，不新建数据库表）
+
+配置基底来自 `config/base.yaml` 的 `presets` / `plugins` 两段，环境变量注入沿用既有 loader
+（`DSH__PRESETS__...` / `DSH__PLUGINS__...`；数组/对象按 loader 既有能力，不为此改解析语义）。
+地址令牌一律留空，由 overlay / env 注入；代码内不出现内网地址、端口、令牌。
+
+```yaml
+presets:
+  enabled: true                 # 总开关；false 时 /v1/presets 空清单，/v1/models 只返回基础模型
+  list:
+    - presetId: general        # [a-z0-9-]{2,32}，全局唯一
+      name: 通用助手
+      description: 通用问答与写作
+      model: dsh-default        # 必须命中 facade.models 的模型 id
+      systemPrompt: ""          # 可空；非空时作为会话系统提示最前置段
+      tools: ["*"]              # "*"=不限；[]=不带任何插件工具；显式清单=工具白名单
+      fourlibScope: [platform, assistant, user, project]
+      enabled: true
+
+plugins:
+  registry:
+    - pluginId: agent-memory
+      name: 记忆与反思
+      version: "0.1.2"
+      kind: dsh-plugin         # dsh-plugin | mcp
+      description: 会话记忆写入、检索与反思
+      capabilities: [memory.write, memory.recall, reflection]
+      tools: [memory.write, memory.recall, reflection]
+      globallyEnabled: true
+      authorization: admin      # admin=仅管理员可全局启停；user=用户可对自己会话启停
+      sessionToggle: true      # 是否允许会话内启停
+    - pluginId: mcp-hub
+      name: MCP 工具枢纽
+      version: "0.2.0"
+      kind: mcp
+      description: 经 MCPHub 暴露的外部工具集
+      capabilities: [tool.call]
+      tools: []
+      globallyEnabled: true
+      authorization: admin
+      sessionToggle: true
+```
+
+校验（loader 启动期拒绝非法配置）：`presetId` 命中 `[a-z0-9-]{2,32}`；`model` 必须命中
+`facade.models`；`fourlibScope` 为 `platform/assistant/user/project` 子集；`kind` / `authorization`
+枚举合法；数组项不得为空字符串。
+
+### 8.2 鉴权总览（三套凭据分离，fail-closed）
+
+| 接口组 | 请求头 | 凭据来源 | 空配置行为 |
+|---|---|---|---|
+| 门面只读 / 对话 | `Authorization: Bearer <facade.apiKey>` | `facade.apiKey` | 沿用 §1.1；缺头 / 错值 401 |
+| 会话绑定查询 / 启停 | `X-Internal-Token`（+ `X-DSH-Principal: <userId>`） | `archive.internalToken` | 空令牌配置一律 401，不复用 facade key |
+| 管理侧预设 / 插件状态 | `X-Admin-Token` | `audit.adminToken` | 沿用既有 `assertAdminToken`；空配置 fail-closed 401 |
+
+主体（principal）：门面由服务端从 apiKey 派生（§1.1）；内部端点的 `X-DSH-Principal` 由门户服务端
+按 JWT 注入，前端不得接触内部令牌。
+
+### 8.3 用户侧只读清单
+
+#### 8.3.1 `GET /v1/presets`（Bearer facade.apiKey）
+
+仅返回 `enabled:true` 且总开关开启的预设；每条附带模型选择器别名 `modelId = dsh-preset-<presetId>`。
+
+**响应 200**（实测样例）：
+
+```json
+{
+  "presets": [
+    {
+      "presetId": "general",
+      "name": "通用助手",
+      "description": "通用问答与写作",
+      "model": "dsh-default",
+      "modelId": "dsh-preset-general",
+      "tools": ["*"],
+      "fourlibScope": ["platform", "assistant", "user", "project"],
+      "enabled": true
+    }
+  ]
+}
+```
+
+#### 8.3.2 `GET /v1/plugins`（Bearer facade.apiKey）
+
+返回插件注册表，叠加运行时 `globallyEnabled` 覆盖层（管理侧翻转后即时反映）。
+
+**响应 200**（实测样例）：
+
+```json
+{
+  "plugins": [
+    {
+      "pluginId": "agent-memory",
+      "name": "记忆与反思",
+      "version": "0.1.2",
+      "kind": "dsh-plugin",
+      "description": "会话记忆写入、检索与反思",
+      "capabilities": ["memory.write", "memory.recall", "reflection"],
+      "tools": ["memory.write", "memory.recall", "reflection"],
+      "globallyEnabled": true,
+      "authorization": "admin",
+      "sessionToggle": true
+    },
+    {
+      "pluginId": "mcp-hub",
+      "name": "MCP 工具枢纽",
+      "version": "0.2.0",
+      "kind": "mcp",
+      "description": "经 MCPHub 暴露的外部工具集",
+      "capabilities": ["tool.call"],
+      "tools": [],
+      "globallyEnabled": true,
+      "authorization": "admin",
+      "sessionToggle": true
+    }
+  ]
+}
+```
+
+#### 8.3.3 `GET /v1/models` 预设别名（Bearer facade.apiKey）
+
+在 §1.2 基础模型清单之后追加预设别名条目；`context_length` 继承预设 `model` 对应基础模型的配置。
+预设总开关关闭或预设 disabled 时不追加别名。
+
+**响应 200**（实测样例，末条为预设别名）：
+
+```json
+{
+  "object": "list",
+  "data": [
+    { "id": "dsh-default", "object": "model", "owned_by": "dsh", "created": 0, "context_length": 32768 },
+    { "id": "dsh-code", "object": "model", "owned_by": "dsh", "created": 0, "context_length": 65536 },
+    { "id": "dsh-preset-general", "object": "model", "owned_by": "dsh", "created": 0, "context_length": 32768 }
+  ]
+}
+```
+
+### 8.4 会话绑定查询与启停（X-Internal-Token）
+
+#### 8.4.1 `GET /v1/sessions/mine`
+
+当前主体名下活动会话及绑定摘要。请求头：`X-Internal-Token`、`X-DSH-Principal: <userId>`（缺一 400/401）。
+
+**响应 200**（实测样例）：
+
+```json
+{
+  "sessions": [
+    {
+      "sessionId": "mock-1",
+      "principal": "alice",
+      "status": "ready",
+      "patchGeneration": 2,
+      "boundAt": "2026-11-24T22:38:48.766Z",
+      "plugins": []
+    }
+  ]
+}
+```
+
+#### 8.4.2 `GET /v1/conversations/:conversationId/session`
+
+会话映射（门户上送 `conversation_id` 后由平台登记）；未知会话返回 `sessionId: null`。
+
+**响应 200（命中）**：
+
+```json
+{ "sessionId": "mock-1", "plugins": [] }
+```
+
+**响应 200（未知）**：
+
+```json
+{ "sessionId": null, "plugins": [] }
+```
+
+#### 8.4.3 `GET /v1/sessions/:sid/plugins`
+
+绑定快照；会话不存在或尚未绑定时 404 `SESSION_NOT_FOUND`。
+
+**响应 200**（实测样例，已绑定）：
+
+```json
+{
+  "sessionId": "mock-1",
+  "principal": "alice",
+  "patchGeneration": 1,
+  "boundAt": "2026-11-24T22:38:38.04Z",
+  "plugins": [
+    {
+      "pluginId": "agent-memory",
+      "server": "agent-memory",
+      "tokenRef": "mcp:hub:agent-memory",
+      "tokenId": "dt-c307a959ca85bc67",
+      "allowedTools": ["memory.recall", "memory.write", "reflection"],
+      "lazy": true,
+      "timeout": 5000,
+      "boundAt": "2026-11-24T22:38:38.04Z"
+    }
+  ]
+}
+```
+
+#### 8.4.4 `POST /v1/sessions/:sid/plugins`（会话内启停）
+
+内部一律走 `BindService`（存在性 / 忙锁 / 片段验签 / 派生令牌 / 三级交集 / 审计）；平台侧按既有
+`mcp/tokens` 铸造主令牌 + 派生令牌，按 `mcp/fragment` 现有实现生成 HMAC 签名片段。明文派生令牌
+不落绑定记录、不进 patch、不进审计。
+
+**请求体**：
+
+```json
+{
+  "principal": "u-123",
+  "plugins": [
+    { "pluginId": "agent-memory", "enabled": false },
+    { "pluginId": "mcp-hub", "enabled": true, "tools": ["search"] }
+  ]
+}
+```
+
+语义：
+- `enabled:false` → 从绑定记录移除该插件；
+- `enabled:true` 且未绑定 → 新增 / 续绑；未在请求中的既有绑定保留；
+- `tools` 缺省 = 该插件注册表白名单全集；显式清单必须是白名单子集，越权工具 403 `FORBIDDEN_TOOL`；
+- `plugins` 必须为非空数组（清空全部绑定时逐条传 `enabled:false`）；
+- 每次成功启停 `patchGeneration` 递增，绑定记录下一轮随 `withBindPatch` 合成 patch 生效；
+- 成功后绑定记录下推引擎桥（适配器不支持 `bindSession` 时降级空操作，失败不阻断响应）；
+- 写审计 `session.plugin-toggle`（payload：`changes`、`patchGeneration`、`plugins`）。
+
+**响应 200**（= 最新绑定记录 + `patchGeneration`，字段同 8.4.3）。
+
+错误码沿用 bind 链既有体系：`INVALID_BODY` / `INVALID_PRINCIPAL` / `INVALID_PLUGIN` /
+`FORBIDDEN_POLICY` / `FORBIDDEN_TOOL` / `SESSION_NOT_FOUND` / `SESSION_BUSY`。
+
+### 8.5 管理侧预设 / 插件状态（X-Admin-Token，fail-closed）
+
+#### 8.5.1 路由表
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/admin/presets` | 全量预设（含 disabled 与覆盖层状态） |
+| POST | `/admin/presets` | 新增；`presetId` 冲突 409 `PRESET_CONFLICT` |
+| PUT | `/admin/presets/:presetId` | 局部更新；不存在 404 `PRESET_NOT_FOUND` |
+| DELETE | `/admin/presets/:presetId` | 删除；不存在 404 `PRESET_NOT_FOUND` |
+| POST | `/admin/plugins/:pluginId/state` | body `{ "globallyEnabled": true\|false }`；注册表未知 404 `PLUGIN_NOT_FOUND` |
+
+#### 8.5.2 写入体与响应
+
+`POST /admin/presets` 请求体（`presetId` / `model` 必填，其余可选）：
+
+```json
+{
+  "presetId": "code-review",
+  "name": "代码评审",
+  "description": "评审与重构建议",
+  "model": "dsh-code",
+  "systemPrompt": "",
+  "tools": ["file.read", "file.write"],
+  "fourlibScope": ["project", "user"],
+  "enabled": true
+}
+```
+
+**响应 201**：
+
+```json
+{
+  "preset": {
+    "presetId": "code-review",
+    "name": "代码评审",
+    "description": "评审与重构建议",
+    "model": "dsh-code",
+    "systemPrompt": "",
+    "tools": ["file.read", "file.write"],
+    "fourlibScope": ["project", "user"],
+    "enabled": true
+  }
+}
+```
+
+`PUT` 为局部更新（缺省字段沿用既有值）；`DELETE` 响应 `{ "presetId": "...", "deleted": true }`。
+插件状态翻转响应：
+
+```json
+{
+  "plugin": {
+    "pluginId": "mcp-hub",
+    "name": "MCP 工具枢纽",
+    "version": "0.2.0",
+    "kind": "mcp",
+    "description": "经 MCPHub 暴露的外部工具集",
+    "capabilities": ["tool.call"],
+    "tools": [],
+    "globallyEnabled": false,
+    "authorization": "admin",
+    "sessionToggle": true
+  }
+}
+```
+
+审计动作：`admin.preset.create` / `admin.preset.update` / `admin.preset.delete` /
+`admin.plugin.state`，payload 标记 `overlay: "memory-restart-revert"`。
+
+#### 8.5.3 一期限制：进程内覆盖层，重启回落 yaml
+
+管理侧增改只落在进程内内存覆盖层（Map），**重启后回落到 `config/base.yaml` / overlay 配置**；
+不新建数据库表、不改 loader 解析语义。持久化（落库 / 配置回写）需另立方案，不在本期范围。
+
+### 8.6 预设贯通（facade → session.open / turn）
+
+1. **解析优先级**：请求体自定义字段 `preset_id` 优先；未命中再解析 `model`，命中别名
+   `dsh-preset-<presetId>` → 该预设。
+2. **显式指向未知 / 未启用预设**：400 `INVALID_PRESET`（`preset_id` 或模型别名均同）；
+   解析在响应头刷出之前完成，保证状态码可改写。
+3. **落到 session.open**：
+   - `model` 替换为预设 `model`（别名仅作选择器标识，不下传给引擎）；
+   - 预设 `systemPrompt` 进入 `SessionOpenRequest.systemPrompt`，作为系统提示最前置段；
+   - `metadata` 写入 `presetId`、`fourlibScope`、`presetTools`；门户上送的 `conversation_id`
+     进入 `metadata.conversation_id` 供会话映射；
+4. **工具白名单收敛**（`withBindPatch` 合成当轮 patch 时）：
+   - 预设 `tools: ["*"]` → 不收敛，沿用绑定记录；
+   - 预设 `tools: []` → 收敛为空，本轮不带合成 patch；
+   - 显式清单 → 绑定工具 ∩ 预设白名单；交集为空的插件摘除。
+5. **四库作用域**：`fourlibScope` 透传到四库上下文装配，只在这些作用域内取值（`withContext` 按作用域过滤视图）。
+6. **不带预设时行为与基线逐字节一致**：不写 `preset.apply` 审计，open 入参、上下文装配、patch 合成均沿用原路径。
+7. **审计与日志**：命中预设时落一条 `preset.apply`，payload 含 `presetId` / `model` /
+   `source=body|model` / `fourlibScope` / `tools`，并带 `sessionId`；facade 日志同留一行
+   `preset.apply presetId=<id> sessionId=<sid> source=<body|model>`。
+
+**实测审计样例**（`source=body` / `source=model` 各一）：
+
+```json
+{ "action": "preset.apply", "sessionId": "mock-1",
+  "payload": { "presetId": "general", "model": "dsh-default", "source": "body",
+    "fourlibScope": ["platform", "assistant", "user", "project"], "tools": ["*"] } }
+{ "action": "preset.apply", "sessionId": "mock-3",
+  "payload": { "presetId": "general", "model": "dsh-default", "source": "model",
+    "fourlibScope": ["platform", "assistant", "user", "project"], "tools": ["*"] } }
+```
+
+### 8.7 错误码一览（本章新增）
+
+| HTTP | code | 触发场景 |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | 缺 / 错 Bearer、`X-Internal-Token`、`X-Admin-Token` |
+| 400 | `INVALID_PRESET` | `preset_id` 或预设别名指向不存在 / 未启用预设 |
+| 400 | `INVALID_BODY` | 启停体缺 `plugins` 数组；插件状态体缺布尔 `globallyEnabled` |
+| 400 | `INVALID_PRINCIPAL` | 内部端点缺 `X-DSH-Principal`；启停缺 `principal` |
+| 400 | `INVALID_PLUGIN` | `pluginId` 为空 / 注册表未知插件 |
+| 400 | `INVALID_PRESET_ID` / `INVALID_MODEL` / `INVALID_TOOLS` / `INVALID_SCOPE` | 管理侧写入校验失败 |
+| 403 | `FORBIDDEN_POLICY` | 插件不允许会话内启停 / 已被全局停用 |
+| 403 | `FORBIDDEN_TOOL` | 请求工具超出插件白名单 |
+| 404 | `SESSION_NOT_FOUND` | 会话不存在或未绑定 |
+| 404 | `PRESET_NOT_FOUND` | PUT / DELETE 目标预设不存在 |
+| 404 | `PLUGIN_NOT_FOUND` | 插件状态翻转目标注册表未知 |
+| 409 | `PRESET_CONFLICT` | 新增 `presetId` 已存在 |
+
+### 8.8 本期未做 / 降级项
+
+- 管理侧增改为内存覆盖层，重启回落 yaml（见 8.5.3）；未做持久化、未加数据库迁移。
+- 预设 / 插件清单一期来自 config；未接 MCPHub 目录动态拉取（内网联调项，本期只做配置与覆盖层）。
+- `@dsh/shared` 的 `ChatCompletionRequest` 类型字段（`preset_id` / `conversation_id`）随 shared
+  下次构建同步；platform-core 当前以本地交叉类型访问，不影响运行时行为。
+- 本地 smoke 使用内置 mock 适配器 + 内存审计缓冲；真机桥 / PG 持久化链路沿用第 2 / 3 章既有结论。

@@ -557,3 +557,56 @@ describe('CR-018 审计 PG 非 local fail-fast 守卫', () => {
     expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(/audit\.pg\.enabled=true 但 url 为空/);
   });
 });
+
+describe('presets / plugins 配置段（契约 §1）', () => {
+  const PRESET_PLUGIN_YAML = `
+presets:
+  enabled: true
+  list:
+    - { presetId: general, name: 通用助手, description: 通用问答, model: dsh-default, systemPrompt: "", tools: ["*"], fourlibScope: [platform, user], enabled: true }
+plugins:
+  registry:
+    - { pluginId: agent-memory, name: 记忆与反思, version: "0.1.2", kind: dsh-plugin, description: 记忆, capabilities: [memory.write], tools: [memory.write], globallyEnabled: true, authorization: admin, sessionToggle: true }
+`;
+
+  it('合法段解析为预设清单与插件注册表', () => {
+    const dir = writeConfigDir({ 'base.yaml': `${BASE}\n${PRESET_PLUGIN_YAML}` });
+    const cfg = loadConfig({ configDir: dir, env: 'base' });
+    expect(cfg.presets.enabled).toBe(true);
+    expect(cfg.presets.list[0]).toMatchObject({ presetId: 'general', model: 'dsh-default', tools: ['*'] });
+    expect(cfg.plugins.registry[0]).toMatchObject({ pluginId: 'agent-memory', kind: 'dsh-plugin', version: '0.1.2' });
+  });
+
+  it('缺省段回落为空清单（不新建表、不改 loader 语义）', () => {
+    const dir = writeConfigDir({ 'base.yaml': BASE });
+    const cfg = loadConfig({ configDir: dir, env: 'base' });
+    expect(cfg.presets.list).toEqual([]);
+    expect(cfg.plugins.registry).toEqual([]);
+  });
+
+  it('预设 model 未命中 facade.models → ConfigError', () => {
+    const dir = writeConfigDir({
+      'base.yaml': `${BASE}\npresets:\n  list:\n    - { presetId: bad, model: no-such-model, tools: ["*"], fourlibScope: [user] }\n`,
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'base' })).toThrow(/未命中 facade\.models/);
+  });
+
+  it('presetId 非法 / 作用域非法 → ConfigError', () => {
+    const dir1 = writeConfigDir({
+      'base.yaml': `${BASE}\npresets:\n  list:\n    - { presetId: Bad_ID, model: dsh-default, tools: ["*"], fourlibScope: [user] }\n`,
+    });
+    expect(() => loadConfig({ configDir: dir1, env: 'base' })).toThrow(/presetId 非法/);
+
+    const dir2 = writeConfigDir({
+      'base.yaml': `${BASE}\npresets:\n  list:\n    - { presetId: ok-one, model: dsh-default, tools: ["*"], fourlibScope: [cloud] }\n`,
+    });
+    expect(() => loadConfig({ configDir: dir2, env: 'base' })).toThrow(/非法作用域/);
+  });
+
+  it('插件 kind / authorization 非法 → ConfigError', () => {
+    const dir = writeConfigDir({
+      'base.yaml': `${BASE}\nplugins:\n  registry:\n    - { pluginId: p1, kind: webhook, authorization: root }\n`,
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'base' })).toThrow(/kind 非法/);
+  });
+});

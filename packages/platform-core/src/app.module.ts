@@ -9,9 +9,10 @@ import { GatewayModule } from './gateway/gateway.module.js';
 import { HealthController } from './health/health.controller.js';
 import { McpModule } from './mcp/mcp.module.js';
 import { SessionModule } from './session/session.module.js';
+import { PresetModule } from './presets/preset.module.js';
 
 @Module({
-  imports: [ConfigModule, EngineModule, AuditModule, SessionModule, ArchiveModule, GatewayModule, McpModule, AdminModule],
+  imports: [ConfigModule, EngineModule, AuditModule, SessionModule, ArchiveModule, GatewayModule, McpModule, AdminModule, PresetModule],
   controllers: [HealthController, FacadeController],
 })
 export class AppModule {}

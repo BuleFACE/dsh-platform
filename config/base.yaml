@@ -48,6 +48,46 @@ facade:
       displayName: DSH 编码
       contextLength: 65536
 
+# Agent 预设清单（门户新建会话可选；参数最终落到 session.open）。
+# 一期存 config（yaml + DSH__PRESETS__* 注入），不新建数据库表；管理侧增改为进程内覆盖层，重启回落 yaml。
+presets:
+  # 总开关：关闭时 /v1/presets 返回空清单，/v1/models 只返回基础模型
+  enabled: true
+  list:
+    - presetId: general            # [a-z0-9-]{2,32}，全局唯一
+      name: 通用助手
+      description: 通用问答与写作
+      model: dsh-default           # 必须命中 facade.models 里的模型 id
+      systemPrompt: ""             # 可空；非空时作为会话系统提示最前置段
+      tools: ["*"]                 # 插件 id 白名单；"*"=不限；[]=不带任何插件工具
+      fourlibScope: [platform, assistant, user, project]  # 允许四库作用域组合
+      enabled: true
+
+# 插件注册表（全局插件页 + 会话内面板启停）。一期只读清单；globallyEnabled 可被管理侧
+# 进程内覆盖层临时翻转（重启回落 yaml）。
+plugins:
+  registry:
+    - pluginId: agent-memory
+      name: 记忆与反思
+      version: "0.1.2"
+      kind: dsh-plugin             # dsh-plugin | mcp
+      description: 会话记忆写入、检索与反思
+      capabilities: [memory.write, memory.recall, reflection]
+      tools: [memory.write, memory.recall, reflection]
+      globallyEnabled: true
+      authorization: admin         # admin=仅管理员可全局启停；user=用户可对自己的会话启停
+      sessionToggle: true          # 是否允许会话内启停
+    - pluginId: mcp-hub
+      name: MCP 工具枢纽
+      version: "0.2.0"
+      kind: mcp
+      description: 经 MCPHub 暴露的外部工具集
+      capabilities: [tool.call]
+      tools: []
+      globallyEnabled: true
+      authorization: admin
+      sessionToggle: true
+
 scheduler:
   warmPool:
     min: 0
@@ -173,9 +213,12 @@ mcp:
     # MCP 片段 HMAC 验签密钥；base 留空，非 local 必须由环境变量
     # DSH__MCP__FRAGMENT__HMACSECRET 注入，空则拒绝启动
     hmacSecret: ""
-  # 允许派生令牌指向的 MCP endpoint 白名单（非空字符串数组）
+  # 允许派生令牌指向的 MCP endpoint / 内置插件 id 白名单（非空字符串数组）；
+  # 平台侧会话内启停自铸片段时，endpoint 取注册表 pluginId，须在此白名单内。
+  # 内网按 MCPHub 目录收敛为显式 endpoint 清单（DSH__MCP__ENDPOINTWHITELIST 覆盖）。
   endpointWhitelist:
     - mcp-hub
+    - agent-memory
   # 允许的 tokenRef 命名空间前缀白名单
   tokenRefNamespaceWhitelist:
     - "mcp:hub:"

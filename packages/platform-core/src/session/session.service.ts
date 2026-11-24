@@ -5,13 +5,45 @@ import { ENGINE_ADAPTER } from '../engine/engine.module.js';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { FOURLIB_GATEWAY } from '../gateway/gateway.module.js';
-import { assembleContextView } from '../gateway/context-view.js';
+import { assembleContextView, type ContextView } from '../gateway/context-view.js';
 import { compressView } from '../gateway/compressor.js';
 import { renderContextPrompt } from '../gateway/context-prompt.js';
 import type { FourLibGateway } from '../gateway/ports.js';
+import type { Scope } from '../fourlib/fourlib.types.js';
 import { synthesizePatch } from '../mcp/patch-synth.js';
 import { MCP_BIND_STORE } from '../mcp/mcp.module.js';
-import type { SessionBindStore } from '../mcp/bind.js';
+import type { SessionBindRecord, SessionBindStore } from '../mcp/bind.js';
+
+/** 会话级预设档案：open 时从请求 metadata 落库（进程内，跟随句柄生命周期）。 */
+interface SessionProfile {
+  presetId?: string;
+  /** 预设工具白名单；"*"=不收敛；[]=收敛为空；显式清单=交集收敛。 */
+  tools?: string[];
+  /** 预设允许的四库作用域组合；缺省 = 不收敛。 */
+  fourlibScope?: Scope[];
+}
+
+/** 按预设 fourlibScope 过滤上下文视图：越界作用域条目/层丢弃；platform 恒在白名单内时保留。 */
+function filterViewByScope(view: ContextView, allowed: Scope[]): ContextView {
+  const allow = new Set(allowed);
+  return {
+    ...view,
+    memory: view.memory.filter((hit) => allow.has(hit.scope)),
+    knowledge: view.knowledge
+      .map((entry) => ({
+        ...entry,
+        layers: entry.layers.filter((layer) => allow.has(layer.scope)),
+      }))
+      .filter((entry) => allow.has(entry.active.scope)),
+    rules: view.rules
+      .map((entry) => ({
+        ...entry,
+        layers: entry.layers.filter((layer) => allow.has(layer.scope)),
+      }))
+      .filter((entry) => allow.has(entry.active.scope)),
+    params: view.params.filter((param) => allow.has(param.scope)),
+  };
+}
 
 /**
  * 平台侧会话服务：对适配器原语做登记、审计与幂等封装。
@@ -22,6 +54,10 @@ import type { SessionBindStore } from '../mcp/bind.js';
 @Injectable()
 export class SessionService {
   private readonly handles = new Map<string, SessionHandle>();
+  /** 会话级预设档案（进程内；close 时摘除）。 */
+  private readonly profiles = new Map<string, SessionProfile>();
+  /** conversation_id → sessionId 映射（门户会话关联；close 时摘除）。 */
+  private readonly conversationIndex = new Map<string, string>();
 
   constructor(
     @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
@@ -55,6 +91,7 @@ export class SessionService {
       throw error;
     }
     this.handles.set(handle.sessionId, handle);
+    this.indexProfile(handle.sessionId, request);
     await this.audit.record({
       actor: request.userId,
       scope: 'user',
@@ -67,6 +104,50 @@ export class SessionService {
       payload: { model: request.model, projectId: request.projectId },
     });
     return handle;
+  }
+
+  /** 从 open 请求 metadata 落会话档案（预设标识 / 工具白名单 / 四库作用域）与 conversation 映射。 */
+  private indexProfile(sessionId: string, request: SessionOpenRequest): void {
+    const metadata = request.metadata ?? {};
+    const presetId = typeof metadata.presetId === 'string' && metadata.presetId.trim() ? metadata.presetId.trim() : undefined;
+    const fourlibScope = Array.isArray(metadata.fourlibScope) ? (metadata.fourlibScope as Scope[]) : undefined;
+    const presetTools = Array.isArray(metadata.presetTools) ? (metadata.presetTools as string[]) : undefined;
+    if (presetId || fourlibScope || presetTools) {
+      this.profiles.set(sessionId, {
+        ...(presetId ? { presetId } : {}),
+        ...(fourlibScope ? { fourlibScope } : {}),
+        ...(presetTools ? { tools: presetTools } : {}),
+      });
+    }
+    const conversationId =
+      typeof metadata.conversation_id === 'string' && metadata.conversation_id.trim()
+        ? metadata.conversation_id.trim()
+        : typeof request.labels?.conversationId === 'string'
+          ? request.labels.conversationId.trim()
+          : undefined;
+    if (conversationId) this.conversationIndex.set(conversationId, sessionId);
+  }
+
+  /** 按 conversation_id 反查会话 id；未登记返回 undefined。 */
+  getSessionByConversation(conversationId: string): string | undefined {
+    return this.conversationIndex.get(conversationId);
+  }
+
+  /** 按主体列出已登记句柄（内部会话台账用；拷贝避免外部回写）。 */
+  listHandlesByPrincipal(principal: string): SessionHandle[] {
+    return this.listHandles().filter((handle) => handle.userId === principal);
+  }
+
+  /** 预设工具白名单收敛绑定记录；[] 收敛为空返回 undefined，"*" 原样返回。 */
+  private convergeByPresetTools(record: SessionBindRecord, tools?: string[]): SessionBindRecord | undefined {
+    if (!Array.isArray(tools)) return record;
+    if (tools.length === 0) return undefined;
+    if (tools.includes('*')) return record;
+    const allow = new Set(tools);
+    const plugins = record.plugins
+      .map((p) => ({ ...p, allowedTools: p.allowedTools.filter((t) => allow.has(t)) }))
+      .filter((p) => p.allowedTools.length > 0);
+    return { ...record, plugins };
   }
 
   async close(sessionId: string, reason = 'client-request'): Promise<void> {
@@ -111,6 +192,10 @@ export class SessionService {
       throw error;
     } finally {
       this.handles.delete(sessionId);
+      this.profiles.delete(sessionId);
+      for (const [conversationId, sid] of this.conversationIndex) {
+        if (sid === sessionId) this.conversationIndex.delete(conversationId);
+      }
     }
   }
 
@@ -125,7 +210,12 @@ export class SessionService {
       ...(handle.projectId ? { projectId: handle.projectId } : {}),
     };
     try {
-      const view = compressView(await assembleContextView(this.gateway, ctx), this.config?.gateway.context ?? {});
+      const assembled = await assembleContextView(this.gateway, ctx);
+      const profile = this.profiles.get(sessionId);
+      const scopedView = profile?.fourlibScope && profile.fourlibScope.length > 0
+        ? filterViewByScope(assembled, profile.fourlibScope)
+        : assembled;
+      const view = compressView(scopedView, this.config?.gateway.context ?? {});
       const prompt = renderContextPrompt(view);
       await this.audit.record({
         actor: handle.userId,
@@ -168,7 +258,11 @@ export class SessionService {
    */
   private async withBindPatch(sessionId: string, handle: SessionHandle, turn: TurnRequest): Promise<TurnRequest> {
     if (!this.bindStore) return turn;
-    const record = this.bindStore.get(sessionId);
+    const raw = this.bindStore.get(sessionId);
+    if (!raw || raw.plugins.length === 0) return turn;
+    // 预设工具白名单参与收敛："*" 不收敛；[] 收敛为空（不带 patch）；显式清单 = 绑定工具 ∩ 预设白名单。
+    const profile = this.profiles.get(sessionId);
+    const record = this.convergeByPresetTools(raw, profile?.tools);
     if (!record || record.plugins.length === 0) return turn;
     try {
       const { yaml, manifest } = synthesizePatch(record, null);
