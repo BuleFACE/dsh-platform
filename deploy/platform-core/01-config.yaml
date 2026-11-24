@@ -41,6 +41,8 @@ data:
   DSH__AUDIT__PG__ENABLED: "true"
   DSH__AUDIT__PG__POOLMAX: "5"
   DSH__AUDIT__PG__RETENTIONDAYS: "30"
+  # 进程内清理定时间隔（小时）；集群形态由 cronjob-audit-prune.yaml 承担，置 0 关闭进程内定时避免双路触发
+  DSH__AUDIT__PG__PRUNEINTERVALHOURS: "0"
 
   # ---- 归档存储：local（本地磁盘 PVC）| minio（对象存储）----
   DSH__ARCHIVE__STORE__TYPE: "local"

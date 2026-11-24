@@ -1,4 +1,4 @@
-# 调度器 Deployment + NodePort Service（测试访问 192.168.66.10:30820）。
+# 调度器 Deployment + NodePort Service（对外 NodePort 由 overlay 按现场端口覆盖；清单不写环境地址）。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -8,6 +8,9 @@ metadata:
     dsh/app: scheduler
 spec:
   replicas: 1
+  # 单调度器单写共享 PVC（/data 状态段）：必须 Recreate，禁止 RollingUpdate 新旧 Pod 并存双写覆盖状态。
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       dsh/app: scheduler
@@ -25,7 +28,8 @@ spec:
           effect: NoSchedule
       containers:
         - name: scheduler
-          image: 192.168.66.10:30002/myapps/dsh-scheduler:node24-v2
+          # 镜像占位：${HARBOR}/${HARBOR_NAMESPACE}/dsh-scheduler:${IMAGE_TAG}，由部署 overlay 替换；禁止 latest。
+          image: "${HARBOR}/${HARBOR_NAMESPACE}/dsh-scheduler:${IMAGE_TAG}"
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8200

@@ -35,10 +35,36 @@ spec:
           emptyDir: {}
       containers:
         - name: engine
-          image: 192.168.66.10:30002/myapps/warmpool-placeholder:phase1-v1
+          # 镜像占位：${HARBOR}/${HARBOR_NAMESPACE}/dsh-engine:${IMAGE_TAG}，由部署 overlay
+          # （envsubst / helm / kustomize）替换；禁止 latest，清单内不写测试/生产仓库地址。
+          image: "${HARBOR}/${HARBOR_NAMESPACE}/dsh-engine:${IMAGE_TAG}"
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8100
+          env:
+            # 模型提供方凭据；既有代码契约（调度器生成清单已注入，optional: true）。
+            - name: DOUBAO_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dsh-engine-secret
+                  key: doubaoApiKey
+                  optional: true
+            # 桥内部端点令牌 / 桥侧 MCP 验签密钥；部署快照按目标基线声明。
+            # 注意：调度器代码生成的暖池清单（packages/scheduler/src/k8s/manifests.ts）当前
+            # 仅注入 DOUBAO_API_KEY；这两个 env 接线属代码后续项（见回执待办），未接线前
+            # 桥内部端点 401 / MCP 链不启用，不影响主 turn 链路。
+            - name: DSH_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: dsh-engine-secret
+                  key: internalToken
+                  optional: true
+            - name: DSH_MCP_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: dsh-engine-secret
+                  key: mcpHmacSecret
+                  optional: true
           volumeMounts:
             - name: workspace
               mountPath: /workspace
@@ -49,6 +75,16 @@ spec:
             initialDelaySeconds: 2
             periodSeconds: 3
             failureThreshold: 5
+          # 存活探针：桥事件循环卡死/子进程挂死、/healthz 不再 200 时由 k8s 重启 Pod，
+          # 避免会话粘滞到假死实例（CR-009）。端点与端口同 readiness（桥 http-server.ts: GET /healthz，监听 8100）。
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8100
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             requests:
               cpu: 500m

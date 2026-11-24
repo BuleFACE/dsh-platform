@@ -1,0 +1,56 @@
+# 审计保留期清理 CronJob：周期调用平台内置 CLI 入口 `packages/platform-core/dist/audit/prune.js`，
+# 按 audit.pg.retentionDays 删除超期审计行（retentionDays=0 时 CLI 内部明确 no-op）。
+# 镜像 / 仓库 / tag 全部占位，由部署 overlay（envsubst / helm / kustomize）替换；
+# 清单内不写测试 VM 或生产 Harbor 地址，不写任何凭据。
+#
+# 双路口径：进程内定时（AuditPruneScheduler，audit.pg.pruneIntervalHours）与本 CronJob 二选一即可；
+# 使用本 CronJob 时建议在 ConfigMap 置 DSH__AUDIT__PG__PRUNEINTERVALHOURS=0 关闭进程内定时，
+# 避免双路重复触发（DELETE 幂等，双跑不会出错，仅多一次空扫）。
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: audit-prune
+  namespace: dsh-platform
+  labels:
+    dsh/app: platform-core
+    dsh/job: audit-prune
+spec:
+  # 每天 03:17 执行；按生产容量规划在 overlay 覆盖，禁止把高峰窗口排进业务时段。
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            dsh/app: platform-core
+            dsh/job: audit-prune
+        spec:
+          serviceAccountName: platform-core
+          restartPolicy: OnFailure
+          containers:
+            - name: audit-prune
+              image: "__REGISTRY__/__NAMESPACE__/dsh-platform-core:__IMAGE_TAG__"
+              imagePullPolicy: IfNotPresent
+              command: ["node", "packages/platform-core/dist/audit/prune.js"]
+              envFrom:
+                - configMapRef:
+                    name: platform-core-config
+              env:
+                # 审计 PG 连接串（含凭据）走 Secret，与 Deployment 同键；占位由内网注入。
+                - name: DSH__AUDIT__PG__URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: platform-core-secret
+                      key: audit-pg-url
+                      optional: false
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: "500m"
+                  memory: 512Mi

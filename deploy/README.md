@@ -16,11 +16,13 @@ ConfigMap 覆盖、Secret 注入与部署 overlay（base + local/test/prod），
 | `platform-core/02-secret.yaml` | Secret `platform-core-secret` | 守卫凭据模板（占位，内网注入） |
 | `platform-core/03-data-pvc.yaml` | PVC `platform-data` | 归档本地盘 / 运行态状态卷 |
 | `platform-core/04-platform-core.yaml` | SA / Deployment / Service | 平台常驻服务，3100，探针 `/healthz` |
+| `platform-core/cronjob-audit-prune.yaml` | CronJob `audit-prune` | 周期调 CLI `dist/audit/prune.js` 清理超期审计行；与进程内定时二选一 |
 | `portal/01-config.yaml` | ConfigMap `portal-config` | `librechat.yaml`（custom endpoint 指向 platform-core）+ 非敏感环境项 |
 | `portal/02-secret.yaml` | Secret `portal-secret` | JWT/CREDS/Mongo URI/门面密钥模板 |
 | `portal/03-portal.yaml` | Deployment / Service | LibreChat 二开门户，3080，探针 `/health` |
-| `engine/` | Dockerfile / patch.yml | 引擎镜像构建与内网模型端点覆盖（CR-037 覆盖面） |
-| `scheduler/` | 调度器 + 暖池占位清单 | 调度器 8201/8200、暖池实例池（既有清单，P1-E 凭据/地址占位另批处理） |
+| `engine/` | Dockerfile / patch.yml / `01-secret.yaml` | 引擎镜像构建、内网模型端点覆盖（CR-037）与引擎 Pod 凭据 Secret 模板 |
+| `scheduler/` | 调度器 + 暖池快照清单 | 调度器 8200、暖池实例池；凭据/地址占位见第 3 节与 `overlays/prod/` |
+| `overlays/prod/` | prod overlay 骨架 | 生产取值表、变量示例与渲染说明；只改配置不改代码（CR-036） |
 
 ## 2. 部署顺序
 
@@ -82,6 +84,18 @@ ConfigMap 覆盖、Secret 注入与部署 overlay（base + local/test/prod），
 | PostgreSQL 四库 | `platform-core-secret.fourlib-pg-url` | `postgres://.../dsh_fourlib` |
 | PostgreSQL 审计 | `platform-core-secret.audit-pg-url` | `postgres://.../dsh_audit` |
 
+### 3.5 引擎 Pod Secret（`dsh-engine-secret`，namespace `dsh-engine`）
+
+| Secret 键 | 容器环境变量 | 用途 | 可选性 |
+|---|---|---|---|
+| `doubaoApiKey` | `DOUBAO_API_KEY` | 模型提供方凭据；patch.yml 仅以 `apiKeyEnv` 引用，key 不入镜像 | optional: true |
+| `internalToken` | `DSH_INTERNAL_TOKEN` | 桥内部端点 X-Internal-Token；与 platform-core `archive-internal-token` 同值对齐 | optional: true |
+| `mcpHmacSecret` | `DSH_MCP_HMAC_SECRET` | 桥侧 MCP 片段验签；与 platform-core `mcp-fragment-hmac-secret` 同值对齐 | optional: true |
+
+> 注：调度器代码生成的暖池清单当前仅注入 `DOUBAO_API_KEY`；桥令牌 / MCP 密钥两个 env
+> 的代码侧接线为后续项（见 `overlays/prod/README.md` 第 5 节与交付回执待办），未接线前
+> 桥内部端点 401、MCP 绑定链不启用，不影响主 turn 链路。
+
 ## 4. 探针说明
 
 | 工作负载 | 端口 | readinessProbe | livenessProbe | 说明 |
@@ -114,4 +128,41 @@ ConfigMap 覆盖、Secret 注入与部署 overlay（base + local/test/prod），
   地址以 Service DNS 或占位表达，真实端点由部署层替换。
 - **镜像禁止 `latest`**：占位 tag 上线前替换为固定版本；可复现构建、可追溯回滚。
 - **Secret 轮换**：轮换 JWT/CREDS 时评估历史会话与已存凭据的兼容窗口；轮换后按第 5 节重启负载。
-- 既有 `deploy/scheduler/` 清单的凭据/地址占位归 P1-E（CR-035/036）批次，本骨架不改动其既有内容。
+- CR-035（Secret 覆盖面）、CR-036（地址/镜像参数化 + prod overlay）已在本批闭环；
+  残余接线项与内网复验项见 `overlays/prod/README.md` 第 5 节及交付回执。
+
+## 7. 调度器上线拓扑与多副本 backlog（CR-008）
+
+### 7.1 上线拓扑（当前定案）
+
+- **单副本**：调度器 `replicas: 1`，`strategy: Recreate`。归档/状态为单写共享 PVC，
+  滚动更新期间新旧 Pod 不得并存双写覆盖 `/data` 状态，故禁止 RollingUpdate。
+- **状态持久化**：实例表 / 会话表 / 队列 / 忙锁 / 扩缩冷却与防抖代次落
+  `/data/scheduler-state.json`（PVC `scheduler-data`，挂载 `/data`）。
+- **重建恢复**：调度器 Pod 删除/重建后，`/v1/status` 实例表与会话表从 JSON 文件重建；
+  重建窗口内平台内存句柄已失，调度记录以 PVC 为准。
+- **备份口径**：PVC 内状态不在清单回滚范围；依赖内网定时备份 / DBA 方案恢复，
+  清单不提供快照声明。
+
+### 7.2 风险与边界
+
+- **PVC 风险**：PVC 丢失、未挂载或挂载失败时，槽位 / 队列 / 忙锁全部丢失；
+  此时调度器启动应失败或打醒目 WARN（验证口径见 7.4）。
+- **单点**：单副本为单点，Pod 故障或节点维护期间调度不可用；当前容量基线
+  （50 人 / 并发 30）内按单副本接受。
+- **双份状态兜底**：平台侧句柄与调度器记录为双份状态，靠 TTL 回收兜底一致；
+  重建窗口以调度器 PVC 记录为准。
+
+### 7.3 backlog（本轮不做代码改造，仅登记）
+
+- **多副本选主 + 状态外置（PG 或共享存储）** 为后置项，已登记 backlog；
+  不在本轮 P1 范围，不改 `packages/scheduler` 代码。
+- **前置条件**：状态机去除本地文件依赖；忙锁 / 队列 / 会话归属的跨副本一致性；
+  选主故障切换与脑裂防护；状态外置后的恢复与对账口径。
+- **约束**：多副本能力落地前，禁止把调度器 replicas 扩到 1 以上；现有 Recreate
+  策略即按单写单副本约束设置。
+
+### 7.4 验证口径（测试环境）
+
+- 删除 / 重建 scheduler Pod，断言 `/v1/status` 实例表 / 会话表从 JSON 重建；
+  PVC 未挂载时启动失败或输出醒目 WARN。

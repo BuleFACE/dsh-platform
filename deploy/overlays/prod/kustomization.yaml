@@ -1,0 +1,31 @@
+# prod overlay 骨架（CR-036）。
+#
+# 资源组织关系：本文件声明 prod 覆盖层纳入哪些 base 清单。
+# 注意：base 清单中的 ${HARBOR}/${HARBOR_NAMESPACE}/${IMAGE_TAG}/__EXTERNAL_HOST__ 等
+# 占位不由 kustomize 原生替换；实际变量注入经 values.env.example 渲染（envsubst/helm）
+# 后 apply。本骨架只改配置，不改代码与 base 清单。
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../deps
+  - ../../platform-core
+  - ../../portal
+  - ../../scheduler
+  # engine/ 为镜像构建上下文（Dockerfile / patch.yml / 01-secret.yaml），
+  # 无独立运行时工作负载清单，不在此声明资源。
+
+# 镜像固定 tag 示例（渲染注入层替换；禁止 latest）。取消注释并按现场填写：
+# images:
+#   - name: dsh-platform-core
+#     newName: 192.168.11.50:30090/weknora/dsh-platform-core
+#     newTag: "<FIXED_IMAGE_TAG>"
+#   - name: dsh-portal-librechat
+#     newName: 192.168.11.50:30090/weknora/dsh-portal-librechat
+#     newTag: "<FIXED_IMAGE_TAG>"
+#   - name: dsh-scheduler
+#     newName: 192.168.11.50:30090/weknora/dsh-scheduler
+#     newTag: "<FIXED_IMAGE_TAG>"
+#   - name: dsh-engine
+#     newName: 192.168.11.50:30090/weknora/dsh-engine
+#     newTag: "<FIXED_IMAGE_TAG>"

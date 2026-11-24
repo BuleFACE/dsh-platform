@@ -1,20 +1,24 @@
 # 引擎镜像 v1（Phase 1 · 任务6）：DSH headless 基线 + 引擎桥 + 默认 patch + 基础插件层
 #
-# 构建模式（与调度线镜像一致，已在测试 VM 验证）：
+# 构建模式（与调度线镜像一致，已在测试环境验证）：
 #   桥 TS 在本地 CI 编译为 dist（零运行时外部依赖），镜像内只拷贝产物，不在容器内做 pnpm install/tsc，
 #   避免构建期拉取工具链与 npm 源；基线镜像已自带 Node 24.22.1，无需 multi-stage 拷 Node。
 #
-# 环境差异全部走构建参数，换内网仓库/基础镜像时代码零改动：
-#   DSH_BASE_IMAGE  DSH headless 基线镜像（默认 Phase0 已验证的 devtools-min-0.2.1-rc.3）
+# 环境差异全部走构建参数，换内网仓库/基础镜像时代码零改动；Dockerfile 内不写任何仓库地址/镜像 tag 默认值：
+#   DSH_BASE_IMAGE  DSH headless 基线镜像，必须由构建期 --build-arg 注入
+#                   （格式 <HARBOR>/<NAMESPACE>/<image>:<tag>）。Phase0 已验证基线版本
+#                   deepseek-harness:devtools-min-0.2.1-rc.3 仅作历史记录，内网构建时替换为
+#                   内网 Harbor 中存放的同名/同版本基线镜像，禁止在本文件固化仓库地址。
 #   NODE_IMAGE      预留参数位：当前桥零依赖、运行阶段不另装 Node；未来需在镜像内装依赖时启用
-#   NPM_REGISTRY    预留参数位：当前构建期不访问 npm 源；未来启用构建阶段时切换内网私有源
+#   NPM_REGISTRY    预留参数位：当前构建期不访问 npm 源；离线/内网构建经 --build-arg 切私有源
 #
 # 构建三硬约束（沿用 Phase0 报告 §6.2，当前模式下的落点）：
 #   1. 锁file 由本地编译期保证一致性；镜像内无 install 步骤，不存在 frozen-lockfile 失败面
 #   2. 服务端镜像无 GUI：不引入 Electron 二进制
 #   3. 桥零外部运行时依赖，无 pnpm isolated 软链缺失问题
 
-ARG DSH_BASE_IMAGE=192.168.66.10:30002/myapps/deepseek-harness:devtools-min-0.2.1-rc.3
+# 无默认值：未传 --build-arg DSH_BASE_IMAGE=<...> 时构建在 FROM 处直接失败（fail-fast）。
+ARG DSH_BASE_IMAGE
 ARG NODE_IMAGE=node:24-alpine
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 
