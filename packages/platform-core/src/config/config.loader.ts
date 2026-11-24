@@ -78,6 +78,10 @@ export interface PlatformConfig {
   };
   audit: {
     pg: { enabled: boolean; url: string; poolMax: number };
+    memory: {
+      enabled: boolean;
+      capacity: number;
+    };
     ingestToken: string;
     adminToken: string;
     allowNoAuth: boolean;
@@ -392,6 +396,13 @@ function validate(cfg: Plain): PlatformConfig {
   // 审计鉴权守卫：非 local 环境 token 为空必须拒绝启动，除非显式 allowNoAuth 逃生舱；
   // local 允许空但打 WARN。告警经 audit.warnings 带出，由启动日志逐条醒目输出。
   const auditRaw = isPlainObject(cfg.audit) ? cfg.audit : {};
+  const auditMemoryRaw = isPlainObject(lookup(auditRaw, 'memory')) ? lookup(auditRaw, 'memory') : {};
+  const auditEnvName = String(lookup(cfg.app, 'env') ?? 'base');
+  const auditMemoryEnabled =
+    lookup(auditMemoryRaw, 'enabled') === undefined ? auditEnvName === 'local' : Boolean(lookup(auditMemoryRaw, 'enabled'));
+  const auditMemoryCapacity = positiveInt(lookup(auditMemoryRaw, 'capacity'), 1000, 'audit.memory.capacity');
+  const auditPgRawLocal = isPlainObject(lookup(auditRaw, 'pg')) ? lookup(auditRaw, 'pg') : {};
+  const auditPgEnabledLocal = Boolean(lookup(auditPgRawLocal, 'enabled') ?? false);
   const ingestToken = String(lookup(auditRaw, 'ingestToken') ?? '');
   const adminToken = String(lookup(auditRaw, 'adminToken') ?? '');
   const allowNoAuth = Boolean(lookup(auditRaw, 'allowNoAuth') ?? false);
@@ -409,6 +420,11 @@ function validate(cfg: Plain): PlatformConfig {
     const reason = allowNoAuth ? 'audit.allowNoAuth=true 显式放行' : 'local 开发环境';
     auditWarnings.push(
       `audit.${auditMissing.join('、')} 为空，审计鉴权未启用（${reason}）；仅限内网联调，禁止用于生产环境`,
+    );
+  }
+  if (!auditPgEnabledLocal && auditMemoryEnabled) {
+    auditWarnings.push(
+      'audit.pg 未启用，审计写入内存环形缓冲（重启即失）；生产/非 local 环境必须启用 audit.pg 持久化',
     );
   }
 
@@ -505,6 +521,10 @@ function validate(cfg: Plain): PlatformConfig {
         enabled: Boolean(pick(pick(auditRaw, 'pg', {}), 'enabled', false)),
         url: String(pick(pick(auditRaw, 'pg', {}), 'url', 'postgres://127.0.0.1:5432/dsh')),
         poolMax: Number(pick(pick(auditRaw, 'pg', {}), 'poolMax', 5)),
+      },
+      memory: {
+        enabled: auditMemoryEnabled,
+        capacity: auditMemoryCapacity,
       },
       ingestToken,
       adminToken,

@@ -58,8 +58,14 @@ class FakePool implements PgPoolLike {
   async end(): Promise<void> {}
 }
 
-function makeService(pool: PgPoolLike | null): AuditService {
-  const config = { audit: { ingestToken: '', adminToken: '' } } as PlatformConfig;
+function makeService(pool: PgPoolLike | null, memoryEnabled = true): AuditService {
+  const config = {
+    audit: {
+      ingestToken: '',
+      adminToken: '',
+      memory: { enabled: memoryEnabled, capacity: 1000 },
+    },
+  } as unknown as PlatformConfig;
   return new AuditService(pool, config);
 }
 
@@ -115,8 +121,30 @@ describe('AuditService', () => {
     expect(byAction.total).toBe(16);
   });
 
-  it('pool 为 null（未启用 PG）：record no-op，query 返回空页', async () => {
+  it('pool 为 null（未启用 PG）：内存环形缓冲落记录，query 可按 sessionId 过滤并分页', async () => {
     const service = makeService(null);
+    for (let i = 0; i < 25; i += 1) {
+      await service.record({
+        actor: 'u-1',
+        scope: 'user',
+        action: i % 2 === 0 ? 'session.open' : 'session.turn',
+        sessionId: `s-${i}`,
+        status: 'success',
+      });
+    }
+    const bySession = await service.query({ sessionId: 's-1', page: 1, pageSize: 20 });
+    expect(bySession.total).toBe(1);
+    expect(bySession.items[0]?.sessionId).toBe('s-1');
+
+    const first = await service.query({ action: 'session.open', page: 1, pageSize: 10 });
+    expect(first.total).toBe(13);
+    expect(first.items).toHaveLength(10);
+    const second = await service.query({ action: 'session.open', page: 2, pageSize: 10 });
+    expect(second.items).toHaveLength(3);
+  });
+
+  it('pool 为 null 且内存缓冲显式关闭：record no-op，query 返回空页', async () => {
+    const service = makeService(null, false);
     await service.record({ actor: 'u-1', scope: 'user', action: 'x', status: 'success' });
     const page = await service.query({});
     expect(page).toEqual({ items: [], total: 0, page: 1, pageSize: 20 });
