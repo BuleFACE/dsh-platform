@@ -8,6 +8,7 @@
     "test": "vitest run",
     "build": "tsc -p tsconfig.build.json",
     "start": "electron dist/main.js",
+    "start:smoke": "electron dist/main.js --smoke",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "devDependencies": {
