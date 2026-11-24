@@ -11,6 +11,7 @@ import {
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type {
+  ArchiveArtifactMeta,
   ArchiveArtifactRef,
   ArchiveManifest,
   ArchiveStore,
@@ -159,6 +160,42 @@ export class LocalArchiveStore implements ArchiveStore {
       size: data.length,
       deduplicated,
     };
+  }
+
+  async readArtifact(sessionId: string, checksum: string): Promise<Buffer | null> {
+    this.assertSessionId(sessionId);
+    if (!/^[a-f0-9]{64}$/u.test(checksum)) return null;
+    const file = path.join(this.root, 'artifacts', sessionId, checksum);
+    if (!existsSync(file)) return null;
+    return readFileSync(file);
+  }
+
+  async listArtifacts(sessionId: string): Promise<ArchiveArtifactMeta[]> {
+    this.assertSessionId(sessionId);
+    const dir = path.join(this.root, 'artifacts', sessionId);
+    if (!existsSync(dir)) return [];
+    const metas: ArchiveArtifactMeta[] = [];
+    for (const file of readdirSync(dir)) {
+      if (!file.endsWith('.meta.json')) continue;
+      try {
+        const meta = JSON.parse(readFileSync(path.join(dir, file), 'utf8')) as {
+          relPath: string;
+          checksum: string;
+          size: number;
+        };
+        const artifactFile = path.join(dir, meta.checksum);
+        if (!existsSync(artifactFile)) continue;
+        metas.push({
+          relPath: meta.relPath,
+          checksum: meta.checksum,
+          size: meta.size,
+          ref: pathToFileURL(artifactFile).href,
+        });
+      } catch {
+        continue;
+      }
+    }
+    return metas;
   }
 
   async pruneGenerations(sessionId: string, retain: number): Promise<PruneReport> {

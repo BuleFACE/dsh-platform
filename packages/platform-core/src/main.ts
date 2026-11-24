@@ -14,6 +14,7 @@ async function bootstrap(): Promise<void> {
       'healthz',
       { path: 'internal/(.*)', method: RequestMethod.ALL },
       { path: 'admin/(.*)', method: RequestMethod.ALL },
+      { path: 'v1/sessions/(.*)', method: RequestMethod.ALL },
     ],
   });
   app.enableShutdownHooks();

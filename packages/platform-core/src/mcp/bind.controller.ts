@@ -19,7 +19,9 @@ import {
   ConflictException,
   ForbiddenException,
   Inject,
+  Logger,
   NotFoundException,
+  Optional,
   Post,
   Get,
   Headers,
@@ -28,8 +30,11 @@ import {
   Controller,
   UnauthorizedException,
 } from '@nestjs/common';
+import type { EngineAdapter } from '@dsh/shared';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
 import type { PlatformConfig } from '../config/config.loader.js';
+import { ENGINE_ADAPTER } from '../engine/engine.module.js';
+import { SessionService } from '../session/session.service.js';
 import { BindError, BindService } from './bind-service.js';
 import type { BindRequestEntry, SessionBindRecord } from './bind.js';
 
@@ -68,9 +73,13 @@ interface BindResponseBody {
 
 @Controller('v1/sessions')
 export class BindController {
+  private readonly logger = new Logger('BindController');
+
   constructor(
     @Inject(PLATFORM_CONFIG) private readonly config: PlatformConfig,
     private readonly bindService: BindService,
+    @Optional() @Inject(SessionService) private readonly sessions?: SessionService,
+    @Optional() @Inject(ENGINE_ADAPTER) private readonly adapter?: EngineAdapter,
   ) {}
 
   private assertInternalToken(provided: string | undefined): void {
@@ -86,18 +95,37 @@ export class BindController {
     @Body() body: { principal?: string; entries?: BindRequestEntry[] },
   ): Promise<BindResponseBody> {
     this.assertInternalToken(token);
+    const entries = body?.entries ?? [];
+    let record: SessionBindRecord;
     try {
-      const record = this.bindService.bind(sid, body?.principal ?? '', body?.entries ?? []);
-      return {
-        sessionId: record.sessionId,
-        principal: record.principal,
-        patchGeneration: record.patchGeneration,
-        boundAt: record.boundAt,
-        plugins: record.plugins,
-      };
+      record = this.bindService.bind(sid, body?.principal ?? '', entries);
     } catch (err) {
       if (err instanceof BindError) throw toHttp(err);
       throw err;
+    }
+    // CR-012：本地记录落库后下推桥（双写）。推送失败不回滚本地记录、不阻断本次响应，
+    // 落 error 日志；下一次 bind 或内网 E2E 复核为准（详见回执残留项）。
+    await this.pushBindToBridge(sid, record.principal, entries);
+    return {
+      sessionId: record.sessionId,
+      principal: record.principal,
+      patchGeneration: record.patchGeneration,
+      boundAt: record.boundAt,
+      plugins: record.plugins,
+    };
+  }
+
+  /** 平台绑定记录 → 引擎桥 `/v1/sessions/{sid}/bind`（契约 §3.3）；mock/无句柄适配器降级空操作。 */
+  private async pushBindToBridge(sid: string, principal: string, entries: BindRequestEntry[]): Promise<void> {
+    if (!this.adapter || typeof this.adapter.bindSession !== 'function' || !this.sessions) return;
+    const handle = this.sessions.getHandle(sid);
+    if (!handle) return;
+    try {
+      await this.adapter.bindSession(handle, principal, entries);
+    } catch (error) {
+      this.logger.error(
+        `绑定记录下推桥失败 session=${sid}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
 

@@ -240,6 +240,18 @@ export class WorkspaceArchiveService {
     }
   }
 
+  /** 读取产物字节；存储端口返回 null 时上抛 404 由端点层转译。 */
+  async readArtifact(sessionId: string, checksum: string): Promise<Buffer | null> {
+    this.assertSessionId(sessionId);
+    return this.options.store.readArtifact(sessionId, checksum);
+  }
+
+  /** 列出会话产物元数据（供门户消息挂载产物清单）。 */
+  async listArtifacts(sessionId: string) {
+    this.assertSessionId(sessionId);
+    return this.options.store.listArtifacts(sessionId);
+  }
+
   // ------------------------------------------------------------- generations
 
   /** 列出代次；存储/解析失败不抛，置 failing 并返回空列表，避免阻塞 turn。 */

@@ -1,6 +1,7 @@
 /**
- * 审计保留清理（运维/定时任务入口）：node dist/audit/prune.js
- * 保留天数来自配置 audit.pg.retentionDays，可用 DSH__AUDIT__PG__RETENTIONDAYS 覆盖；0=不清理。
+ * 审计保留清理（运维/定时任务 CLI 入口）：
+ * 容器内 `node packages/platform-core/dist/audit/prune.js`（本地构建产物在 `dist/audit/prune.js`）。
+ * 保留天数来自配置 audit.pg.retentionDays，可用 DSH__AUDIT__PG__RETENTIONDAYS 覆盖；0=不清理（no-op）。
  */
 import { createConfig } from '../config/config.module.js';
 import { AuditService } from './audit.service.js';

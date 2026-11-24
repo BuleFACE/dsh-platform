@@ -44,6 +44,14 @@ export function deploymentManifest(namespace: string, spec: WarmpoolDeploymentSp
                 periodSeconds: 3,
                 failureThreshold: 5,
               },
+              // 存活探针：桥事件循环卡死/子进程挂死、/healthz 不再 200 时由 k8s 重启 Pod（CR-009）。
+              livenessProbe: {
+                httpGet: { path: '/healthz', port: spec.enginePort },
+                initialDelaySeconds: 20,
+                periodSeconds: 10,
+                timeoutSeconds: 3,
+                failureThreshold: 3,
+              },
               resources: {
                 requests: { cpu: spec.cpuRequest, memory: spec.memoryRequest },
                 limits: { cpu: spec.cpuLimit, memory: spec.memoryLimit },

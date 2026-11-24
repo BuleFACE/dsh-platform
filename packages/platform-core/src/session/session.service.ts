@@ -9,6 +9,9 @@ import { assembleContextView } from '../gateway/context-view.js';
 import { compressView } from '../gateway/compressor.js';
 import { renderContextPrompt } from '../gateway/context-prompt.js';
 import type { FourLibGateway } from '../gateway/ports.js';
+import { synthesizePatch } from '../mcp/patch-synth.js';
+import { MCP_BIND_STORE } from '../mcp/mcp.module.js';
+import type { SessionBindStore } from '../mcp/bind.js';
 
 /**
  * 平台侧会话服务：对适配器原语做登记、审计与幂等封装。
@@ -25,6 +28,7 @@ export class SessionService {
     private readonly audit: AuditService,
     @Optional() @Inject(PLATFORM_CONFIG) private readonly config?: PlatformConfig,
     @Optional() @Inject(FOURLIB_GATEWAY) private readonly gateway?: FourLibGateway,
+    @Optional() @Inject(MCP_BIND_STORE) private readonly bindStore?: SessionBindStore,
   ) {}
 
   async open(request: SessionOpenRequest): Promise<SessionHandle> {
@@ -157,18 +161,60 @@ export class SessionService {
     }
   }
 
+  /**
+   * CR-012：按平台侧最新绑定记录合成当轮 patch（`mcp/patch-synth` 产物），挂到 `TurnRequest.patch`
+   * 随 turn 请求下传桥；无绑定记录时不附加，桥回退静态 base patch（契约 §4.3）。
+   * 合成失败不阻断对话：落 failure 审计，本轮不带平台合成 patch（桥侧按自有记录 / base patch 兜底）。
+   */
+  private async withBindPatch(sessionId: string, handle: SessionHandle, turn: TurnRequest): Promise<TurnRequest> {
+    if (!this.bindStore) return turn;
+    const record = this.bindStore.get(sessionId);
+    if (!record || record.plugins.length === 0) return turn;
+    try {
+      const { yaml, manifest } = synthesizePatch(record, null);
+      await this.audit.record({
+        actor: handle.userId,
+        scope: 'user',
+        action: 'mcp.patch-synth',
+        resourceType: 'session',
+        resourceId: sessionId,
+        sessionId,
+        status: 'success',
+        payload: {
+          patchGeneration: manifest.patchGeneration,
+          plugins: manifest.plugins.length,
+          digest: manifest.digest,
+        },
+      });
+      return { ...turn, patch: yaml };
+    } catch (error) {
+      await this.audit.record({
+        actor: handle.userId,
+        scope: 'user',
+        action: 'mcp.patch-synth',
+        resourceType: 'session',
+        resourceId: sessionId,
+        sessionId,
+        status: 'failure',
+        payload: { error: String(error instanceof Error ? error.message : error) },
+      });
+      return turn;
+    }
+  }
+
   async *stream(sessionId: string, turn: TurnRequest, signal?: AbortSignal): AsyncIterable<EngineEvent> {
     const handle = this.handles.get(sessionId);
     if (!handle) {
       throw new EngineError('SESSION_CLOSED', `会话 ${sessionId} 已关闭`, false);
     }
     const turnWithContext = await this.withContext(sessionId, handle, turn);
+    const turnWithPatch = await this.withBindPatch(sessionId, handle, turnWithContext);
     const start = Date.now();
     let status: 'success' | 'failure' = 'success';
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
     try {
-      for await (const event of this.adapter.streamTurn(handle, turnWithContext, signal)) {
+      for await (const event of this.adapter.streamTurn(handle, turnWithPatch, signal)) {
         // 流内 error 事件同样归 failure：避免被后续空收尾记成 success
         if (event.type === 'error') {
           status = 'failure';

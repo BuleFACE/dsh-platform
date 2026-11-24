@@ -48,14 +48,20 @@ function rowToRecord(row: Record<string, unknown>): AuditEventRecord {
 /**
  * 审计写入/查询服务。
  * - 写入失败只记日志、不抛异常（审计降级不阻断主流程）；
- * - 未配置连接池（audit.pg.enabled=false）时记录为 no-op，查询返回空页；
+ * - 未配置连接池（audit.pg.enabled=false）时写入内存环形缓冲，查询可查；
+ * - PG 运行期故障（抖动/断连/冲突）时降级写入有界内存缓冲（降级缓冲），累计失败计数并打 WARN，
+ *   重启前可查；PG 恢复后按序补写回 PG，不静默丢事件；
  * - 所有过滤条件走参数化语句，不拼接用户输入进 SQL 文本。
  */
 @Injectable()
 export class AuditService {
   private readonly logger = new Logger('AuditService');
   private memoryBuffer: AuditEventRecord[] = [];
+  /** PG 写入失败后兜底的降级缓冲（有界环形），PG 恢复后由 backfillDegraded 补写回 PG */
+  private degradedBuffer: AuditEventRecord[] = [];
   private memorySeq = 0;
+  /** PG 写入失败累计次数（可观测计数；不随缓冲淘汰清零） */
+  private degradedFailures = 0;
 
   constructor(
     @Inject(AUDIT_POOL) private readonly pool: PgPoolLike | null,
@@ -70,9 +76,12 @@ export class AuditService {
     return Math.max(1, Number(this.config.audit.memory?.capacity) || 1000);
   }
 
-  private writeMemory(input: AuditEventInput, ts: string): void {
-    const redactKeys = this.config.audit.pg?.redactKeys ?? [];
-    const record: AuditEventRecord = {
+  private redactKeys(): readonly string[] {
+    return this.config.audit.pg?.redactKeys ?? [];
+  }
+
+  private buildRecord(input: AuditEventInput, ts: string): AuditEventRecord {
+    return {
       id: `mem-${++this.memorySeq}`,
       ts,
       actor: input.actor,
@@ -84,46 +93,110 @@ export class AuditService {
       ...(input.requestId ? { requestId: input.requestId } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.latencyMs !== undefined ? { latencyMs: input.latencyMs } : {}),
-      ...(input.payload ? { payload: sanitizeAuditPayload(input.payload, redactKeys) } : {}),
+      ...(input.payload ? { payload: sanitizeAuditPayload(input.payload, this.redactKeys()) } : {}),
     };
-    this.memoryBuffer.push(record);
+  }
+
+  private pushBounded(buffer: AuditEventRecord[], record: AuditEventRecord): void {
+    buffer.push(record);
     const capacity = this.memoryCapacity();
-    if (this.memoryBuffer.length > capacity) {
-      this.memoryBuffer.splice(0, this.memoryBuffer.length - capacity);
+    if (buffer.length > capacity) {
+      buffer.splice(0, buffer.length - capacity);
     }
+  }
+
+  private insertRecord(record: AuditEventRecord): Promise<unknown> {
+    return this.pool!.query(
+      `INSERT INTO audit_events
+         (ts, actor, scope, action, resource_type, resource_id, request_id, session_id, status, latency_ms, payload)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
+      [
+        record.ts,
+        record.actor,
+        record.scope,
+        record.action,
+        record.resourceType ?? null,
+        record.resourceId ?? null,
+        record.requestId ?? null,
+        record.sessionId ?? null,
+        record.status,
+        record.latencyMs ?? null,
+        record.payload ? JSON.stringify(record.payload) : null,
+      ],
+    );
   }
 
   async record(input: AuditEventInput): Promise<void> {
     const ts = input.ts ?? new Date().toISOString();
     if (!this.pool) {
       if (!this.memoryEnabled) return;
-      this.writeMemory(input, ts);
+      this.pushBounded(this.memoryBuffer, this.buildRecord(input, ts));
       return;
     }
     try {
-      await this.pool.query(
-        `INSERT INTO audit_events
-           (ts, actor, scope, action, resource_type, resource_id, request_id, session_id, status, latency_ms, payload)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
-        [
-          ts,
-          input.actor,
-          input.scope,
-          input.action,
-          input.resourceType ?? null,
-          input.resourceId ?? null,
-          input.requestId ?? null,
-          input.sessionId ?? null,
-          input.status,
-          input.latencyMs ?? null,
-          input.payload
-            ? JSON.stringify(sanitizeAuditPayload(input.payload, this.config.audit.pg?.redactKeys ?? []))
-            : null,
-        ],
-      );
+      await this.insertRecord({
+        id: '',
+        ts,
+        actor: input.actor,
+        scope: input.scope,
+        action: input.action,
+        status: input.status,
+        ...(input.resourceType ? { resourceType: input.resourceType } : {}),
+        ...(input.resourceId ? { resourceId: input.resourceId } : {}),
+        ...(input.requestId ? { requestId: input.requestId } : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        ...(input.latencyMs !== undefined ? { latencyMs: input.latencyMs } : {}),
+        ...(input.payload
+          ? { payload: sanitizeAuditPayload(input.payload, this.redactKeys()) }
+          : {}),
+      });
+      // PG 已恢复：把此前降级缓冲的事件按序补写回 PG
+      if (this.degradedBuffer.length > 0) {
+        await this.backfillDegraded();
+      }
     } catch (error) {
-      this.logger.warn(`审计写入降级：${String(error)}`);
+      this.degradedFailures += 1;
+      if (!this.memoryEnabled) {
+        this.logger.warn(
+          `审计写入失败且内存缓冲未启用，事件未能保留（累计失败 ${this.degradedFailures} 次）：${String(error)}`,
+        );
+        return;
+      }
+      this.pushBounded(this.degradedBuffer, this.buildRecord(input, ts));
+      this.logger.warn(
+        `审计 PG 写入失败，已降级写入内存缓冲（累计失败 ${this.degradedFailures} 次，缓冲 ${this.degradedBuffer.length}/${this.memoryCapacity()}，重启前可查，PG 恢复后补写）：${String(error)}`,
+      );
     }
+  }
+
+  /** PG 恢复后把降级缓冲中的事件按序补写回 PG；补写失败的留在缓冲等待下一轮重试。 */
+  async backfillDegraded(): Promise<{ flushed: number; pending: number }> {
+    if (!this.pool || this.degradedBuffer.length === 0) {
+      return { flushed: 0, pending: this.degradedBuffer.length };
+    }
+    let flushed = 0;
+    while (this.degradedBuffer.length > 0) {
+      const record = this.degradedBuffer[0]!;
+      try {
+        await this.insertRecord(record);
+        this.degradedBuffer.shift();
+        flushed += 1;
+      } catch (error) {
+        this.logger.warn(`降级审计事件补写失败（保留在内存缓冲，待下一轮重试）：${String(error)}`);
+        break;
+      }
+    }
+    return { flushed, pending: this.degradedBuffer.length };
+  }
+
+  /** PG 写入失败累计次数（可观测计数）。 */
+  get degradedFailureCount(): number {
+    return this.degradedFailures;
+  }
+
+  /** 当前降级缓冲滞留条数。 */
+  get degradedBufferSize(): number {
+    return this.degradedBuffer.length;
   }
 
   async ingest(events: AuditEventInput[]): Promise<{ accepted: number }> {
@@ -133,22 +206,26 @@ export class AuditService {
     return { accepted: events.length };
   }
 
+  private filterInMemory(items: AuditEventRecord[], q: AuditQuery): AuditEventRecord[] {
+    let list = [...items];
+    if (q.actor) list = list.filter((i) => i.actor === q.actor);
+    if (q.action) list = list.filter((i) => i.action === q.action);
+    if (q.sessionId) list = list.filter((i) => i.sessionId === q.sessionId);
+    if (q.resourceType) list = list.filter((i) => i.resourceType === q.resourceType);
+    if (q.from) list = list.filter((i) => i.ts >= String(q.from));
+    if (q.to) list = list.filter((i) => i.ts <= String(q.to));
+    return list.sort((a, b) => b.ts.localeCompare(a.ts));
+  }
+
   async query(q: AuditQuery): Promise<AuditPage> {
+    const pageSize = Math.min(Math.max(Number(q.pageSize) || 20, 1), 200);
+    const page = Math.max(Number(q.page) || 1, 1);
+    const offset = (page - 1) * pageSize;
+
     if (!this.pool) {
       if (!this.memoryEnabled) return { items: [], total: 0, page: 1, pageSize: 20 };
-      let items = [...this.memoryBuffer];
-      if (q.actor) items = items.filter((i) => i.actor === q.actor);
-      if (q.action) items = items.filter((i) => i.action === q.action);
-      if (q.sessionId) items = items.filter((i) => i.sessionId === q.sessionId);
-      if (q.resourceType) items = items.filter((i) => i.resourceType === q.resourceType);
-      if (q.from) items = items.filter((i) => i.ts >= String(q.from));
-      if (q.to) items = items.filter((i) => i.ts <= String(q.to));
-      items.sort((a, b) => b.ts.localeCompare(a.ts));
-      const total = items.length;
-      const pageSize = Math.min(Math.max(Number(q.pageSize) || 20, 1), 200);
-      const page = Math.max(Number(q.page) || 1, 1);
-      const offset = (page - 1) * pageSize;
-      return { items: items.slice(offset, offset + pageSize), total, page, pageSize };
+      const items = this.filterInMemory(this.memoryBuffer, q);
+      return { items: items.slice(offset, offset + pageSize), total: items.length, page, pageSize };
     }
 
     const conditions: string[] = [];
@@ -173,19 +250,24 @@ export class AuditService {
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
     const countResult = await this.pool.query(`SELECT COUNT(*) AS total FROM audit_events ${where}`, params);
-    const total = Number(countResult.rows[0]?.total ?? 0);
+    const pgTotal = Number(countResult.rows[0]?.total ?? 0);
 
-    const pageSize = Math.min(Math.max(Number(q.pageSize) || 20, 1), 200);
-    const page = Math.max(Number(q.page) || 1, 1);
-    const offset = (page - 1) * pageSize;
     params.push(pageSize, offset);
-
     const listResult = await this.pool.query(
       `SELECT * FROM audit_events ${where} ORDER BY ts DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
       params,
     );
+    const pgItems = listResult.rows.map(rowToRecord);
 
-    return { items: listResult.rows.map(rowToRecord), total, page, pageSize };
+    // 降级缓冲为空：直接返回 PG 分页结果（PG 侧已按 offset/pageSize 切片，不再二次切片）。
+    if (this.degradedBuffer.length === 0) {
+      return { items: pgItems, total: pgTotal, page, pageSize };
+    }
+
+    // 降级缓冲中尚未补写回 PG 的事件一并返回（有界、短暂滞留），保证故障窗口内审计重启前可查。
+    const degraded = this.filterInMemory(this.degradedBuffer, q);
+    const items = [...pgItems, ...degraded].sort((a, b) => b.ts.localeCompare(a.ts));
+    return { items: items.slice(offset, offset + pageSize), total: pgTotal + degraded.length, page, pageSize };
   }
 
   /** 按保留策略清理旧审计；返回清理行数。retentionDays<=0 或未启 PG 时 no-op。 */

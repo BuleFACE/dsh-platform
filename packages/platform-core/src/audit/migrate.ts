@@ -4,7 +4,7 @@
  */
 import { createConfig } from '../config/config.module.js';
 import { createPgPool } from './pg-pool.js';
-import { AUDIT_EVENTS_DDL } from './migrations/schema.js';
+import { AUDIT_EVENTS_DDL, partitionDdl } from './migrations/schema.js';
 
 async function main(): Promise<void> {
   const cfg = createConfig();
@@ -15,7 +15,13 @@ async function main(): Promise<void> {
   const pool = createPgPool(cfg.audit.pg.url, cfg.audit.pg.poolMax);
   try {
     await pool.query(AUDIT_EVENTS_DDL);
-    console.log('audit_events 迁移完成（表 + ts/actor/action 索引，幂等）');
+    // 预建上月 + 当月 + 未来两月分区，避免全部落 default 导致保留清理失效。
+    const base = new Date();
+    for (const offset of [-1, 0, 1, 2]) {
+      const month = new Date(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + offset, 1));
+      await pool.query(partitionDdl(month));
+    }
+    console.log('audit_events 迁移完成（ts 月分区 + default + ts/actor/action 索引，幂等）');
   } finally {
     await pool.end();
   }

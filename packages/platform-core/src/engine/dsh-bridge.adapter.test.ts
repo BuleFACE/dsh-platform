@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Logger } from '@nestjs/common';
 import { createServer, type Server } from 'node:http';
 import { type EngineEvent, type SessionHandle } from '@dsh/shared';
 import { DshBridgeAdapter } from './dsh-bridge.adapter.js';
@@ -427,5 +428,156 @@ describe('DshBridgeAdapter（fake 桥，不联网）', () => {
     expect(calls).toHaveLength(2);
     expect(calls[0]).toMatchObject({ sessionId: handle.sessionId, busy: true });
     expect(calls[1]).toMatchObject({ sessionId: handle.sessionId, busy: false });
+  });
+
+  // ---- CR-003：close 路径 release 必执行、恰好一次、失败不静默 ----
+
+  it('CR-003：桥 DELETE 500 → release 仍恰好调用一次，原始 close 错误保留，释放失败落 error 日志', async () => {
+    let releaseCalls = 0;
+    const resolver: EngineResolver = {
+      kind: 'scheduler',
+      async resolve() {
+        return { engineUrl: bridge500.url };
+      },
+      async release() {
+        releaseCalls += 1;
+        throw new Error('release endpoint down'); // release 失败不得覆盖原始 close 错误
+      },
+      async markBusy() {},
+    };
+    const bridge500 = await startScripted((req) =>
+      req.method === 'POST'
+        ? { status: 200, body: { sessionId: 's-500rel', cwd: '/root' } }
+        : { status: 500, body: { error: { code: 'INTERNAL', message: 'boom' } } },
+    );
+    const adapter = new DshBridgeAdapter(
+      { baseUrl: bridge500.url, timeoutMs: 500, idleTimeoutMs: 100, workspaceRoot: '/workspace', paths: PATHS },
+      resolver,
+    );
+    const handle = await adapter.openSession({ userId: 'u-1' });
+
+    const errorSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    await expect(adapter.closeSession(handle)).rejects.toMatchObject({
+      code: 'ENGINE_UNAVAILABLE',
+      retryable: true,
+    });
+    expect(releaseCalls).toBe(1); // 桥 DELETE 抛错后 release 仍执行，且恰好一次
+    expect(errorSpy).toHaveBeenCalled(); // 释放失败落日志，不许静默
+    errorSpy.mockRestore();
+  });
+
+  it('CR-003：close 成功路径 release 恰好一次；幂等二次关闭不再二次 release', async () => {
+    let releaseCalls = 0;
+    const resolver: EngineResolver = {
+      kind: 'scheduler',
+      async resolve() {
+        return { engineUrl: bridge.url };
+      },
+      async release() {
+        releaseCalls += 1;
+      },
+      async markBusy() {},
+    };
+    const bridge = await start('normal');
+    const adapter = new DshBridgeAdapter(
+      { baseUrl: bridge.url, timeoutMs: 2000, idleTimeoutMs: 100, workspaceRoot: '/workspace', paths: PATHS },
+      resolver,
+    );
+    const handle = await adapter.openSession({ userId: 'u-1' });
+
+    await adapter.closeSession(handle);
+    expect(releaseCalls).toBe(1);
+
+    await expect(adapter.closeSession(handle)).resolves.toBeUndefined();
+    expect(releaseCalls).toBe(1); // 幂等：registry 已摘除，不二次释放
+  });
+
+  // ---- CR-012：平台绑定记录下推桥 + per-turn patch 随 turn 请求下传 ----
+
+  it('CR-012：bindSession → POST /v1/sessions/{sid}/bind，带内部令牌，请求体字段齐全', async () => {
+    const bridge = await startScripted((req) => {
+      if (req.method === 'POST' && req.path === '/v1/sessions') {
+        return { status: 200, body: { sessionId: 's-bind', cwd: '/root' } };
+      }
+      if (req.method === 'POST' && req.path.endsWith('/bind')) {
+        return {
+          status: 200,
+          body: { sessionId: 's-bind', principal: 'u1', patchGeneration: 1, boundAt: new Date().toISOString(), plugins: [] },
+        };
+      }
+      return { status: 404, body: { error: { code: 'NOT_FOUND', message: 'fake 404' } } };
+    });
+    const adapter = new DshBridgeAdapter(
+      {
+        baseUrl: bridge.url,
+        timeoutMs: 500,
+        idleTimeoutMs: 100,
+        workspaceRoot: '/workspace',
+        paths: PATHS,
+        internalToken: 'probe-token-123',
+      },
+      undefined,
+    );
+    const handle = await adapter.openSession({ userId: 'u-1' });
+
+    const entries = [
+      {
+        pluginId: 'p-dsh',
+        fragment: {
+          pluginId: 'p-dsh',
+          fragment: {
+            endpoint: 'mcp-hub',
+            tokenRef: 'mcp:hub:weknora-key',
+            allowedTools: ['search', 'read'],
+            lazy: true,
+            timeout: 5000,
+            nonce: 'abc123nonce',
+            expiresAt: Date.now() + 60_000,
+            principal: 'u1',
+          },
+          signature: 'sig-1',
+        },
+        token: 'dt-xxxx.plaintext',
+        requestedTools: ['search'],
+      },
+    ];
+    await adapter.bindSession!(handle, 'u1', entries);
+
+    const bindReq = bridge.requests.find((r) => r.path.endsWith('/bind'));
+    expect(bindReq?.method).toBe('POST');
+    expect(bindReq?.path).toBe('/v1/sessions/s-bind/bind');
+    expect(bindReq?.headers['x-internal-token']).toBe('probe-token-123');
+
+    const body = bindReq?.body as { principal: string; entries: Array<Record<string, unknown>> };
+    expect(body.principal).toBe('u1');
+    expect(body.entries).toHaveLength(1);
+    const entry = body.entries[0]!;
+    expect(entry.pluginId).toBe('p-dsh');
+    expect(entry.token).toBe('dt-xxxx.plaintext');
+    expect(entry.requestedTools).toEqual(['search']);
+    expect(entry.fragment).toMatchObject({
+      signature: 'sig-1',
+      fragment: { endpoint: 'mcp-hub', tokenRef: 'mcp:hub:weknora-key', principal: 'u1' },
+    });
+  });
+
+  it('CR-012：turn 请求体携带平台合成 patch YAML；无 patch 时不带该字段', async () => {
+    const bridge = await start('normal');
+    const adapter = makeAdapter(bridge);
+    const handle = await adapter.openSession({ userId: 'u-1' });
+
+    const patchYaml = '# dsh per-turn patch · session=s-bind\n- id: mcp-p-dsh\n';
+    await collect(
+      adapter.streamTurn(handle, { messages: [{ role: 'user', content: 'hi' }], patch: patchYaml }),
+    );
+    const turnReq = bridge.requests.find((r) => r.path.endsWith('/turns'));
+    expect(turnReq?.body).toMatchObject({ input: 'hi', patch: patchYaml });
+
+    const second = await start('normal');
+    const adapter2 = makeAdapter(second);
+    const handle2 = await adapter2.openSession({ userId: 'u-1' });
+    await collect(adapter2.streamTurn(handle2, { messages: [{ role: 'user', content: 'hi' }] }));
+    const turnReq2 = second.requests.find((r) => r.path.endsWith('/turns'));
+    expect(turnReq2?.body as Record<string, unknown>).not.toHaveProperty('patch');
   });
 });

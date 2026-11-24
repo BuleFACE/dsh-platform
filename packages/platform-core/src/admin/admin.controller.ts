@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Headers,
+  HttpException,
   Inject,
   NotFoundException,
   Param,
@@ -47,7 +48,7 @@ export class AdminController {
     return this.runtime.snapshot();
   }
 
-  /** 页面一：对单会话强制回收（受控） */
+  /** 页面一：对单会话强制回收（受控）。三态：released 200；local-only 200+显式状态；failed 502。 */
   @Post('admin/runtime/sessions/:sessionId/release')
   async forceRelease(
     @Headers('x-admin-token') token: string | undefined,
@@ -56,7 +57,12 @@ export class AdminController {
   ) {
     this.guard(token);
     const reason = typeof body?.reason === 'string' ? body.reason : undefined;
-    return this.runtime.forceRelease(sessionId, reason);
+    const result = await this.runtime.forceRelease(sessionId, reason);
+    if (result.outcome === 'failed') {
+      // 调度器明确拒绝（4xx）：非 2xx；body 仍带三态明细，前端按失败报错、不清列表。
+      throw new HttpException(result, 502);
+    }
+    return result;
   }
 
   /** 页面三：四库作用域资源台账 + 归属关系（只读） */

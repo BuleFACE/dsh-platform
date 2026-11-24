@@ -87,6 +87,33 @@ export interface TokenUsage {
 
 export type FinishReason = 'stop' | 'tool_calls' | 'length' | 'error' | 'cancelled';
 
+/** 绑定条目下推桥侧的线格式（契约 §3.3 POST /v1/sessions/{sid}/bind entries[]）。 */
+export interface BindPushEntry {
+  pluginId: string;
+  /** 已签名片段（验签/白名单/时效/主体/nonce 由桥侧复核）。 */
+  fragment: SignedFragmentLike;
+  /** 派生令牌明文；仅桥侧本轮校验用，不落记录/不进 patch/不进审计。 */
+  token: string;
+  /** 可选：请求工具子集，参与三级交集校验。 */
+  requestedTools?: string[];
+}
+
+/** 片段结构透传契约；平台侧 `SignedFragment` 形状与此一致，shared 不反向依赖 mcp 模块。 */
+export interface SignedFragmentLike {
+  pluginId: string;
+  fragment: {
+    endpoint: string;
+    tokenRef: string;
+    allowedTools: string[];
+    lazy: boolean;
+    timeout: number;
+    nonce: string;
+    expiresAt: number;
+    principal: string;
+  };
+  signature: string;
+}
+
 /** 原语 3：stream —— 一次对话轮次的输入 */
 export interface TurnRequest {
   turnId?: TurnId;
@@ -94,6 +121,11 @@ export interface TurnRequest {
   tools?: ToolDefinition[];
   maxTokens?: number;
   temperature?: number;
+  /**
+   * 当轮合成的会话级 patch YAML（mcp/patch-synth 产物）；有绑定记录时由会话服务合成后透传，
+   * 适配器随 turn 请求下传桥。未绑定/合成失败时缺省，桥回退静态 base patch（契约 §4.3）。
+   */
+  patch?: string;
 }
 
 /** 原语 5：event —— 引擎回流给平台的统一事件流 */
@@ -157,6 +189,12 @@ export interface EngineAdapter {
   openSession(request: SessionOpenRequest): Promise<SessionHandle>;
 
   closeSession(handle: SessionHandle, reason?: string): Promise<void>;
+
+  /**
+   * 可选：把平台侧绑定记录下推引擎桥（POST /v1/sessions/{sid}/bind，契约 §3.3）。
+   * 不支持绑定推送的适配器（如 mock）可不实现；实现方负责桥侧非 2xx 归因与日志。
+   */
+  bindSession?(handle: SessionHandle, principal: string, entries: BindPushEntry[]): Promise<void>;
 
   /**
    * 一次对话轮次；可选 `signal` 由调用方（facade）在客户端断连时 abort，

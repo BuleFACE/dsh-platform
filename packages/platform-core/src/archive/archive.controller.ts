@@ -1,15 +1,20 @@
 import {
   BadRequestException,
   Controller,
+  Get,
   Headers,
   HttpCode,
   Inject,
+  NotFoundException,
+  Param,
   Post,
+  Res,
   UnauthorizedException,
   Body,
 } from '@nestjs/common';
 import { timingSafeEqual } from 'node:crypto';
 import type { ArchiveArtifactRef } from './archive.types.js';
+import { SESSION_ID_RE } from './archive.types.js';
 import { WorkspaceArchiveService } from './workspace-archive.service.js';
 import { ARCHIVE_INTERNAL_TOKEN } from './archive.tokens.js';
 
@@ -21,6 +26,11 @@ import { ARCHIVE_INTERNAL_TOKEN } from './archive.tokens.js';
  *
  * 鉴权：X-Internal-Token；token 未配置（占位）时 local 放行，非 local 由部署层注入。
  */
+interface ByteResponse {
+  setHeader(name: string, value: string): void;
+  end(body?: Buffer): void;
+}
+
 @Controller('internal/workspace')
 export class ArchiveController {
   constructor(
@@ -91,5 +101,40 @@ export class ArchiveController {
     }
     const data = Buffer.from(body.dataBase64, 'base64');
     return this.service.uploadArtifact(sessionId, relPath, data);
+  }
+
+  /** 列出会话产物元数据（门户消息挂载产物清单用）。 */
+  @Get('artifacts/:sessionId')
+  async listArtifacts(
+    @Headers('x-internal-token') token: string | undefined,
+    @Param('sessionId') sessionId: string,
+  ) {
+    this.assertToken(token);
+    if (!SESSION_ID_RE.test(sessionId)) {
+      throw new BadRequestException('sessionId 非法');
+    }
+    return this.service.listArtifacts(sessionId);
+  }
+
+  /** 按内容寻址下载产物字节；不存在返回 404。 */
+  @Get('artifacts/:sessionId/:checksum')
+  async downloadArtifact(
+    @Headers('x-internal-token') token: string | undefined,
+    @Param('sessionId') sessionId: string,
+    @Param('checksum') checksum: string,
+    @Res() res: ByteResponse,
+  ): Promise<void> {
+    this.assertToken(token);
+    if (!SESSION_ID_RE.test(sessionId) || !/^[a-f0-9]{64}$/u.test(checksum)) {
+      throw new BadRequestException('sessionId 或 checksum 非法');
+    }
+    const data = await this.service.readArtifact(sessionId, checksum);
+    if (!data) {
+      throw new NotFoundException('产物不存在或已被清理');
+    }
+    res.setHeader('content-type', 'application/octet-stream');
+    res.setHeader('content-length', String(data.length));
+    res.setHeader('content-disposition', `attachment; filename="${checksum}"`);
+    res.end(data);
   }
 }

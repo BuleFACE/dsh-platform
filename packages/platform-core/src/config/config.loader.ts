@@ -94,6 +94,8 @@ export interface PlatformConfig {
       url: string;
       poolMax: number;
       retentionDays: number;
+      /** 进程内保留清理定时间隔（小时）；0=关闭进程内定时，由 k8s CronJob 承担 */
+      pruneIntervalHours: number;
       partitionByMonth: boolean;
       redactKeys: string[];
     };
@@ -104,6 +106,8 @@ export interface PlatformConfig {
     ingestToken: string;
     adminToken: string;
     allowNoAuth: boolean;
+    /** 逃生舱：非 local 环境未配审计 PG 时是否允许以内存缓冲启动；默认 false（拒绝启动） */
+    allowMemoryWithoutPg: boolean;
     warnings: string[];
   };
 }
@@ -450,6 +454,11 @@ function validate(cfg: Plain): PlatformConfig {
   const auditPgUrl = String(lookup(auditPgRaw, 'url') ?? '');
   const auditPgPoolMax = positiveInt(lookup(auditPgRaw, 'poolMax'), 5, 'audit.pg.poolMax');
   const auditRetentionDays = nonNegativeInt(lookup(auditPgRaw, 'retentionDays'), 0, 'audit.pg.retentionDays');
+  const auditPruneIntervalHours = nonNegativeInt(
+    lookup(auditPgRaw, 'pruneIntervalHours'),
+    24,
+    'audit.pg.pruneIntervalHours',
+  );
   const auditPartitionByMonth = Boolean(lookup(auditPgRaw, 'partitionByMonth') ?? true);
   const auditRedactKeys = nonEmptyStringArray(
     lookup(auditPgRaw, 'redactKeys'),
@@ -465,6 +474,7 @@ function validate(cfg: Plain): PlatformConfig {
   const ingestToken = String(lookup(auditRaw, 'ingestToken') ?? '');
   const adminToken = String(lookup(auditRaw, 'adminToken') ?? '');
   const allowNoAuth = Boolean(lookup(auditRaw, 'allowNoAuth') ?? false);
+  const allowMemoryWithoutPg = Boolean(lookup(auditRaw, 'allowMemoryWithoutPg') ?? false);
   const envName = String(lookup(cfg.app, 'env') ?? 'base');
   const schedulerToken = String(lookup(cfg.engine, 'schedulerToken') ?? '');
   if (envName !== 'local') {
@@ -473,6 +483,16 @@ function validate(cfg: Plain): PlatformConfig {
     }
     if (!fourlibPgUrl.trim()) {
       throw new ConfigError('fourlib.pg.url 为空；非 local 环境必须注入四库 PG 连接串（环境变量 DSH__FOURLIB__PG__URL）');
+    }
+    // 审计 PG 守卫：非 local 未启用审计 PG（或启用但 url 为空）必须 fail-fast 拒启，
+    // 避免带内存缓冲上线、重启丢审计；显式逃生舱 allowMemoryWithoutPg=true 仅限内网联调。
+    if (!auditPgEnabled && !allowMemoryWithoutPg) {
+      throw new ConfigError(
+        'audit.pg 未启用；非 local 环境必须配置审计 PG 持久化（DSH__AUDIT__PG__ENABLED=true + DSH__AUDIT__PG__URL），或显式设置 audit.allowMemoryWithoutPg=true 逃生舱（仅限内网联调，禁止生产开启）',
+      );
+    }
+    if (auditPgEnabled && !auditPgUrl.trim()) {
+      throw new ConfigError('audit.pg.enabled=true 但 url 为空；非 local 环境必须注入审计 PG 连接串（环境变量 DSH__AUDIT__PG__URL）');
     }
   }
   const auditMissing: string[] = [];
@@ -493,6 +513,11 @@ function validate(cfg: Plain): PlatformConfig {
   if (!auditPgEnabled && auditMemoryEnabled) {
     auditWarnings.push(
       'audit.pg 未启用，审计写入内存环形缓冲（重启即失）；生产/非 local 环境必须启用 audit.pg 持久化',
+    );
+  }
+  if (!auditPgEnabled && envName !== 'local' && allowMemoryWithoutPg) {
+    auditWarnings.push(
+      'audit.allowMemoryWithoutPg=true 显式放行非 local 内存降级；重启即失，仅限内网联调，禁止生产开启',
     );
   }
 
@@ -594,6 +619,7 @@ function validate(cfg: Plain): PlatformConfig {
         url: auditPgUrl,
         poolMax: auditPgPoolMax,
         retentionDays: auditRetentionDays,
+        pruneIntervalHours: auditPruneIntervalHours,
         partitionByMonth: auditPartitionByMonth,
         redactKeys: auditRedactKeys,
       },
@@ -604,6 +630,7 @@ function validate(cfg: Plain): PlatformConfig {
       ingestToken,
       adminToken,
       allowNoAuth,
+      allowMemoryWithoutPg,
       warnings: auditWarnings,
     },
   };

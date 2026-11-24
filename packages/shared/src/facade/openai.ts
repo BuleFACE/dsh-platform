@@ -38,6 +38,8 @@ export interface ChatCompletionRequest {
   user?: string;
   max_tokens?: number;
   temperature?: number;
+  /** 可选会话 id 提示（仅幂等重放/探针关联用；主体仍由服务端派生）。 */
+  sessionId?: string;
 }
 
 /** OpenAI chat.completion.chunk 的字段子集（够 LibreChat 渲染即可） */
@@ -76,6 +78,14 @@ export interface ChatCompletionChunk {
  */
 export type ToolCallMode = 'passthrough' | 'suppress';
 
+/** 门户消息挂载的产物条目（平台存档侧回传，shared 不反向依赖 platform-core）。 */
+export interface FacadeArtifactMeta {
+  relPath: string;
+  checksum: string;
+  size: number;
+  ref: string;
+}
+
 export interface PipeOptions {
   /** 生成 chunk id 前缀，便于日志关联 */
   idPrefix?: string;
@@ -87,6 +97,8 @@ export interface PipeOptions {
   annotateSuppressedTools?: boolean;
   /** 客户端断连信号；abort 后不再向 sink 补发 error 帧 / finish / [DONE] */
   signal?: AbortSignal;
+  /** 本轮会话已回传的 out/ 产物清单；在收尾帧前以附件段落挂到助手消息 */
+  artifacts?: FacadeArtifactMeta[];
 }
 
 export function buildModelList(models: FacadeModelCard[], owner = 'dsh'): OpenAIModelList {
@@ -249,6 +261,13 @@ export async function pipeChatCompletion(
         ) {
           const names = [...new Set(suppressedToolNames)].join('、');
           emit({ content: `\n（引擎内部执行工具：${names}）` });
+        }
+        const artifacts = options.artifacts ?? [];
+        if (artifacts.length > 0) {
+          const lines = artifacts.map(
+            (a) => `- ${a.relPath}（${a.size} B，sha256:${a.checksum.slice(0, 12)}）`,
+          );
+          emit({ content: `\n\n📎 本轮产物：\n${lines.join('\n')}` });
         }
         emit({}, finish, mapUsage(event.usage));
         break;

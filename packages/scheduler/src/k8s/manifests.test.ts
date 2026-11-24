@@ -41,3 +41,31 @@ describe('warmpool 清单：workspace emptyDir 双份对齐', () => {
     expect(mounts).toContainEqual({ name: 'workspace', mountPath: '/workspace' });
   });
 });
+
+describe('warmpool 清单：livenessProbe（CR-009）', () => {
+  const EXPECTED_LIVENESS = {
+    httpGet: { path: '/healthz', port: 8100 },
+    initialDelaySeconds: 20,
+    periodSeconds: 10,
+    timeoutSeconds: 3,
+    failureThreshold: 3,
+  };
+
+  it('生成的 Deployment 模板容器含 livenessProbe', () => {
+    const manifest = deploymentManifest('dsh-engine', SPEC);
+    const podSpec = (manifest.spec as Record<string, unknown>).template as Record<string, unknown>;
+    const spec = podSpec.spec as Record<string, unknown>;
+    const container = (spec.containers as Array<Record<string, unknown>>)[0];
+
+    expect(container.livenessProbe).toEqual(EXPECTED_LIVENESS);
+  });
+
+  it('deploy 基线 yaml 与模板一致：含 livenessProbe', () => {
+    const yamlPath = path.resolve(__dirname, '../../../../deploy/scheduler/warmpool-deployment.yaml');
+    const parsed = parseYaml(readFileSync(yamlPath, 'utf8'));
+    const spec = parsed.spec.template.spec;
+    const container = spec.containers[0];
+
+    expect(container.livenessProbe).toEqual(EXPECTED_LIVENESS);
+  });
+});

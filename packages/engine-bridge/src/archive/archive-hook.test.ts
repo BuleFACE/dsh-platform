@@ -31,7 +31,7 @@ class StubHook implements ArchiveHook {
   }
 }
 
-const BRIDGE_TOKEN = 'bridge-internal-secret';
+const BRIDGE_TOKEN = '<BRIDGE_TOKEN>';
 
 function makeConfig(workspaceRoot: string): BridgeConfig {
   return {

@@ -5,6 +5,7 @@ import type { PlatformConfig } from '../config/config.loader.js';
 import { AuditInterceptor } from './audit.interceptor.js';
 import { AuditController } from './audit.controller.js';
 import { AuditService, AUDIT_POOL } from './audit.service.js';
+import { AuditPruneScheduler } from './audit-prune.scheduler.js';
 import { createPgPool, type PgPoolLike } from './pg-pool.js';
 
 @Global()
@@ -17,6 +18,7 @@ import { createPgPool, type PgPoolLike } from './pg-pool.js';
         cfg.audit.pg.enabled ? createPgPool(cfg.audit.pg.url, cfg.audit.pg.poolMax) : null,
     },
     AuditService,
+    AuditPruneScheduler,
     { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
   ],
   controllers: [AuditController],

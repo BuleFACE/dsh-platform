@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type {
+  ArchiveArtifactMeta,
   ArchiveArtifactRef,
   ArchiveFileEntry,
   ArchiveManifest,
@@ -205,10 +206,39 @@ export class MinioArchiveStore implements ArchiveStore {
     return report;
   }
 
-  /** 读取产物字节（E2E/内部核对用；不在 {@link ArchiveStore} 端口上）。不存在返回 null。 */
+  /** 读取产物字节；不存在返回 null。 */
   async readArtifact(sessionId: string, checksum: string): Promise<Buffer | null> {
     this.assertSessionId(sessionId);
+    if (!/^[a-f0-9]{64}$/u.test(checksum)) return null;
     return this.client.getObject(this.artifactKey(sessionId, checksum));
+  }
+
+  async listArtifacts(sessionId: string): Promise<ArchiveArtifactMeta[]> {
+    this.assertSessionId(sessionId);
+    const prefix = `${this.prefix}artifacts/${sessionId}/`;
+    const keys = await this.client.listKeys(prefix);
+    const metas: ArchiveArtifactMeta[] = [];
+    for (const key of keys) {
+      if (!key.endsWith('.meta.json')) continue;
+      const metaBuf = await this.client.getObject(key);
+      if (!metaBuf) continue;
+      try {
+        const meta = JSON.parse(metaBuf.toString('utf8')) as {
+          relPath: string;
+          checksum: string;
+          size: number;
+        };
+        metas.push({
+          relPath: meta.relPath,
+          checksum: meta.checksum,
+          size: meta.size,
+          ref: `s3://${this.bucket}/${this.artifactKey(sessionId, meta.checksum)}`,
+        });
+      } catch {
+        continue;
+      }
+    }
+    return metas;
   }
 
   // --------------------------------------------------------------- internal

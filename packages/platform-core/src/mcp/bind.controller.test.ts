@@ -2,14 +2,17 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { EngineAdapter, SessionHandle } from '@dsh/shared';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { BindError, BindService } from './bind-service.js';
-import type { SessionBindRecord } from './bind.js';
+import type { BindRequestEntry, SessionBindRecord } from './bind.js';
 import { BindController } from './bind.controller.js';
+import type { SessionService } from '../session/session.service.js';
 
 const INTERNAL_TOKEN = 'internal-secret-123';
 
@@ -94,5 +97,74 @@ describe('BindController 鉴权与错误映射', () => {
       makeService({ getRecord: () => undefined }),
     );
     expect(() => missing.inspect(INTERNAL_TOKEN, 's-404')).toThrow(NotFoundException);
+  });
+
+  it('CR-012：本地绑定成功后下推桥，bindSession 收到 principal 与原始 entries', async () => {
+    const handle: SessionHandle = {
+      sessionId: 's-1',
+      engineRef: 'mock://s-1',
+      userId: 'u1',
+      status: 'ready',
+      createdAt: new Date().toISOString(),
+    };
+    const pushed: Array<{ principal: string; entries: BindRequestEntry[] }> = [];
+    const adapter = {
+      async bindSession(_h: SessionHandle, principal: string, entries: BindRequestEntry[]) {
+        pushed.push({ principal, entries });
+      },
+    } as unknown as EngineAdapter;
+    const sessions = { getHandle: () => handle } as unknown as SessionService;
+    const controller = new BindController(makeConfig(), makeService(), sessions, adapter);
+
+    const entries: BindRequestEntry[] = [
+      {
+        pluginId: 'p-dsh',
+        fragment: {
+          pluginId: 'p-dsh',
+          fragment: {
+            endpoint: 'mcp-hub',
+            tokenRef: 'mcp:hub:weknora-key',
+            allowedTools: ['read'],
+            lazy: true,
+            timeout: 5000,
+            nonce: 'n1',
+            expiresAt: Date.now() + 60_000,
+            principal: 'u1',
+          },
+          signature: 'sig',
+        },
+        token: 'dt-1',
+        requestedTools: ['search'],
+      },
+    ];
+    const body = await controller.bind(INTERNAL_TOKEN, 's-1', { principal: 'u1', entries });
+
+    expect(body.sessionId).toBe('s-1');
+    expect(pushed).toHaveLength(1);
+    expect(pushed[0]?.principal).toBe('u1');
+    expect(pushed[0]?.entries).toBe(entries);
+  });
+
+  it('CR-012：桥推送失败不阻断本地绑定响应，落 error 日志不静默', async () => {
+    const handle: SessionHandle = {
+      sessionId: 's-1',
+      engineRef: 'mock://s-1',
+      userId: 'u1',
+      status: 'ready',
+      createdAt: new Date().toISOString(),
+    };
+    const adapter = {
+      async bindSession() {
+        throw new Error('bridge 500');
+      },
+    } as unknown as EngineAdapter;
+    const sessions = { getHandle: () => handle } as unknown as SessionService;
+    const controller = new BindController(makeConfig(), makeService(), sessions, adapter);
+
+    const errorSpy = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const body = await controller.bind(INTERNAL_TOKEN, 's-1', { principal: 'u1', entries: [] });
+    expect(body.patchGeneration).toBe(1); // 本地记录仍返回成功
+    expect(errorSpy).toHaveBeenCalled();
+    errorSpy.mockRestore();
   });
 });

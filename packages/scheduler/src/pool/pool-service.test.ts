@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { StateStore } from '../store/state-store.js';
 import { AuditLog } from '../audit/audit-log.js';
-import { PoolService, PoolQueueFullError } from './pool-service.js';
+import { PoolService, PoolQueueFullError, RestorePendingError } from './pool-service.js';
+import { RestoreLatch } from '../archive/restore-latch.js';
 import type { SchedulerConfig } from '../config/types.js';
 import { MockK8s, makeConfig, makePod, seedPool } from '../test-helpers.js';
 import { podServiceName, podSuffix } from '../k8s/client.js';
@@ -388,7 +389,249 @@ describe('驱逐残留不进视图/不探活', () => {
     expect(store.getInstance(evicted.name)).toBeUndefined();
     expect(store.getInstance(succeeded.name)).toBeUndefined();
   });
+});
 
+describe('项9：全局并发上限（跨会话 Pod 总并发）', () => {
+  it('全局上限满额后，即使仍有空闲实例也排队 429；status 暴露 active/busy/queued/globalMax', async () => {
+    const mock = new MockK8s();
+    const config = makeConfig();
+    config.sessionPod.globalMaxSessions = 2;
+    config.warmPool.min = 0;
+    config.warmPool.size = 4;
+    config.warmPool.max = 8;
+    mock.deploymentReplicas = 4;
+    mock.deploymentReady = 4;
+    const { pool, store } = buildPool(config, mock);
+    await seedPool(pool, mock, [
+      makePod('warmpool-a-11111'),
+      makePod('warmpool-b-22222'),
+      makePod('warmpool-c-33333'),
+      makePod('warmpool-d-44444'),
+    ]);
+
+    await pool.allocate('sid-1', undefined, 'u1');
+    await pool.allocate('sid-2', undefined, 'u2');
+    // 第 3 个：虽有空闲实例 C/D，但触达全局硬上限 → 排队 429
+    await expect(pool.allocate('sid-3', undefined, 'u3')).rejects.toBeInstanceOf(PoolQueueFullError);
+
+    const status = pool.status();
+    expect(status.pool.active).toBe(2);
+    expect(status.pool.globalMax).toBe(2);
+    expect(status.pool.queued).toBe(1);
+    // 空闲实例仍在池内，只是全局上限挡住新会话
+    expect(store.listInstances().filter((i) => i.sessions.length === 0)).toHaveLength(2);
+  });
+
+  it('全局计数随状态段持久化：调度器重启重载后仍守住上限', async () => {
+    const mock = new MockK8s();
+    const config = makeConfig();
+    config.sessionPod.globalMaxSessions = 1;
+    const store1 = new StateStore(config.k8s.statePath);
+    const audit1 = new AuditLog('');
+    const pool1 = new PoolService({ config, k8s: mock, store: store1, audit: audit1 });
+    await seedPool(pool1, mock, [makePod('warmpool-a-11111'), makePod('warmpool-b-22222')]);
+    await pool1.allocate('sid-1', undefined, 'u1');
+    store1.persist();
+
+    // 模拟调度器重启：新 store 从状态文件重载，新 PoolService
+    const store2 = new StateStore(config.k8s.statePath);
+    store2.load();
+    const audit2 = new AuditLog('');
+    const pool2 = new PoolService({ config, k8s: mock, store: store2, audit: audit2 });
+    await pool2.reconcile();
+
+    // 重载后活跃会话仍计入全局上限，第二会话排队
+    await expect(pool2.allocate('sid-2', undefined, 'u2')).rejects.toBeInstanceOf(PoolQueueFullError);
+    expect(store2.getQueued('sid-2')).toBeDefined();
+    expect(pool2.status().pool.active).toBe(1);
+  });
+});
+
+describe('项9：对账循环驱动水位扩缩（2↔8）', () => {
+  it('高压对账触发扩容 2→4；排空后连续低压观测缩容回到基线 2', async () => {
+    const mock = new MockK8s();
+    const config = makeConfig();
+    config.warmPool.min = 2;
+    config.warmPool.size = 2;
+    config.warmPool.max = 8;
+    config.autoscaler.scaleUpStep = 2;
+    config.autoscaler.scaleDownStep = 1;
+    config.autoscaler.scaleDownStreak = 2;
+    config.autoscaler.scaleUpCooldownSeconds = 0;
+    config.autoscaler.scaleDownCooldownSeconds = 0;
+    mock.deploymentReplicas = 2;
+    mock.deploymentReady = 2;
+    const { pool, store, audit } = buildPool(config, mock);
+    await seedPool(pool, mock, [makePod('warmpool-a-11111'), makePod('warmpool-b-22222')]);
+
+    // 占满 2 实例，再压一个排队会话 → 高压
+    await pool.allocate('sid-1', undefined, 'u1');
+    await pool.allocate('sid-2', undefined, 'u2');
+    await expect(pool.allocate('sid-3', undefined, 'u3')).rejects.toBeInstanceOf(PoolQueueFullError);
+
+    await pool.reconcile();
+    expect(mock.scaled.some(([, r]) => r === 4)).toBe(true);
+    expect(audit.list().some((e) => e.type === 'autoscaler-scale-up')).toBe(true);
+    expect(pool.status().pool.desiredReplicas).toBe(4);
+    expect(pool.status().pool.autoscaler.action).toBe('scale-up');
+
+    // 排空全部会话（含排队出队的 sid-3）
+    pool.release('sid-1');
+    pool.release('sid-2');
+    const sid3 = store.getSession('sid-3');
+    if (sid3) pool.release('sid-3');
+
+    // 缩容防抖 2 轮：第 1 轮 hold 累计低压（不缩），第 2 轮缩 4→3；再一轮 3→2
+    await pool.reconcile();
+    expect(audit.list().some((e) => e.type === 'autoscaler-scale-down')).toBe(false);
+    await pool.reconcile();
+    expect(mock.scaled.some(([, r]) => r === 3)).toBe(true);
+    await pool.reconcile();
+    expect(mock.scaled.some(([, r]) => r === 2)).toBe(true);
+    expect(pool.status().pool.desiredReplicas).toBe(2);
+  });
+
+  it('扩容出新实例后，对账兜底把排队会话自动出队（无需下一个新请求触发）', async () => {
+    const mock = new MockK8s();
+    const config = makeConfig();
+    config.warmPool.min = 2;
+    config.warmPool.size = 2;
+    config.warmPool.max = 8;
+    mock.deploymentReplicas = 2;
+    mock.deploymentReady = 2;
+    const { pool, store, audit } = buildPool(config, mock);
+    const podA = makePod('warmpool-a-11111');
+    const podB = makePod('warmpool-b-22222');
+    await seedPool(pool, mock, [podA, podB]);
+
+    await pool.allocate('sid-1', undefined, 'u1');
+    await pool.allocate('sid-2', undefined, 'u2');
+    await expect(pool.allocate('sid-3', undefined, 'u3')).rejects.toBeInstanceOf(PoolQueueFullError);
+    expect(store.getQueued('sid-3')).toBeDefined();
+
+    // 扩容后新实例 C 进入集群视图；探活通过后标记 healthy
+    const podC = makePod('warmpool-c-33333');
+    mock.pods = [podA, podB, podC];
+    mock.services.push({ name: podServiceName(podC.name), nodePort: 30002, selector: {} });
+    await pool.reconcile();
+    const instC = store.getInstance(podC.name);
+    expect(instC).toBeDefined();
+    instC!.healthy = true;
+
+    // 再一轮对账：兜底出队把 sid-3 绑到 C，全程没有再调用 allocate
+    await pool.reconcile();
+    expect(store.getQueued('sid-3')).toBeUndefined();
+    const sess3 = store.getSession('sid-3');
+    expect(sess3?.pod).toBe(podC.name);
+    expect(audit.list().some((e) => e.type === 'dequeue')).toBe(true);
+  });
+
+  it('扩容冷却期内重复高压不二次扩容（对账防抖/冷却落地到 k8s 调用）', async () => {
+    let now = 1_700_000_000_000;
+    const clock = () => now;
+    const mock = new MockK8s();
+    const config = makeConfig();
+    config.warmPool.min = 2;
+    config.warmPool.size = 2;
+    config.warmPool.max = 8;
+    config.autoscaler.scaleUpCooldownSeconds = 30;
+    config.autoscaler.scaleUpStep = 2;
+    mock.deploymentReplicas = 2;
+    const { pool } = buildPool(config, mock, clock);
+    await seedPool(pool, mock, [makePod('warmpool-a-11111'), makePod('warmpool-b-22222')]);
+
+    await pool.allocate('sid-1', undefined, 'u1');
+    await pool.allocate('sid-2', undefined, 'u2');
+    await expect(pool.allocate('sid-3', undefined, 'u3')).rejects.toBeInstanceOf(PoolQueueFullError);
+
+    await pool.reconcile();
+    const scalesAfterFirst = mock.scaled.length;
+    now += 10_000; // 冷却 30s 内
+    await pool.reconcile();
+    expect(mock.scaled.length).toBe(scalesAfterFirst); // 冷却内不重复 scale
+    expect(pool.status().pool.autoscaler.action).toBe('hold');
+  });
+});
+
+describe('项9：降冷唤醒状态恢复', () => {
+  function bootStore(config: SchedulerConfig) {
+    const store = new StateStore(config.k8s.statePath);
+    store.load();
+    const latch = new RestoreLatch({ persistence: store, onPersist: () => store.persist() });
+    const audit = new AuditLog('');
+    return { store, latch, audit };
+  }
+
+  it('调度器重启后粘滞返回，工作区代次/归档状态/归属用户不丢', async () => {
+    const mock = new MockK8s();
+    const config = makeConfig();
+    const first = bootStore(config);
+    const pool1 = new PoolService({ config, k8s: mock, store: first.store, audit: first.audit, latch: first.latch });
+    await seedPool(pool1, mock, [makePod('warmpool-a-11111')]);
+    first.latch.markRestored('sid-1', 'generation-7');
+    const r1 = await pool1.allocate('sid-1', undefined, 'u1');
+    expect(r1.workspaceGeneration).toBe('generation-7');
+    first.store.persist();
+
+    // 模拟调度器冷启动：全新 store/latch/pool 从状态文件重建
+    const second = bootStore(config);
+    const pool2 = new PoolService({ config, k8s: mock, store: second.store, audit: second.audit, latch: second.latch });
+    await pool2.reconcile();
+
+    const r2 = await pool2.allocate('sid-1');
+    expect(r2.created).toBe(false);
+    expect(r2.pod).toBe(r1.pod);
+    expect(r2.workspaceGeneration).toBe('generation-7');
+    const sess = second.store.getSession('sid-1');
+    expect(sess?.userId).toBe('u1');
+    expect(sess?.archiveStatus).toBe('ok');
+  });
+
+  it('旧实例 draining/不可用后迁移到新实例，工作区代次/归档状态/用户随会话记录保留', async () => {
+    const mock = new MockK8s();
+    const config = makeConfig();
+    const first = bootStore(config);
+    const pool1 = new PoolService({ config, k8s: mock, store: first.store, audit: first.audit, latch: first.latch });
+    await seedPool(pool1, mock, [makePod('warmpool-a-11111'), makePod('warmpool-b-22222')]);
+    first.latch.markRestored('sid-1', 'generation-3');
+    await pool1.allocate('sid-1', undefined, 'u1');
+    first.store.persist();
+
+    // 冷启动：旧实例 A 已标 draining（旧模板/摘除），会话记录仍在调度器状态盘上
+    mock.pods = [
+      makePod('warmpool-a-11111', { 'dsh/scheduler-draining': 'true' }),
+      makePod('warmpool-b-22222'),
+    ];
+    const second = bootStore(config);
+    const pool2 = new PoolService({ config, k8s: mock, store: second.store, audit: second.audit, latch: second.latch });
+    await pool2.reconcile();
+
+    const r2 = await pool2.allocate('sid-1');
+    expect(r2.pod).toBe('warmpool-b-22222');
+    expect(r2.created).toBe(true);
+    expect(r2.workspaceGeneration).toBe('generation-3');
+    const sess = second.store.getSession('sid-1');
+    expect(sess?.archiveStatus).toBe('ok');
+    expect(sess?.userId).toBe('u1');
+  });
+
+  it('pending 门闩跨重启仍阻塞 allocate：恢复未完成不放行到空工作区', async () => {
+    const mock = new MockK8s();
+    const config = makeConfig();
+    const first = bootStore(config);
+    first.latch.markRestoring('sid-pending');
+    first.store.persist();
+
+    const second = bootStore(config);
+    const pool2 = new PoolService({ config, k8s: mock, store: second.store, audit: second.audit, latch: second.latch });
+    await seedPool(pool2, mock, [makePod('warmpool-a-11111')]);
+
+    await expect(pool2.allocate('sid-pending')).rejects.toBeInstanceOf(RestorePendingError);
+    expect(second.latch.isPending('sid-pending')).toBe(true);
+  });
+});
+
+describe('驱逐残留不进视图/不探活', () => {
   it('已不在存活集合的残留实例不被串行探活', async () => {
     const mock = new MockK8s();
     const config = makeConfig();

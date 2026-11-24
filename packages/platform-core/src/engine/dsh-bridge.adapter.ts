@@ -3,6 +3,7 @@ import {
   EngineError,
   normalizeBridgeEvent,
   createBridgeStreamState,
+  type BindPushEntry,
   type EngineAdapter,
   type EngineCapabilities,
   type EngineEvent,
@@ -17,6 +18,8 @@ export interface DshBridgePaths {
   openSession: string;
   stream: string;
   closeSession: string;
+  /** 绑定推送路径（契约 §3.3）；缺省 `/v1/sessions/:id/bind`。 */
+  bind?: string;
 }
 
 export interface DshBridgeAdapterConfig {
@@ -25,6 +28,8 @@ export interface DshBridgeAdapterConfig {
   idleTimeoutMs: number;
   workspaceRoot: string;
   paths: DshBridgePaths;
+  /** 桥内部端点令牌（X-Internal-Token）；与平台 archive.internalToken 同源注入，不新造鉴权。 */
+  internalToken?: string;
 }
 
 interface RegistryEntry {
@@ -75,13 +80,18 @@ export class DshBridgeAdapter implements EngineAdapter {
     return new URL(rendered, base.endsWith('/') ? base : `${base}/`).toString();
   }
 
+  /** 内部端点鉴权头；令牌未配置时不带（桥侧 fail-closed 401，不在适配器内伪造）。 */
+  private internalHeaders(): Record<string, string> {
+    return this.config.internalToken ? { 'x-internal-token': this.config.internalToken } : {};
+  }
+
   private async requestJson<T>(engineUrl: string, method: string, path: string, body?: unknown, id?: string): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
     try {
       const res = await fetch(this.url(engineUrl, path, id), {
         method,
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        headers: { 'content-type': 'application/json', accept: 'application/json', ...this.internalHeaders() },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         signal: controller.signal,
       });
@@ -131,7 +141,13 @@ export class DshBridgeAdapter implements EngineAdapter {
       // BLK-10：resolve 已成功分配实例，但桥 open 非 2xx → best-effort release 恰好一次，
       // 释放失败不覆盖原始 open 错误；registry 未登记（成功才 set），无需回滚条目。
       if (this.resolver) {
-        await this.resolver.release(sessionId).catch(() => undefined);
+        try {
+          await this.resolver.release(sessionId);
+        } catch (releaseError) {
+          this.logger.error(
+            `open 会话 ${sessionId} 失败后调度器槽位回收失败：${releaseError instanceof Error ? releaseError.message : String(releaseError)}`,
+          );
+        }
       }
       throw openError;
     }
@@ -149,20 +165,55 @@ export class DshBridgeAdapter implements EngineAdapter {
     };
   }
 
+  /**
+   * CR-012：平台绑定记录下推桥（契约 §3.3 `POST /v1/sessions/{sid}/bind`）。
+   * 条目原样透传（已签名片段 + 派生令牌明文 + requestedTools），桥侧复核验签 / 时效 / 主体 /
+   * 白名单 / nonce / 三级交集；明文令牌不落平台记录、不进 patch、不进审计。
+   * 内部令牌取自适配器配置（与平台 archive.internalToken 同源注入，不新造鉴权）。
+   */
+  async bindSession(handle: SessionHandle, principal: string, entries: BindPushEntry[]): Promise<void> {
+    const entry = this.registry.get(handle.sessionId);
+    if (!entry) {
+      throw new EngineError('SESSION_CLOSED', `会话 ${handle.sessionId} 已关闭，无法推送绑定`, false);
+    }
+    await this.requestJson(
+      entry.engineUrl,
+      'POST',
+      this.config.paths.bind ?? '/v1/sessions/:id/bind',
+      { principal, entries },
+      entry.bridgeSessionId,
+    );
+  }
+
   async closeSession(handle: SessionHandle, _reason = 'client-request'): Promise<void> {
     const entry = this.registry.get(handle.sessionId);
     if (!entry) return; // 幂等：已关闭或从未经本适配器打开
 
+    // CR-003：release 必须进入必执行段——桥 DELETE 成功 / 4xx / 5xx / 不可达 / 超时，
+    // 调度器槽位都要回收。先留存 close 原始错误，待 release 尝试结束后原样重抛，
+    // 不被 release 失败覆盖；release 在本方法内恰好一次（registry 摘除后重复关闭走幂等空操作）。
+    let closeError: unknown;
     try {
       await this.closeBridgeSession(entry);
+    } catch (error) {
+      closeError = error;
     } finally {
       this.registry.delete(handle.sessionId);
     }
 
     if (this.resolver) {
-      // release 失败不阻断关闭主流程，错误由上层审计/日志记录
-      await this.resolver.release(handle.sessionId).catch(() => undefined);
+      try {
+        await this.resolver.release(handle.sessionId);
+      } catch (releaseError) {
+        // 释放失败不阻断关闭主流程，也不许静默：落 error 日志；审计由 AuditingResolver
+        // 包装层记录 scheduler.release failure（static 解析器无实例可回收，空操作）。
+        this.logger.error(
+          `关闭会话 ${handle.sessionId} 后调度器槽位回收失败：${releaseError instanceof Error ? releaseError.message : String(releaseError)}`,
+        );
+      }
     }
+
+    if (closeError) throw closeError;
   }
 
   private async closeBridgeSession(entry: RegistryEntry): Promise<void> {
@@ -246,7 +297,14 @@ export class DshBridgeAdapter implements EngineAdapter {
         res = await fetch(this.url(entry.engineUrl, this.config.paths.stream, entry.bridgeSessionId), {
           method: 'POST',
           headers: { 'content-type': 'application/json', accept: 'application/x-ndjson' },
-          body: JSON.stringify({ input: composeInput(turn), stream: true, turnId }),
+          // CR-012：当轮 patch 合成产物（mcp/patch-synth）随 turn 请求下传；无绑定记录时缺省，
+          // 桥侧回退静态 base patch（契约 §4.3）。
+          body: JSON.stringify({
+            input: composeInput(turn),
+            stream: true,
+            turnId,
+            ...(turn.patch ? { patch: turn.patch } : {}),
+          }),
           signal: controller.signal,
         });
       } catch (error) {

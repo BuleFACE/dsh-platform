@@ -3,7 +3,8 @@ import { PLATFORM_CONFIG } from '../config/config.module.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { SessionService } from '../session/session.service.js';
 import { AuditService } from '../audit/audit.service.js';
-import type { SessionHandle } from '@dsh/shared';
+import { ENGINE_ADAPTER } from '../engine/engine.module.js';
+import type { EngineAdapter, SessionHandle } from '@dsh/shared';
 
 /** 调度器 `/v1/status` 响应（仿真与 VM 同构；只取管理页需要的字段）。 */
 export interface SchedulerPoolStatus {
@@ -76,10 +77,45 @@ export interface LocalHandleView {
 }
 
 /**
+ * 强制回收三态（CR-021）：
+ * - `released`：调度器确认释放（含 404 幂等已回收；static 解析无调度器槽位）；
+ * - `local-only`：本地登记已摘除、适配器条目已清，调度器不可达 / 5xx 未确认释放，需人工核对；
+ * - `failed`：调度器可达但明确拒绝释放（4xx），不得按成功呈现。
+ */
+export type ReleaseOutcome = 'released' | 'local-only' | 'failed';
+
+export interface ForceReleaseResult {
+  sessionId: string;
+  outcome: ReleaseOutcome;
+  /** 兼容字段：仅 `released` 为 true；前端/旧消费方不得把 false 当成功 */
+  released: boolean;
+  reason?: string;
+  localDropped: boolean;
+  adapterDropped: boolean;
+  scheduler: { configured: boolean; status: string; error?: string };
+}
+
+/** 调度器返回状态 → 回收三态归类。 */
+function classifyOutcome(schedulerStatus: string): ReleaseOutcome {
+  switch (schedulerStatus) {
+    case 'released':
+    case 'already-released':
+    case 'static-no-scheduler':
+      return 'released';
+    case 'release-rejected':
+      return 'failed';
+    case 'unreachable':
+    default:
+      return 'local-only';
+  }
+}
+
+/**
  * 运行时管理服务（只读台账 + 受控强制回收）。
  * - 调度器状态按配置直连 `{engine.schedulerUrl}/v1/status`，鉴权头 `X-Scheduler-Token`；
  *   static 解析或未配置地址时降级明示，不伪造池数据；
- * - 强制回收只经调度器 `POST /v1/release` + 摘除本地登记句柄；不触碰适配器内部进程；
+ * - 强制回收经调度器 `POST /v1/release` 释放槽位，摘除本地登记句柄，并 best-effort
+ *   摘除适配器内部 registry 条目（不主动 kill 引擎进程）；
  * - 全部动作落审计，供按 sessionId 回溯。
  */
 @Injectable()
@@ -88,6 +124,7 @@ export class RuntimeAdminService {
 
   constructor(
     @Inject(PLATFORM_CONFIG) private readonly config: PlatformConfig,
+    @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
   ) {}
@@ -110,23 +147,40 @@ export class RuntimeAdminService {
     };
   }
 
-  /** 受控强制回收：释放调度器槽位并摘除本地登记。幂等（调度器 404 视为已回收）。 */
+  /**
+   * 受控强制回收：摘除本地登记句柄 + 适配器 registry 条目，并经调度器 `POST /v1/release` 释放槽位。
+   * 结果三态：`released` / `local-only` / `failed`（见 `ReleaseOutcome`）；调度器不可达或拒绝时
+   * 不得回传 `released: true`。幂等：调度器 404 视为已回收。
+   */
   async forceRelease(
     sessionId: string,
     reason?: string,
-  ): Promise<{
-    sessionId: string;
-    released: boolean;
-    reason?: string;
-    localDropped: boolean;
-    scheduler: { configured: boolean; status: string; error?: string };
-  }> {
+  ): Promise<ForceReleaseResult> {
     const cleanId = sessionId.trim();
     if (!cleanId) {
       throw new BadGatewayException('sessionId 不能为空');
     }
+
+    // 摘除前先取本地句柄：供适配器侧摘除 registry 条目（CR-004 途径②）。
+    const handle = this.sessions.getHandle(cleanId);
     const localDropped = this.sessions.dropHandle(cleanId);
+
+    // CR-004：强制回收同步摘除适配器内部 registry 条目，避免陈旧条目指向已释放/漂移 Pod。
+    // best-effort：适配器关闭链路抛错不阻断主流程；registry 条目在适配器 finally 段摘除，
+    // 适配器错误不覆盖调度器回收结论。
+    let adapterDropped = false;
+    if (handle) {
+      try {
+        await this.adapter.closeSession(handle, 'admin-force-release');
+        adapterDropped = true;
+      } catch (adapterError) {
+        const detail = adapterError instanceof Error ? adapterError.name : 'UNKNOWN';
+        this.logger.warn(`强制回收：适配器摘除会话 ${cleanId} 失败（registry 仍由其 finally 清理）：${detail}`);
+      }
+    }
+
     const scheduler = await this.releaseOnScheduler(cleanId);
+    const outcome = classifyOutcome(scheduler.status);
 
     await this.audit.record({
       actor: 'platform-admin',
@@ -135,11 +189,25 @@ export class RuntimeAdminService {
       resourceType: 'session',
       resourceId: cleanId,
       sessionId: cleanId,
-      status: scheduler.status === 'unreachable' ? 'failure' : 'success',
-      payload: { reason: reason?.trim() || undefined, localDropped, schedulerStatus: scheduler.status },
+      status: outcome === 'released' ? 'success' : 'failure',
+      payload: {
+        reason: reason?.trim() || undefined,
+        localDropped,
+        adapterDropped,
+        outcome,
+        schedulerStatus: scheduler.status,
+      },
     });
 
-    return { sessionId: cleanId, released: true, reason: reason?.trim() || undefined, localDropped, scheduler };
+    return {
+      sessionId: cleanId,
+      outcome,
+      released: outcome === 'released',
+      reason: reason?.trim() || undefined,
+      localDropped,
+      adapterDropped,
+      scheduler,
+    };
   }
 
   private async probeScheduler(): Promise<SchedulerView> {

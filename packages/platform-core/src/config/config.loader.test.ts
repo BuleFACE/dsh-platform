@@ -22,7 +22,7 @@ engine:
   resolver: static
   baseUrl: "http://127.0.0.1:8100"
   schedulerUrl: "http://127.0.0.1:8200"
-  schedulerToken: ""
+  schedulerToken: "test-scheduler-token"
   timeoutMs: 30000
   stream: { heartbeatMs: 15000, idleTimeoutMs: 120000 }
   session: { reusePolicy: warm-pool }
@@ -34,8 +34,10 @@ facade:
     - { id: dsh-default, displayName: DSH 默认, contextLength: 32768 }
 scheduler: { warmPool: { min: 0, max: 8 }, sessionPod: { idleTtlSeconds: 900 } }
 storage: { mongo: { uri: "mongodb://127.0.0.1:27017/dsh", dbName: dsh } }
+fourlib:
+  pg: { enabled: false, url: "postgres://127.0.0.1:5432/dsh_fourlib", poolMax: 5 }
 gateway:
-  mnemon: { endpoint: "", timeoutMs: 3000 }
+  mnemon: { endpoint: "", timeoutMs: 3000, token: "" }
   mem0: { endpoint: "", apiKeyRef: "", timeoutMs: 3000 }
   context: { maxMemory: 20, maxKnowledge: 10, maxRules: 20, maxValueChars: 2000 }
 mcp:
@@ -56,11 +58,12 @@ audit:
   pg: { enabled: false, url: "postgres://127.0.0.1:5432/dsh", poolMax: 5 }
   ingestToken: "test-ingest"
   adminToken: "test-admin"
+  # 夹具基线：base 环境不启审计 PG，逃生舱放行内存降级；审计 PG fail-fast 守卫由 CR-018 用例单独覆盖
+  allowMemoryWithoutPg: true
 `;
 
 describe('配置基线（base + overlay + env）', () => {
-  it('无覆盖层时按 base 生效', () => {
-    const dir = writeConfigDir({ 'base.yaml': BASE });
+  it('无覆盖层时按 base 生效', () => {    const dir = writeConfigDir({ 'base.yaml': BASE });
     const cfg = loadConfig({ configDir: dir, env: 'base' });
     expect(cfg.engine.adapter).toBe('mock');
     expect(cfg.engine.resolver).toBe('static');
@@ -431,5 +434,126 @@ audit:
       envVars: { DSH__MCP__FRAGMENT__HMAC_SECRET: 'env-secret2' },
     });
     expect(snake.mcp.fragment.hmacSecret).toBe('env-secret2');
+  });
+});
+
+describe('四库远端配置段（knowledge / rule / param）', () => {
+  it('缺省关闭且 endpoint/token 为空，不拒绝启动', () => {
+    const dir = writeConfigDir({ 'base.yaml': BASE, 'local.yaml': 'app: { env: local }' });
+    const cfg = loadConfig({ configDir: dir, env: 'local' });
+    expect(cfg.gateway.knowledge).toEqual({ enabled: false, endpoint: '', token: '', timeoutMs: 3000, limit: 100 });
+    expect(cfg.gateway.rule.enabled).toBe(false);
+    expect(cfg.gateway.param.enabled).toBe(false);
+  });
+
+  it('enabled=true 但 endpoint 为空必须 fail-closed', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\ngateway:\n  knowledge: { enabled: true, endpoint: "", token: "", timeoutMs: 3000, limit: 100 }\n',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'local' })).toThrow(/gateway\.knowledge\.enabled=true 但 endpoint 为空/);
+  });
+
+  it('env 覆盖 endpoint/token/timeout/limit，类型与拼装都生效', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\ngateway:\n  rule: { enabled: true, endpoint: "http://127.0.0.1:4310", token: "", timeoutMs: 3000, limit: 100 }\n',
+    });
+    const cfg = loadConfig({
+      configDir: dir,
+      env: 'local',
+      envVars: {
+        DSH__GATEWAY__RULE__TOKEN: 'sim-token',
+        DSH__GATEWAY__RULE__TIMEOUTMS: '800',
+        DSH__GATEWAY__RULE__LIMIT: '50',
+      },
+    });
+    expect(cfg.gateway.rule).toEqual({
+      enabled: true,
+      endpoint: 'http://127.0.0.1:4310',
+      token: 'sim-token',
+      timeoutMs: 800,
+      limit: 50,
+    });
+  });
+
+  it('limit 超过 500 拒绝', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\ngateway:\n  param: { enabled: false, limit: 501 }\n',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'local' })).toThrow(/gateway\.param\.limit 非法：501/);
+  });
+});
+
+describe('非 local 配置自检（关键键逐个拒启）', () => {
+  it('schedulerToken 为空拒绝启动', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\nengine: { schedulerToken: "" }\n',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(/engine\.schedulerToken 为空/);
+  });
+
+  it('fourlib.pg.url 为空拒绝启动', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\nfourlib:\n  pg: { enabled: true, url: "" }\n',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(/fourlib\.pg\.url 为空/);
+  });
+});
+
+describe('CR-018 审计 PG 非 local fail-fast 守卫', () => {
+  it('非 local 未启用审计 PG → 启动拒绝（ConfigError）', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\naudit: { allowMemoryWithoutPg: false }\n',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(/audit\.pg 未启用/);
+  });
+
+  it('local 未配审计 PG → 正常内存模式启动，产出内存降级 WARN', () => {
+    const dir = writeConfigDir({ 'base.yaml': BASE, 'local.yaml': 'app: { env: local }' });
+    const cfg = loadConfig({ configDir: dir, env: 'local' });
+    expect(cfg.audit.pg.enabled).toBe(false);
+    expect(cfg.audit.memory.enabled).toBe(true);
+    expect(cfg.audit.warnings.join('\n')).toContain('内存环形缓冲');
+  });
+
+  it('逃生舱 audit.allowMemoryWithoutPg=true：非 local 放行并打醒目 WARN', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\naudit: { allowMemoryWithoutPg: true }\n',
+    });
+    const cfg = loadConfig({ configDir: dir, env: 'prod' });
+    expect(cfg.audit.allowMemoryWithoutPg).toBe(true);
+    expect(cfg.audit.warnings.length).toBeGreaterThan(0);
+    expect(cfg.audit.warnings.join('\n')).toContain('allowMemoryWithoutPg');
+  });
+
+  it('逃生舱环境变量 DSH__AUDIT__ALLOWMEMORYWITHOUTPG / 下划线写法均可放行', () => {
+    const dir = writeConfigDir({ 'base.yaml': BASE, 'prod.yaml': 'app: { env: prod }' });
+    const camel = loadConfig({
+      configDir: dir,
+      env: 'prod',
+      envVars: { DSH__AUDIT__ALLOWMEMORYWITHOUTPG: 'true' },
+    });
+    expect(camel.audit.allowMemoryWithoutPg).toBe(true);
+
+    const snake = loadConfig({
+      configDir: dir,
+      env: 'prod',
+      envVars: { DSH__AUDIT__ALLOW_MEMORY_WITHOUT_PG: 'true' },
+    });
+    expect(snake.audit.allowMemoryWithoutPg).toBe(true);
+  });
+
+  it('非 local 启用审计 PG 但 url 为空 → 启动拒绝（ConfigError）', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'prod.yaml': 'app: { env: prod }\naudit: { pg: { enabled: true, url: "" } }\n',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(/audit\.pg\.enabled=true 但 url 为空/);
   });
 });

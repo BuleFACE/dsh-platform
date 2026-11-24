@@ -81,6 +81,17 @@ export interface ArchiveArtifactRef {
   deduplicated: boolean;
 }
 
+/** 产物清单条目（listArtifacts 返回，不含载荷字节）。 */
+export interface ArchiveArtifactMeta {
+  /** 归档内 POSIX 相对路径（out/ 下相对路径）。 */
+  relPath: string;
+  /** 内容 sha256 hex。 */
+  checksum: string;
+  size: number;
+  /** 稳定引用（file:// 或 s3://）。 */
+  ref: string;
+}
+
 /**
  * 存档存储端口（后端可替换：本地磁盘 / MinIO）。
  * 段 1 仅落地本地实现；MinIO 实现留段 2，接口字段保持稳定。
@@ -97,6 +108,10 @@ export interface ArchiveStore {
   listGenerations(sessionId: string): Promise<ArchiveManifest[]>;
   /** 上传产物到 artifacts 命名空间；按内容 sha256 去重，返回稳定引用。 */
   putArtifact(sessionId: string, relPath: string, data: Buffer): Promise<ArchiveArtifactRef>;
+  /** 按内容寻址读取产物字节；不存在或清单损坏返回 null。 */
+  readArtifact(sessionId: string, checksum: string): Promise<Buffer | null>;
+  /** 列出某会话全部产物元数据（不含载荷字节）；无产物返回空列表。 */
+  listArtifacts(sessionId: string): Promise<ArchiveArtifactMeta[]>;
   /**
    * 仅保留最近 retain 代（完整/不完整一并计入），更早的代删除。
    * 删除失败必须写墓碑并通过报告上报，禁止 `.catch(() => undefined)` 静默吞掉。

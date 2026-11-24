@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { UnauthorizedException } from '@nestjs/common';
 import type { PlatformConfig } from '../config/config.loader.js';
-import { MockEngineAdapter, type ChatCompletionRequest, type EngineAdapter } from '@dsh/shared';
+import { MockEngineAdapter, EngineError, type ChatCompletionRequest, type EngineAdapter } from '@dsh/shared';
 import { FacadeController } from './facade.controller.js';
 import { SessionService } from '../session/session.service.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -227,5 +227,36 @@ describe('FacadeController 断连中止（I-12）', () => {
     const expectedHash = crypto.createHash('sha256').update(API_KEY).digest('hex').slice(0, 12);
     expect(adapter.opened).not.toContain('forged-u-123');
     expect(adapter.opened).toEqual([`key:${expectedHash}`]);
+  });
+});
+
+describe('FacadeController 收尾关闭失败（CR-001）', () => {
+  it('桥 close 抛错：门面不静默吞掉——落 session.close failure 审计，不向 SSE 补写错误帧，控制器不抛', async () => {
+    class FailingCloseAdapter extends MockEngineAdapter {
+      override async closeSession() {
+        throw new EngineError('ENGINE_UNAVAILABLE', '桥关闭返回 500', true);
+      }
+    }
+    const records: Array<{ action: string; status: string; payload?: Record<string, unknown> }> = [];
+    const audit = {
+      record: async (event: { action: string; status: string; payload?: Record<string, unknown> }) => {
+        records.push({ action: event.action, status: event.status, payload: event.payload });
+      },
+    } as unknown as AuditService;
+    const adapter = new FailingCloseAdapter({ tokens: ['好'] });
+    const sessions = new SessionService(adapter, audit);
+    const controller = new FacadeController(makeConfig(), adapter, sessions);
+
+    const req = makeReq(BODY, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    // 收尾失败不向上抛出、不阻断已结束的响应
+    await expect(controller.chatCompletions(req, res)).resolves.toBeUndefined();
+
+    const closeFailure = records.find((r) => r.action === 'session.close' && r.status === 'failure');
+    expect(closeFailure).toBeDefined();
+    // 出站流不携带底层关闭异常原文
+    expect(res.chunks.join('')).not.toContain('ENGINE_UNAVAILABLE');
+    expect(res.ended).toBe(true);
   });
 });

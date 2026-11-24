@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -41,6 +41,20 @@ describe('环境变量覆盖（snake_case 段名 → camelCase）', () => {
     expect(out.k8s.probeConcurrency).toBe(2);
     expect(out.http.maxBodyBytes).toBe(512000);
   });
+
+  it('autoscaler 段 env 映射：DSH__AUTOSCALER__* 下沉到 autoscaler.*', () => {
+    const cfg = makeConfig();
+    const out = applyEnvOverrides(cfg, {
+      DSH__AUTOSCALER__ENABLED: 'false',
+      DSH__AUTOSCALER__SCALE_UP_WATERMARK: '0.6',
+      DSH__AUTOSCALER__SCALE_DOWN_COOLDOWN_SECONDS: '90',
+      DSH__AUTOSCALER__SCALE_DOWN_STREAK: '4',
+    });
+    expect(out.autoscaler.enabled).toBe(false);
+    expect(out.autoscaler.scaleUpWatermark).toBe(0.6);
+    expect(out.autoscaler.scaleDownCooldownSeconds).toBe(90);
+    expect(out.autoscaler.scaleDownStreak).toBe(4);
+  });
 });
 
 describe('鉴权启动守卫（token）', () => {
@@ -82,5 +96,22 @@ describe('M2.5 阈值外置默认值落盘', () => {
     expect(cfg.k8s.apiTimeoutMs).toBe(5000);
     expect(cfg.k8s.kubectlTimeoutMs).toBe(180_000);
     expect(cfg.http.maxBodyBytes).toBe(1 << 20);
+    expect(cfg.autoscaler.enabled).toBe(true);
+    expect(cfg.autoscaler.scaleUpStep).toBe(2);
+    expect(cfg.autoscaler.scaleDownStep).toBe(1);
+    expect(cfg.autoscaler.scaleUpStreak).toBe(1);
+    expect(cfg.autoscaler.scaleDownStreak).toBe(3);
+  });
+
+  it('autoscaler 水位非法（down≥up / 越界）fail-fast 抛 ConfigError', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'dsh-sched-cfg-'));
+    writeFileSync(path.join(dir, 'local.yaml'), '', 'utf8');
+    expect(() =>
+      loadConfig({
+        configDir: dir,
+        env: 'local',
+        envVars: { DSH__AUTOSCALER__SCALE_DOWN_WATERMARK: '0.8', DSH__AUTOSCALER__SCALE_UP_WATERMARK: '0.5' },
+      }),
+    ).toThrow(ConfigError);
   });
 });

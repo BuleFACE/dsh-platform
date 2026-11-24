@@ -1,10 +1,11 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { Controller, Get, Headers, Inject, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
-import { buildModelList, pipeChatCompletion, type ChatCompletionRequest, type EngineAdapter, type SseSink } from '@dsh/shared';
+import { Controller, Get, Headers, Inject, Logger, Optional, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+import { buildModelList, EngineError, pipeChatCompletion, type ChatCompletionRequest, type EngineAdapter, type SseSink } from '@dsh/shared';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { ENGINE_ADAPTER } from '../engine/engine.module.js';
 import { SessionService } from '../session/session.service.js';
+import { WorkspaceArchiveService } from '../archive/workspace-archive.service.js';
 
 interface SseResponse {
   status?: number;
@@ -63,10 +64,19 @@ function parseBearer(authorization: string | undefined): string | undefined {
  */
 @Controller()
 export class FacadeController {
+  private readonly logger = new Logger('FacadeController');
+
+  /**
+   * 收尾计数指标（内存态，供本地/内网排障观测；不暴露给出站 SSE）。
+   * completed：会话正常关闭；failed：关闭链路抛错（失败已由 SessionService 落 session.close failure 审计）。
+   */
+  private readonly closeMetrics = { completed: 0, failed: 0 };
+
   constructor(
     @Inject(PLATFORM_CONFIG) private readonly config: PlatformConfig,
     @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
     @Inject(SessionService) private readonly sessions: SessionService,
+    @Optional() @Inject(WorkspaceArchiveService) private readonly archive?: WorkspaceArchiveService,
   ) {}
 
   private assertBearer(authorization: string | undefined): void {
@@ -126,8 +136,14 @@ export class FacadeController {
     const handle = await this.sessions.open({
       userId: this.derivePrincipal(),
       model: body.model,
+      ...(typeof body.sessionId === 'string' && body.sessionId ? { sessionId: body.sessionId } : {}),
       ...(requestId ? { metadata: { requestId } } : {}),
     });
+
+    // 会话已回传的 out/ 产物清单：随收尾帧挂到助手消息；存档读取失败不阻断对话。
+    const artifacts = this.archive
+      ? await this.archive.listArtifacts(handle.sessionId).catch(() => [])
+      : [];
 
     // 经 SessionService.stream 走受审计流：turn 成败 / 客户端断连都落 session.turn 审计，
     // 不再让 facade 直连适配器绕开审计。
@@ -148,13 +164,33 @@ export class FacadeController {
         heartbeatMs: this.config.engine.stream.heartbeatMs,
         toolCallMode: this.config.facade.toolCallMode,
         signal: controller.signal,
+        artifacts,
       });
     } finally {
       res.off?.('close', onAbort);
       req.off?.('aborted', onAbort);
       // 断连归因：中断收尾记 client-aborted，正常完成记 request-completed
       const closeReason = controller.signal.aborted ? 'client-aborted' : 'request-completed';
-      await this.sessions.close(handle.sessionId, closeReason).catch(() => undefined);
+      // CR-001：关闭失败不再 `.catch(() => undefined)` 全静默。
+      // - 会话关闭失败已由 SessionService.close 落 `session.close` failure 审计（含错误码/消息）；
+      // - 门面层补结构化 WARN 日志 + 收尾失败计数；只记分类错误码，不把底层异常原文写进出站 SSE；
+      // - 响应已结束/已断连时不补写任何帧（沿用 I-12 口径），异常不向用户流外泄。
+      try {
+        await this.sessions.close(handle.sessionId, closeReason);
+        this.closeMetrics.completed += 1;
+      } catch (closeError) {
+        this.closeMetrics.failed += 1;
+        const errorCode =
+          closeError instanceof EngineError
+            ? closeError.code
+            : closeError instanceof Error
+              ? closeError.name
+              : 'UNKNOWN';
+        this.logger.warn(
+          `会话收尾关闭失败 sessionId=${handle.sessionId} reason=${closeReason} code=${errorCode} ` +
+            `metrics=${JSON.stringify(this.closeMetrics)}`,
+        );
+      }
     }
   }
 }

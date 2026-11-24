@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { SessionModule } from '../session/session.module.js';
 import { McpModule } from '../mcp/mcp.module.js';
+import { EngineModule } from '../engine/engine.module.js';
 import { AdminController } from './admin.controller.js';
 import { RuntimeAdminService } from './runtime-admin.service.js';
 
@@ -10,7 +11,7 @@ import { RuntimeAdminService } from './runtime-admin.service.js';
  * 不另起数据库连接、不另起调度器/MCPHub 客户端。
  */
 @Module({
-  imports: [SessionModule, McpModule],
+  imports: [SessionModule, McpModule, EngineModule],
   controllers: [AdminController],
   providers: [RuntimeAdminService],
 })

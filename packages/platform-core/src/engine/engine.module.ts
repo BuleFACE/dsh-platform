@@ -38,6 +38,8 @@ export function createEngineAdapter(config: PlatformConfig, audit?: AuditService
           idleTimeoutMs: config.engine.stream.idleTimeoutMs,
           workspaceRoot: config.engine.workspaceRoot,
           paths: config.engine.paths,
+          // 桥内部端点令牌与平台 archive.internalToken 同源注入（契约 §3.1 / §3.8），不新造鉴权。
+          internalToken: config.archive.internalToken,
         },
         resolver,
       );
