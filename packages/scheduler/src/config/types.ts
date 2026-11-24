@@ -9,6 +9,33 @@ export interface WarmPoolConfig {
   size: number;
 }
 
+/**
+ * 水位自动扩缩容（项9）：按队列/会话水位在 [warmPool.min, warmPool.max] 间自动调整副本数。
+ * 全部阈值/步长/冷却/防抖均可由环境变量 DSH__AUTOSCALER__* 覆盖，不写死。
+ */
+export interface AutoscalerConfig {
+  /** 是否启用水位自动扩缩；false 时副本数固定为 warmPool.size。 */
+  enabled: boolean;
+  /** 扩容触发：排队长度 ≥ 该阈值即视为高压（0 = 排队不触发扩容）。 */
+  scaleUpQueueThreshold: number;
+  /** 扩容水位：活跃会话 / 当前副本数 ≥ 该比例即视为高压。 */
+  scaleUpWatermark: number;
+  /** 缩容水位：活跃会话 / 当前副本数 ≤ 该比例且持续满足防抖次数即视为低压。 */
+  scaleDownWatermark: number;
+  /** 扩容步长：单次扩容增加的副本数（不超过 max）。 */
+  scaleUpStep: number;
+  /** 缩容步长：单次缩容减少的副本数（不低于 min）。 */
+  scaleDownStep: number;
+  /** 扩容冷却（秒）：两次扩容动作之间的最小间隔，冷却期内不重复扩容。 */
+  scaleUpCooldownSeconds: number;
+  /** 缩容冷却（秒）：两次缩容动作之间的最小间隔。 */
+  scaleDownCooldownSeconds: number;
+  /** 扩容防抖：连续 N 轮对账观测到高压才动作（1 = 单轮即扩）。 */
+  scaleUpStreak: number;
+  /** 缩容防抖：连续 N 轮对账观测到低压才动作，避免水位抖动反复横跳。 */
+  scaleDownStreak: number;
+}
+
 export interface SessionPodConfig {
   /** 空闲会话 TTL（秒）；到期未活动即回收，实例回到暖池。 */
   idleTtlSeconds: number;
@@ -83,6 +110,7 @@ export interface SchedulerConfig {
   /** X-Scheduler-Token；由配置/Secret 注入，不写死。 */
   token: string;
   warmPool: WarmPoolConfig;
+  autoscaler: AutoscalerConfig;
   sessionPod: SessionPodConfig;
   http: SchedulerHttpConfig;
   k8s: K8sConfig;

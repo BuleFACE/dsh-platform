@@ -1,9 +1,10 @@
 import type { SchedulerConfig } from '../config/types.js';
-import type { K8sClient, PodInfo } from '../k8s/client.js';
+import type { K8sClient, PodInfo, DeploymentInfo } from '../k8s/client.js';
 import { WARMPOOL_SELECTOR, podServiceName, podSuffix, isOwnResourceName } from '../k8s/client.js';
 import type { ArchiveStatus, InstanceRecord, SessionRecord, StateStore } from '../store/state-store.js';
 import type { AuditLog } from '../audit/audit-log.js';
 import { RestoreLatch, type LatchState } from '../archive/restore-latch.js';
+import { PoolAutoscaler, type AutoscalerDecision } from './autoscaler.js';
 
 export class SchedulerError extends Error {
   constructor(
@@ -60,7 +61,28 @@ export interface PoolStatusInstance {
 }
 
 export interface PoolStatus {
-  pool: { min: number; max: number; ready: number };
+  pool: {
+    min: number;
+    max: number;
+    ready: number;
+    /** 全局活跃会话数（跨会话 Pod 总并发，持久化口径）。 */
+    active: number;
+    /** 持忙锁的在途 turn 数。 */
+    busy: number;
+    /** 当前排队会话数。 */
+    queued: number;
+    /** 全局并发硬上限（globalMaxSessions）。 */
+    globalMax: number;
+    /** 扩缩容决策引擎期望副本数。 */
+    desiredReplicas: number;
+    autoscaler: {
+      enabled: boolean;
+      action: AutoscalerDecision['action'] | 'unknown';
+      reason: string;
+      upStreak: number;
+      downStreak: number;
+    };
+  };
   sessions: PoolStatusSession[];
   instances: PoolStatusInstance[];
   queue: Array<{ sessionId: string; userId: string; queuedAt: string }>;
@@ -74,6 +96,8 @@ interface ProbeDeps {
   latch?: RestoreLatch;
   clock?: () => number;
   probe?: (url: string, timeoutMs: number) => Promise<boolean>;
+  /** 注入扩缩容引擎（单测可替换）；缺省按配置与状态段构建。 */
+  autoscaler?: PoolAutoscaler;
 }
 
 async function defaultProbe(url: string, timeoutMs: number): Promise<boolean> {
@@ -97,6 +121,9 @@ export class PoolService {
   private readonly latch: RestoreLatch;
   private readonly clock: () => number;
   private readonly probe: (url: string, timeoutMs: number) => Promise<boolean>;
+  private readonly autoscaler: PoolAutoscaler;
+  /** 最近一轮对账的扩缩容决策（status 复核用）。 */
+  private lastDecision: AutoscalerDecision | null = null;
   /** 最近一次对账的存活 Pod 集合（allocate 粘滞/迁移判定依据）。 */
   private readonly livePods = new Set<string>();
 
@@ -108,6 +135,14 @@ export class PoolService {
     this.latch = deps.latch ?? new RestoreLatch();
     this.clock = deps.clock ?? (() => Date.now());
     this.probe = deps.probe ?? defaultProbe;
+    this.autoscaler =
+      deps.autoscaler ??
+      new PoolAutoscaler({
+        config: this.config.autoscaler,
+        warmPool: this.config.warmPool,
+        persistence: this.store,
+        clock: this.clock,
+      });
   }
 
   private isoNow(): string {
@@ -127,6 +162,14 @@ export class PoolService {
 
     const existing = this.store.getSession(sessionId);
 
+    // 冷唤醒迁移保留段：旧实例摘除前先留存工作区代次/归档状态/归属用户，
+    // Pod 回收或调度器重启后重新分配时不丢会话状态（门闩 ready 回填的新代次优先）。
+    const carried = {
+      workspaceGeneration: existing?.workspaceGeneration ?? null,
+      archiveStatus: existing?.archiveStatus ?? 'idle' as ArchiveStatus,
+      userId: existing?.userId ?? '',
+    };
+
     if (existing) {
       const inst = this.store.getInstance(existing.pod);
       // 忙会话豁免 draining 抢占：实例虽 draining，但会话持忙锁时不迁移。
@@ -145,9 +188,10 @@ export class PoolService {
           workspaceGeneration: existing.workspaceGeneration,
         };
       }
-      this.audit.record('migrate', '既有实例不可用，会话迁移到新实例', {
+      this.audit.record('migrate', '既有实例不可用，会话迁移到新实例（保留工作区代次/归档状态）', {
         sessionId,
         pod: existing.pod,
+        detail: { workspaceGeneration: carried.workspaceGeneration, archiveStatus: carried.archiveStatus },
       });
       this.detach(existing);
       this.store.removeSession(sessionId);
@@ -158,7 +202,7 @@ export class PoolService {
 
     const candidates = this.freeCandidates();
     const active = this.store.listSessions();
-    const overGlobal = active.length >= this.config.sessionPod.globalMaxSessions;
+    const overGlobal = this.globalCapReached(active);
     const overUser =
       Boolean(userId) &&
       active.filter((s) => s.userId && s.userId === userId).length >= this.config.sessionPod.maxSessionsPerUser;
@@ -179,20 +223,33 @@ export class PoolService {
       engineUrl: inst.engineUrl,
       createdAt: this.isoNow(),
       lastUsedAt: this.isoNow(),
-      userId,
+      userId: userId || carried.userId,
       busy: false,
       busyUntil: null,
-      workspaceGeneration: this.latch.generation(sessionId),
-      archiveStatus: this.archiveStatusFromLatch(sessionId),
+      workspaceGeneration: this.latch.generation(sessionId) ?? carried.workspaceGeneration,
+      archiveStatus: this.resolveArchiveStatus(sessionId, carried.archiveStatus),
     };
     this.store.upsertSession(record);
     this.audit.record('allocate', '分配暖池实例', {
       sessionId,
       pod: inst.pod,
-      detail: { engineUrl: inst.engineUrl, userId, workspaceGeneration: record.workspaceGeneration },
+      detail: { engineUrl: inst.engineUrl, userId: record.userId, workspaceGeneration: record.workspaceGeneration },
     });
     this.store.persist();
     return { sessionId, pod: inst.pod, engineUrl: inst.engineUrl, created: true, workspaceGeneration: record.workspaceGeneration };
+  }
+
+  /** 全局并发硬上限判定：跨会话 Pod 的总活跃会话数（持久化口径，不依赖进程内单飞）。 */
+  private globalCapReached(active: SessionRecord[]): boolean {
+    return active.length >= this.config.sessionPod.globalMaxSessions;
+  }
+
+  /** 门闩状态优先；门闩无记录时回落到冷唤醒保留的归档状态。 */
+  private resolveArchiveStatus(sessionId: string, carried: ArchiveStatus): ArchiveStatus {
+    const state = this.latch.state(sessionId);
+    if (state === 'ready') return 'ok';
+    if (state === 'failed') return 'failing';
+    return carried;
   }
 
   /** 空闲且可分配的实例（单活跃会话不变量：实例上不得挂会话）。 */
@@ -232,7 +289,7 @@ export class PoolService {
       const candidates = this.freeCandidates();
       if (candidates.length === 0) break;
       const active = this.store.listSessions();
-      if (active.length >= this.config.sessionPod.globalMaxSessions) break;
+      if (this.globalCapReached(active)) break;
       if (
         q.userId &&
         active.filter((s) => s.userId && s.userId === q.userId).length >=
@@ -301,9 +358,28 @@ export class PoolService {
 
   status(): PoolStatus {
     const ready = this.store.listInstances().filter((i) => i.healthy && !i.draining).length;
+    const sessions = this.store.listSessions();
+    const queued = this.store.listQueue();
+    const decision = this.lastDecision;
     return {
-      pool: { min: this.config.warmPool.min, max: this.config.warmPool.max, ready },
-      sessions: this.store.listSessions().map((s) => ({
+      pool: {
+        min: this.config.warmPool.min,
+        max: this.config.warmPool.max,
+        ready,
+        active: sessions.length,
+        busy: sessions.filter((s) => s.busy).length,
+        queued: queued.length,
+        globalMax: this.config.sessionPod.globalMaxSessions,
+        desiredReplicas: this.autoscaler.desiredReplicas(),
+        autoscaler: {
+          enabled: this.config.autoscaler.enabled,
+          action: decision?.action ?? 'unknown',
+          reason: decision?.reason ?? '尚未观测（首轮对账前）',
+          upStreak: decision?.upStreak ?? 0,
+          downStreak: decision?.downStreak ?? 0,
+        },
+      },
+      sessions: sessions.map((s) => ({
         sessionId: s.sessionId,
         pod: s.pod,
         lastUsedAt: s.lastUsedAt,
@@ -417,7 +493,27 @@ export class PoolService {
       }
     }
 
-    await this.ensureDeployment();
+    // 水位观测 → 自动扩缩容决策（项9）：快照来自分配表/实例表/队列的持久化口径，
+    // 决策结果（期望副本数）交给 ensureDeployment 落地；冷却/防抖计数随状态段持久化。
+    const deploy = await this.k8s.getDeployment(namespace, deploymentName);
+    const ownInstances = this.store.listInstances().filter((i) => isOwnResourceName(deploymentName, i.pod));
+    const snapshot = {
+      replicas: deploy?.replicas ?? ownInstances.length,
+      active: this.store.listSessions().length,
+      queued: this.store.listQueue().length,
+      free: this.freeCandidates().length,
+    };
+    const decision = this.autoscaler.observe(snapshot);
+    this.lastDecision = decision;
+    if (decision.action !== 'hold') {
+      this.audit.record(
+        decision.action === 'scale-up' ? 'autoscaler-scale-up' : 'autoscaler-scale-down',
+        decision.reason,
+        { detail: { desiredReplicas: decision.desiredReplicas, upStreak: decision.upStreak, downStreak: decision.downStreak } },
+      );
+    }
+
+    await this.ensureDeployment(deploy, decision.desiredReplicas);
 
     // draining 且无存量会话（忙会话豁免，不抢占）→ 回收（删 Pod + Service，控制器重建当前修订实例）
     for (const inst of this.store.listInstances()) {
@@ -432,6 +528,10 @@ export class PoolService {
         this.store.removeInstance(inst.pod);
       }
     }
+
+    // 对账兜底出队：扩容出新实例/旧实例排空后，空闲容量无需等待下一个新请求，
+    // 本轮对账即按 FIFO 服务排队会话（出队前仍复核门闩/全局上限/用户上限）。
+    this.promoteQueue();
 
     this.store.persist();
   }
@@ -463,11 +563,11 @@ export class PoolService {
     return 'free';
   }
 
-  private async ensureDeployment(): Promise<void> {
+  private async ensureDeployment(deploy: DeploymentInfo | null, desiredReplicas: number): Promise<void> {
     const { namespace, deploymentName, image, revision, enginePort, cpuRequest, memoryRequest, cpuLimit, memoryLimit, secretName } =
       this.config.k8s;
     const spec = {
-      replicas: this.config.warmPool.size,
+      replicas: desiredReplicas,
       image,
       revision,
       enginePort,
@@ -477,7 +577,6 @@ export class PoolService {
       memoryLimit,
       secretName,
     };
-    const deploy = await this.k8s.getDeployment(namespace, deploymentName);
     if (deploy === null) {
       await this.k8s.applyDeployment(namespace, spec);
       this.audit.record('deploy-create', '创建暖池 Deployment', { detail: spec });

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -10,6 +10,9 @@ import type {
 } from './types.js';
 import type { BridgeArchivist } from './archive/bridge-archivist.js';
 import type { HookRestoreResult } from './archive/port.js';
+import type { BridgeMcpRuntime } from './mcp/mcp-runtime.js';
+import type { SessionBindRecord } from './mcp/bind.js';
+import { synthesizePatch } from './mcp/patch-synth.js';
 
 /** 会话句柄合法字符集：字母数字开头，可含 . _ -。 */
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -20,8 +23,17 @@ const STDERR_CAP = 8192;
  * 命中即拒绝（400 FORBIDDEN_ENV），防止调用方劫持二进制解析路径或窃取/注入凭据。
  */
 const SENSITIVE_ENV_RE = /^(DOUBAO_API_KEY|.*_KEY|.*_TOKEN|.*SECRET.*|PATH|HOME|DSH_.+|NODE_.+|LD_.+)$/i;
-/** 父进程环境透传白名单：仅复制少数非敏感运行时变量，内部凭据/注入变量不进子进程。 */
+/** 父进程环境透传白名单：仅复制少数非敏感运行时变量，其余内部注入变量不进子进程。 */
 const PARENT_ENV_ALLOWLIST = new Set(['LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', 'TMP', 'TEMP', 'USER', 'USERNAME', 'PATH']);
+/**
+ * 需透传给 dsh 子进程的提供方凭据环境变量名（只列键名，不含任何值）。
+ * 暖池 manifest 以 secretKeyRef 注入提供方凭据（当前为 DOUBAO_API_KEY）；
+ * 不透传则子进程 provider 侧解析为空，必报 MISSING_CREDENTIAL，本地与生产同样跑不通。
+ * 桥只转发变量，不读取、不记录、不回显明文；请求侧 env 仍受 SENSITIVE_ENV_RE 拦截。
+ */
+const PARENT_ENV_PASSTHROUGH_KEYS = new Set(['DOUBAO_API_KEY']);
+/** 可选扩展透传名单：进程环境 `DSH_BRIDGE_PASSTHROUGH_ENV` 逗号分隔追加，缺省为空。 */
+const PASSTHROUGH_ENV_LIST = 'DSH_BRIDGE_PASSTHROUGH_ENV';
 /** 请求 env 键名合法字符集。 */
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** 关闭会话等待子进程退出的默认超时（ms）：超时后 SIGKILL 并再等一次。 */
@@ -63,6 +75,7 @@ export class EngineRunner {
   private readonly purger: Purger;
   private readonly exitWaitMs: number;
   private readonly killWaitMs: number;
+  private mcpRuntime: BridgeMcpRuntime | null = null;
   version = 'unknown';
 
   constructor(config: BridgeConfig, archivist?: BridgeArchivist, purger?: Purger) {
@@ -71,6 +84,20 @@ export class EngineRunner {
     this.purger = purger ?? ((cwd: string) => rmSync(cwd, { recursive: true, force: true }));
     this.exitWaitMs = config.exitWaitMs ?? DEFAULT_EXIT_WAIT_MS;
     this.killWaitMs = config.killWaitMs ?? DEFAULT_KILL_WAIT_MS;
+  }
+
+  /** 装配 MCP 绑定链运行时（在 runner 构造后调用，端口回指 runner 的会话/忙锁状态）。 */
+  attachMcpRuntime(runtime: BridgeMcpRuntime | null): void {
+    this.mcpRuntime = runtime;
+  }
+
+  /** 绑定链未启用时返回 null。 */
+  get mcp(): BridgeMcpRuntime | null {
+    return this.mcpRuntime;
+  }
+
+  getBindRecord(sessionId: string): SessionBindRecord | undefined {
+    return this.mcpRuntime?.service.getRecord(sessionId);
   }
 
   /** 启动期探测 dsh 版本；失败不阻断启动，version 留 'unknown'。 */
@@ -205,6 +232,7 @@ export class EngineRunner {
     }
     this.active.delete(sessionId);
     this.sessions.delete(sessionId);
+    this.cleanupBind(sessionId);
 
     if (purge && record) {
       await this.purgeDirectory(record.cwd);
@@ -290,7 +318,11 @@ export class EngineRunner {
 
   private buildArgv(record: SessionRecord): string[] {
     const argv: string[] = [];
-    if (this.config.patchPath && existsSync(this.config.patchPath)) {
+    // §7.2：每 turn spawn 前按当轮绑定状态合成会话级 patch；绑定记录缺失/为空时回退静态 base patch。
+    const sessionPatch = this.resolveSessionPatch(record);
+    if (sessionPatch) {
+      argv.push('--patch', sessionPatch);
+    } else if (this.config.patchPath && existsSync(this.config.patchPath)) {
       argv.push('--patch', this.config.patchPath);
     } else if (this.config.patchPath) {
       console.warn(`[bridge] patch 文件不存在: ${this.config.patchPath}，按默认 profile 启动`);
@@ -301,6 +333,38 @@ export class EngineRunner {
     }
     argv.push('-');
     return argv;
+  }
+
+  /**
+   * 按当轮绑定记录合成会话级 patch 并落盘（0600）；返回 patch 文件路径。
+   * 未绑定 / 绑定链未启用 → null（回退静态 base patch）。
+   */
+  private resolveSessionPatch(record: SessionRecord): string | null {
+    const runtime = this.mcpRuntime;
+    if (!runtime || !this.config.mcp) return null;
+    const bound = runtime.service.getRecord(record.sessionId);
+    if (!bound || bound.plugins.length === 0) return null;
+
+    let basePatch: string | null = null;
+    if (this.config.patchPath && existsSync(this.config.patchPath)) {
+      basePatch = readFileSync(this.config.patchPath, 'utf8');
+    }
+    const { yaml } = synthesizePatch(bound, basePatch);
+    const dir = path.join(this.config.mcp.patchStateDir, record.sessionId);
+    mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, 'patch.yml');
+    writeFileSync(file, yaml, { mode: 0o600 });
+    return file;
+  }
+
+  /** 关闭会话时清理绑定记录与会话级 patch 目录。 */
+  private cleanupBind(sessionId: string): void {
+    if (!this.mcpRuntime) return;
+    this.mcpRuntime.service.clear(sessionId);
+    if (this.config.mcp) {
+      const dir = path.join(this.config.mcp.patchStateDir, sessionId);
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   /**
@@ -487,10 +551,15 @@ function sanitizeRequestEnv(env: Record<string, string> | undefined): Record<str
   return out;
 }
 
-/** 组装子进程环境：父进程仅取白名单非敏感变量，请求 env 追加在后（已过敏感校验）。 */
+/** 组装子进程环境：父进程取运行时白名单 + 凭据透传名单（含可选扩展），请求 env 追加在后（已过敏感校验）。 */
 function buildChildEnv(record: SessionRecord): NodeJS.ProcessEnv {
   const childEnv: NodeJS.ProcessEnv = {};
-  for (const key of PARENT_ENV_ALLOWLIST) {
+  const passthrough = new Set([...PARENT_ENV_ALLOWLIST, ...PARENT_ENV_PASSTHROUGH_KEYS]);
+  for (const extra of (process.env[PASSTHROUGH_ENV_LIST] ?? '').split(',')) {
+    const key = extra.trim();
+    if (key) passthrough.add(key);
+  }
+  for (const key of passthrough) {
     if (process.env[key] !== undefined) childEnv[key] = process.env[key];
   }
   for (const [key, value] of Object.entries(record.env)) {

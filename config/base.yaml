@@ -53,6 +53,25 @@ scheduler:
     min: 0
     max: 8
     size: 8
+  # 水位自动扩缩容（项9）：按排队/会话水位在 [min, max] 间自动调整副本数。
+  # 阈值/步长/冷却/防抖均可由环境变量 DSH__AUTOSCALER__* 覆盖，代码不写死。
+  autoscaler:
+    enabled: true
+    # 扩容触发：排队长度 ≥ 该阈值即高压
+    scaleUpQueueThreshold: 1
+    # 扩容水位：活跃会话/副本 ≥ 该比例即高压
+    scaleUpWatermark: 0.75
+    # 缩容水位：活跃会话/副本 ≤ 该比例且持续满足防抖轮次即低压
+    scaleDownWatermark: 0.25
+    # 单次扩容/缩容步长
+    scaleUpStep: 2
+    scaleDownStep: 1
+    # 扩容/缩容冷却（秒）：两次同向动作最小间隔
+    scaleUpCooldownSeconds: 30
+    scaleDownCooldownSeconds: 120
+    # 防抖：连续 N 轮对账观测到同向压力才动作
+    scaleUpStreak: 1
+    scaleDownStreak: 3
   sessionPod:
     idleTtlSeconds: 900
     # 空闲回收扫描间隔（秒）；reapIdle 定时器周期
@@ -115,11 +134,33 @@ gateway:
   mnemon:
     endpoint: ""
     timeoutMs: 3000
+    # 四库契约 v1 Bearer；内网按实际端点注入，本地仿真用 sim-token
+    token: ""
   # 记忆后端 mem0；endpoint 空表示不挂 provider；apiKeyRef 为门户内凭据引用键名
   mem0:
     endpoint: ""
     apiKeyRef: ""
     timeoutMs: 3000
+  # 四库远端（knowledge / rule / param）：默认关闭，启用时必须同时给 endpoint；
+  # 到内网只改这些键，不改代码。token 由 DSH__GATEWAY__<TYPE>__TOKEN 注入。
+  knowledge:
+    enabled: false
+    endpoint: ""
+    token: ""
+    timeoutMs: 3000
+    limit: 100
+  rule:
+    enabled: false
+    endpoint: ""
+    token: ""
+    timeoutMs: 3000
+    limit: 100
+  param:
+    enabled: false
+    endpoint: ""
+    token: ""
+    timeoutMs: 3000
+    limit: 100
   # 上下文装配上限：记忆/知识/规则条目数与单值字符数
   context:
     maxMemory: 20
@@ -140,6 +181,10 @@ mcp:
     - "mcp:hub:"
   # 派生令牌 TTL（毫秒），默认 30 分钟，跟随会话生命周期
   derivedTokenTtlMs: 1800000
+  bind:
+    # 平台级工具白名单；"*" 表示平台层不收紧，最终工具集 = 插件声明 ∩ 令牌授权交集。
+    # 内网按 MCPHub 目录收敛为显式工具名清单（DSH__MCP__BIND__PLATFORMTOOLALLOWLIST 覆盖）。
+    platformToolAllowlist: ["*"]
 
 archive:
   store:
@@ -174,6 +219,12 @@ audit:
     enabled: false
     url: postgres://127.0.0.1:5432/dsh
     poolMax: 5
+    # 保留天数：0=不自动清理；生产建议 30/90，由迁移脚本/scheduler 定时 DELETE 旧分区行
+    retentionDays: 0
+    # 新建库按 ts 月分区；已有库需维护窗口手工迁移（见 docs/audit-pg-production.md）
+    partitionByMonth: true
+    # 写入前脱敏的 payload 键（大小写不敏感，递归到 4 层）
+    redactKeys: [authorization, token, apiKey, apiSecret, secret, password, accessKey, secretKey]
   # PG 关闭时兜底的内存环形缓冲：local 默认开；非 local 需显式 enabled=true。重启即失，禁止生产依赖
   memory:
     capacity: 1000

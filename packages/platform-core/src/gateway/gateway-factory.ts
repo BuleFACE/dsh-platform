@@ -11,7 +11,10 @@
 import type { PlatformConfig } from '../config/config.loader.js';
 import type { FourLibService } from '../fourlib/fourlib.service.js';
 import { createGateway } from './gateway.js';
-import type { FourLibGateway } from './ports.js';
+import type { FourLibGateway, KnowledgePort, ParamPort, RulePort } from './ports.js';
+import { RemoteFourLibClient } from './remote-fourlib-client.js';
+import { RemoteKnowledgePort, RemoteParamPort, RemoteRulePort } from './remote-fourlib-ports.js';
+import type { GatewayAuditSink } from './audit-sink.js';
 import {
   DshMnemonClient,
   HttpMnemonTransport,
@@ -31,6 +34,27 @@ class NoopMnemonTransport implements MnemonTransport {
 
 export interface GatewayFactoryDeps {
   fetch?: typeof fetch;
+  auditSink?: GatewayAuditSink;
+}
+
+function createRemotePorts(
+  gateway: PlatformConfig['gateway'],
+  deps: GatewayFactoryDeps,
+): { knowledge?: KnowledgePort; rule?: RulePort; param?: ParamPort } {
+  const make = (key: 'knowledge' | 'rule' | 'param', cfg: PlatformConfig['gateway']['knowledge']): RemoteFourLibClient =>
+    new RemoteFourLibClient({
+      resourceType: key,
+      endpoint: cfg.endpoint,
+      token: cfg.token,
+      timeoutMs: cfg.timeoutMs,
+      limit: cfg.limit,
+      fetch: deps.fetch,
+    });
+  return {
+    ...(gateway.knowledge?.enabled ? { knowledge: new RemoteKnowledgePort(make('knowledge', gateway.knowledge)) } : {}),
+    ...(gateway.rule?.enabled ? { rule: new RemoteRulePort(make('rule', gateway.rule)) } : {}),
+    ...(gateway.param?.enabled ? { param: new RemoteParamPort(make('param', gateway.param)) } : {}),
+  };
 }
 
 /** 按 config.gateway 构造 mnemon 客户端（含可选 mem0 后端 provider）。 */
@@ -53,6 +77,7 @@ export function createMnemonClient(
         endpoint: gateway.mnemon.endpoint,
         fetch: deps.fetch,
         timeoutMs: gateway.mnemon.timeoutMs,
+        token: gateway.mnemon.token,
       })
     : new NoopMnemonTransport();
   return new DshMnemonClient(transport, backends);
@@ -64,7 +89,12 @@ export function createGatewayFromConfig(
   fourlib: FourLibService,
   deps: GatewayFactoryDeps = {},
 ): FourLibGateway {
-  return createGateway({ fourlib, mnemon: createMnemonClient(config.gateway, deps) });
+  return createGateway({
+    fourlib,
+    mnemon: createMnemonClient(config.gateway, deps),
+    ...createRemotePorts(config.gateway, deps),
+    ...(deps.auditSink ? { auditSink: deps.auditSink } : {}),
+  });
 }
 
 /** 上下文压缩上限取自 config.gateway.context。 */

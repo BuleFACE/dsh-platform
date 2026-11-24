@@ -2,6 +2,8 @@ import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import type { BridgeConfig, TurnRequest } from './types.js';
 import { BridgeHttpError, EngineRunner } from './runner.js';
+import { BindError } from './mcp/bind-service.js';
+import type { SessionBindRecord } from './mcp/bind.js';
 
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -64,6 +66,16 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+function bindView(record: SessionBindRecord): Record<string, unknown> {
+  return {
+    sessionId: record.sessionId,
+    principal: record.principal,
+    patchGeneration: record.patchGeneration,
+    boundAt: record.boundAt,
+    plugins: record.plugins,
+  };
+}
+
 export function createServer(runner: EngineRunner, config: BridgeConfig): http.Server {
   const server = http.createServer((req, res) => {
     void handle(req, res, runner, config).catch((err: unknown) => {
@@ -103,6 +115,45 @@ async function handle(
     const record = runner.openSession({ sessionId, cwd, env });
     sendJson(res, 200, { sessionId: record.sessionId, cwd: record.cwd });
     return;
+  }
+
+  const bindMatch = path.match(/^\/v1\/sessions\/([A-Za-z0-9._-]+)\/bind$/);
+  if (bindMatch) {
+    assertInternalToken(req, config);
+    const sid = bindMatch[1] as string;
+    if (!SESSION_ID_RE.test(sid)) {
+      throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
+    }
+    if (!runner.mcp) {
+      throw new BridgeHttpError(501, 'MCP_DISABLED', '桥未启用 MCP 绑定链（DSH_MCP_HMAC_SECRET 未配置）');
+    }
+
+    if (req.method === 'GET') {
+      const record = runner.getBindRecord(sid);
+      if (!record) {
+        throw new BridgeHttpError(404, 'SESSION_NOT_FOUND', `会话不存在或未绑定: ${sid}`);
+      }
+      sendJson(res, 200, bindView(record));
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await parseJsonBody(req, config.maxBodyBytes);
+      const principal = asString(body.principal) ?? '';
+      const entries = Array.isArray(body.entries) ? body.entries : [];
+      try {
+        const record = runner.mcp.service.bind(sid, principal, entries);
+        sendJson(res, 200, bindView(record));
+      } catch (err) {
+        if (err instanceof BindError) {
+          throw new BridgeHttpError(err.status, err.code, err.message);
+        }
+        throw err;
+      }
+      return;
+    }
+
+    throw new BridgeHttpError(405, 'METHOD_NOT_ALLOWED', '该路径仅支持 GET / POST');
   }
 
   const turnMatch = path.match(/^\/v1\/sessions\/([A-Za-z0-9._-]+)\/turns$/);
@@ -207,6 +258,59 @@ async function handle(
       throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
     }
     sendJson(res, 200, { sessionId: sid, status: runner.getArchiveStatus(sid) });
+    return;
+  }
+
+  // ---- MCP 探针助手（段 1 自测/真机证据用；真实签发在平台侧，§7.4） ----
+
+  const mainTokenMatch = path.match(/^\/internal\/mcp\/main-tokens$/);
+  if (req.method === 'POST' && mainTokenMatch) {
+    assertInternalToken(req, config);
+    if (!runner.mcp) throw new BridgeHttpError(501, 'MCP_DISABLED', '桥未启用 MCP 绑定链');
+    const body = await parseJsonBody(req, config.maxBodyBytes);
+    const userId = asString(body.userId);
+    if (!userId || userId.trim() === '') {
+      throw new BridgeHttpError(400, 'INVALID_USER_ID', 'userId 为必填非空字符串');
+    }
+    sendJson(res, 200, runner.mcp.main.issue(userId));
+    return;
+  }
+
+  const derivedTokenMatch = path.match(/^\/internal\/mcp\/derived-tokens$/);
+  if (req.method === 'POST' && derivedTokenMatch) {
+    assertInternalToken(req, config);
+    if (!runner.mcp) throw new BridgeHttpError(501, 'MCP_DISABLED', '桥未启用 MCP 绑定链');
+    const body = await parseJsonBody(req, config.maxBodyBytes);
+    const allowedTools = Array.isArray(body.allowedTools) ? (body.allowedTools as string[]) : [];
+    const ttlMs = body.ttlMs === undefined ? config.mcp!.derivedTokenTtlMs : Number(body.ttlMs);
+    try {
+      const issued = runner.mcp.derived.issue({
+        mainTokenId: asString(body.mainTokenId) ?? '',
+        userId: asString(body.userId) ?? '',
+        pluginId: asString(body.pluginId) ?? '',
+        sessionId: asString(body.sessionId) ?? '',
+        server: asString(body.server) ?? '',
+        allowedTools,
+        ttlMs,
+      });
+      sendJson(res, 200, issued);
+    } catch (err) {
+      throw new BridgeHttpError(400, 'INVALID_TOKEN_INPUT', err instanceof Error ? err.message : String(err));
+    }
+    return;
+  }
+
+  const signMatch = path.match(/^\/internal\/mcp\/fragment\/sign$/);
+  if (req.method === 'POST' && signMatch) {
+    assertInternalToken(req, config);
+    if (!runner.mcp) throw new BridgeHttpError(501, 'MCP_DISABLED', '桥未启用 MCP 绑定链');
+    const body = await parseJsonBody(req, config.maxBodyBytes);
+    const pluginId = asString(body.pluginId);
+    const fragment = body.fragment && typeof body.fragment === 'object' ? body.fragment : undefined;
+    if (!pluginId || !fragment) {
+      throw new BridgeHttpError(400, 'INVALID_FRAGMENT', 'pluginId 与 fragment 为必填');
+    }
+    sendJson(res, 200, runner.mcp.signFragment(pluginId, fragment as never));
     return;
   }
 

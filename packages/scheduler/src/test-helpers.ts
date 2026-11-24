@@ -12,6 +12,18 @@ export function makeConfig(overrides: Partial<SchedulerConfig> = {}): SchedulerC
     logging: { level: 'info' },
     token: 'test-token',
     warmPool: { min: 0, max: 8, size: 8 },
+    autoscaler: {
+      enabled: true,
+      scaleUpQueueThreshold: 1,
+      scaleUpWatermark: 0.75,
+      scaleDownWatermark: 0.25,
+      scaleUpStep: 2,
+      scaleDownStep: 1,
+      scaleUpCooldownSeconds: 30,
+      scaleDownCooldownSeconds: 120,
+      scaleUpStreak: 1,
+      scaleDownStreak: 3,
+    },
     sessionPod: {
       idleTtlSeconds: 900,
       reapIntervalSeconds: 30,
@@ -75,6 +87,9 @@ export class MockK8s implements K8sClient {
   deletedServices: string[] = [];
   deployed: WarmpoolDeploymentSpec[] = [];
   scaled: Array<[string, number]> = [];
+  /** 模拟 Deployment 当前 replicas / readyReplicas（autoscaler 观测口径）。 */
+  deploymentReplicas = 8;
+  deploymentReady = 8;
 
   async listPods(): Promise<PodInfo[]> {
     return this.pods;
@@ -95,8 +110,8 @@ export class MockK8s implements K8sClient {
     memoryLimit: string;
   } | null> {
     return {
-      replicas: 8,
-      readyReplicas: 8,
+      replicas: this.deploymentReplicas,
+      readyReplicas: this.deploymentReady,
       image: 'dsh-engine:phase1-v1',
       revision: 'phase1-v1',
       cpuRequest: '500m',
@@ -108,10 +123,13 @@ export class MockK8s implements K8sClient {
 
   async applyDeployment(_namespace: string, spec: WarmpoolDeploymentSpec): Promise<void> {
     this.deployed.push(spec);
+    this.deploymentReplicas = spec.replicas;
+    this.deploymentReady = spec.replicas;
   }
 
   async scaleDeployment(_namespace: string, name: string, replicas: number): Promise<void> {
     this.scaled.push([name, replicas]);
+    this.deploymentReplicas = replicas;
   }
 
   async listServices(): Promise<ServiceInfo[]> {

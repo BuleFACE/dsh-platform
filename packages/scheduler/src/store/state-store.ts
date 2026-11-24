@@ -55,12 +55,28 @@ export interface QueuedSession {
   queuedAt: string;
 }
 
+/** 自动扩缩容持久化段（项9）：冷却时刻与防抖代次跨重启保留，避免冷启动后冷却/防抖失效。 */
+export interface AutoscalerStateRecord {
+  /** 最近一次决策的副本数；缺省回落到 warmPool.size 基线。 */
+  replicas: number;
+  /** 最近一次扩容时刻（epoch ms）；null 表示尚未扩过。 */
+  lastScaleUpAt: number | null;
+  /** 最近一次缩容时刻（epoch ms）；null 表示尚未缩过。 */
+  lastScaleDownAt: number | null;
+  /** 当前连续高压观测轮次（防抖计数）。 */
+  upStreak: number;
+  /** 当前连续低压观测轮次（防抖计数）。 */
+  downStreak: number;
+}
+
 interface PersistedState {
   instances: InstanceRecord[];
   sessions: SessionRecord[];
   queue: QueuedSession[];
   /** 恢复门闩段（IMP-24）：重启后重建 pending/ready/failed；旧格式文件可缺省。 */
   latch?: Record<string, LatchEntry>;
+  /** 自动扩缩容段（项9）：冷却时刻/防抖代次/当前副本数；旧格式文件可缺省。 */
+  autoscaler?: AutoscalerStateRecord;
   updatedAt: string;
 }
 
@@ -73,6 +89,13 @@ export class StateStore {
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly queue = new Map<string, QueuedSession>();
   private readonly latch = new Map<string, LatchEntry>();
+  private autoscaler: AutoscalerStateRecord = {
+    replicas: 0,
+    lastScaleUpAt: null,
+    lastScaleDownAt: null,
+    upStreak: 0,
+    downStreak: 0,
+  };
 
   constructor(private readonly statePath: string) {}
 
@@ -114,6 +137,17 @@ export class StateStore {
         this.latch.set(sid, { ...entry, sessionId: sid });
       }
     }
+    // 兼容旧状态文件：缺省 autoscaler 段视为空（副本数 0，由调度基线兜底）。
+    const asc = raw.autoscaler;
+    if (asc && typeof asc === 'object') {
+      this.autoscaler = {
+        replicas: Number(asc.replicas ?? 0),
+        lastScaleUpAt: typeof asc.lastScaleUpAt === 'number' ? asc.lastScaleUpAt : null,
+        lastScaleDownAt: typeof asc.lastScaleDownAt === 'number' ? asc.lastScaleDownAt : null,
+        upStreak: Number(asc.upStreak ?? 0),
+        downStreak: Number(asc.downStreak ?? 0),
+      };
+    }
   }
 
   persist(): void {
@@ -122,6 +156,7 @@ export class StateStore {
       sessions: [...this.sessions.values()],
       queue: [...this.queue.values()],
       latch: Object.fromEntries(this.latch),
+      autoscaler: { ...this.autoscaler },
       updatedAt: new Date().toISOString(),
     };
     mkdirSync(dirname(this.statePath), { recursive: true });
@@ -190,5 +225,15 @@ export class StateStore {
 
   removeLatch(sessionId: string): void {
     this.latch.delete(sessionId);
+  }
+
+  // ------------------------------------------------------- autoscaler 段（项9）
+
+  getAutoscalerState(): AutoscalerStateRecord {
+    return { ...this.autoscaler };
+  }
+
+  upsertAutoscalerState(record: AutoscalerStateRecord): void {
+    this.autoscaler = { ...record };
   }
 }

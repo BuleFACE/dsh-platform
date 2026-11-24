@@ -8,18 +8,19 @@ import {
   type McpTokenServices,
 } from './mcp-factory.js';
 import { SessionBindStore } from './bind.js';
+import { McpAuditLog } from './audit.js';
 
 /** 令牌服务聚合 DI token。 */
 export const MCP_TOKEN_SERVICES = 'MCP_TOKEN_SERVICES';
 /** 会话绑定记录库存 DI token。 */
 export const MCP_BIND_STORE = 'MCP_BIND_STORE';
+/** MCP 审计日志 DI token（段 1 内存实现，PG 持久化随 §9.7 段 2 迁移）。 */
+export const MCP_AUDIT_LOG = 'MCP_AUDIT_LOG';
 
 /**
- * MCP 模块（片段验签/nonce 一次性消费 + 主/派生令牌联动）。
+ * MCP 模块（片段验签/nonce 一次性消费 + 主/派生令牌联动 + 会话绑定记录库存）。
  *
- * 说明：按评审边界，本模块**不修改 `app.module.ts`**；由最终集成阶段统一注册，
- * 避免与四库线接线冲突。片段服务的 nonce 持久化路径取 `config.archive.stateRoot`，
- * 工厂不在代码内硬编码绝对路径。
+ * 片段服务的 nonce 持久化路径取 `config.archive.stateRoot`，工厂不在代码内硬编码绝对路径。
  */
 @Module({
   providers: [
@@ -35,7 +36,8 @@ export const MCP_BIND_STORE = 'MCP_BIND_STORE';
       useFactory: (config: PlatformConfig): McpTokenServices => createMcpTokenServices(config.mcp),
     },
     { provide: MCP_BIND_STORE, useFactory: (): SessionBindStore => new SessionBindStore() },
+    { provide: MCP_AUDIT_LOG, useFactory: (): McpAuditLog => new McpAuditLog() },
   ],
-  exports: [McpFragmentService, MCP_TOKEN_SERVICES, MCP_BIND_STORE],
+  exports: [McpFragmentService, MCP_TOKEN_SERVICES, MCP_BIND_STORE, MCP_AUDIT_LOG],
 })
 export class McpModule {}

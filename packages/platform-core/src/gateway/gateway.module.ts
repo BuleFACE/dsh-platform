@@ -24,8 +24,7 @@ import { createFourLibPgPool, type PgPoolLike } from '../fourlib/pg-pool.js';
 import type { FourLibProvider } from '../fourlib/provider.js';
 import { FourLibService } from '../fourlib/fourlib.service.js';
 import { AuditService } from '../audit/audit.service.js';
-import { createMnemonClient } from './gateway-factory.js';
-import { createGateway } from './gateway.js';
+import { createGatewayFromConfig } from './gateway-factory.js';
 import type { FourLibGateway } from './ports.js';
 import type { GatewayAuditSink } from './audit-sink.js';
 
@@ -92,11 +91,7 @@ const GATEWAY_AUDIT_SINK = 'GATEWAY_AUDIT_SINK';
       provide: FOURLIB_GATEWAY,
       inject: [FOURLIB_SERVICE, PLATFORM_CONFIG, GATEWAY_AUDIT_SINK],
       useFactory: (fourlib: FourLibService, config: PlatformConfig, sink: GatewayAuditSink): FourLibGateway =>
-        createGateway({
-          fourlib,
-          mnemon: createMnemonClient(config.gateway),
-          auditSink: sink,
-        }),
+        createGatewayFromConfig(config, fourlib, { auditSink: sink }),
     },
   ],
   exports: [FOURLIB_GATEWAY, FOURLIB_SERVICE],

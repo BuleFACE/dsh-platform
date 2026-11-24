@@ -79,6 +79,18 @@ const DEFAULTS: SchedulerConfig = {
   logging: { level: 'info' },
   token: '',
   warmPool: { min: 0, max: 8, size: 8 },
+  autoscaler: {
+    enabled: true,
+    scaleUpQueueThreshold: 1,
+    scaleUpWatermark: 0.75,
+    scaleDownWatermark: 0.25,
+    scaleUpStep: 2,
+    scaleDownStep: 1,
+    scaleUpCooldownSeconds: 30,
+    scaleDownCooldownSeconds: 120,
+    scaleUpStreak: 1,
+    scaleDownStreak: 3,
+  },
   sessionPod: {
     idleTtlSeconds: 900,
     reapIntervalSeconds: 30,
@@ -131,6 +143,7 @@ export function loadConfig(options: LoadConfigOptions): SchedulerConfig {
   const merged = deepMerge(base, overlay);
   const scheduler = isPlainObject(merged.scheduler) ? merged.scheduler : {};
   const warmPool = isPlainObject(scheduler.warmPool) ? scheduler.warmPool : {};
+  const autoscaler = isPlainObject(scheduler.autoscaler) ? scheduler.autoscaler : {};
   const sessionPod = isPlainObject(scheduler.sessionPod) ? scheduler.sessionPod : {};
   const http = isPlainObject(scheduler.http) ? scheduler.http : {};
   const k8s = isPlainObject(scheduler.k8s) ? scheduler.k8s : {};
@@ -147,6 +160,18 @@ export function loadConfig(options: LoadConfigOptions): SchedulerConfig {
       min: Number(pick(warmPool, 'min', DEFAULTS.warmPool.min)),
       max: Number(pick(warmPool, 'max', DEFAULTS.warmPool.max)),
       size: Number(pick(warmPool, 'size', DEFAULTS.warmPool.size)),
+    },
+    autoscaler: {
+      enabled: pick(autoscaler, 'enabled', DEFAULTS.autoscaler.enabled) !== false,
+      scaleUpQueueThreshold: Number(pick(autoscaler, 'scaleUpQueueThreshold', DEFAULTS.autoscaler.scaleUpQueueThreshold)),
+      scaleUpWatermark: Number(pick(autoscaler, 'scaleUpWatermark', DEFAULTS.autoscaler.scaleUpWatermark)),
+      scaleDownWatermark: Number(pick(autoscaler, 'scaleDownWatermark', DEFAULTS.autoscaler.scaleDownWatermark)),
+      scaleUpStep: Number(pick(autoscaler, 'scaleUpStep', DEFAULTS.autoscaler.scaleUpStep)),
+      scaleDownStep: Number(pick(autoscaler, 'scaleDownStep', DEFAULTS.autoscaler.scaleDownStep)),
+      scaleUpCooldownSeconds: Number(pick(autoscaler, 'scaleUpCooldownSeconds', DEFAULTS.autoscaler.scaleUpCooldownSeconds)),
+      scaleDownCooldownSeconds: Number(pick(autoscaler, 'scaleDownCooldownSeconds', DEFAULTS.autoscaler.scaleDownCooldownSeconds)),
+      scaleUpStreak: Number(pick(autoscaler, 'scaleUpStreak', DEFAULTS.autoscaler.scaleUpStreak)),
+      scaleDownStreak: Number(pick(autoscaler, 'scaleDownStreak', DEFAULTS.autoscaler.scaleDownStreak)),
     },
     sessionPod: {
       idleTtlSeconds: Number(pick(sessionPod, 'idleTtlSeconds', DEFAULTS.sessionPod.idleTtlSeconds)),
@@ -200,6 +225,17 @@ function validate(cfg: SchedulerConfig): void {
   if (min < 0 || max < min || size < min || size > max) {
     throw new ConfigError(`warmPool 非法：min=${min} max=${max} size=${size}`);
   }
+  const a = cfg.autoscaler;
+  if (a.scaleUpQueueThreshold < 0) throw new ConfigError('autoscaler.scaleUpQueueThreshold 不能为负');
+  if (!(a.scaleUpWatermark >= 0 && a.scaleUpWatermark <= 1)) throw new ConfigError('autoscaler.scaleUpWatermark 必须落在 [0,1]');
+  if (!(a.scaleDownWatermark >= 0 && a.scaleDownWatermark <= 1)) throw new ConfigError('autoscaler.scaleDownWatermark 必须落在 [0,1]');
+  if (a.scaleDownWatermark >= a.scaleUpWatermark) throw new ConfigError('autoscaler.scaleDownWatermark 必须小于 scaleUpWatermark');
+  if (a.scaleUpStep < 1) throw new ConfigError('autoscaler.scaleUpStep 不能小于 1');
+  if (a.scaleDownStep < 1) throw new ConfigError('autoscaler.scaleDownStep 不能小于 1');
+  if (a.scaleUpCooldownSeconds < 0) throw new ConfigError('autoscaler.scaleUpCooldownSeconds 不能为负');
+  if (a.scaleDownCooldownSeconds < 0) throw new ConfigError('autoscaler.scaleDownCooldownSeconds 不能为负');
+  if (a.scaleUpStreak < 1) throw new ConfigError('autoscaler.scaleUpStreak 不能小于 1');
+  if (a.scaleDownStreak < 1) throw new ConfigError('autoscaler.scaleDownStreak 不能小于 1');
   if (cfg.sessionPod.idleTtlSeconds < 0) throw new ConfigError('sessionPod.idleTtlSeconds 不能为负');
   if (cfg.sessionPod.reapIntervalSeconds < 1) throw new ConfigError('sessionPod.reapIntervalSeconds 不能小于 1');
   if (cfg.sessionPod.maxSessionsPerUser < 1) throw new ConfigError('sessionPod.maxSessionsPerUser 不能小于 1');

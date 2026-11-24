@@ -1,7 +1,14 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { EngineError, type EngineAdapter, type EngineEvent, type SessionHandle, type SessionOpenRequest, type TurnRequest } from '@dsh/shared';
 import { AuditService } from '../audit/audit.service.js';
 import { ENGINE_ADAPTER } from '../engine/engine.module.js';
+import { PLATFORM_CONFIG } from '../config/config.module.js';
+import type { PlatformConfig } from '../config/config.loader.js';
+import { FOURLIB_GATEWAY } from '../gateway/gateway.module.js';
+import { assembleContextView } from '../gateway/context-view.js';
+import { compressView } from '../gateway/compressor.js';
+import { renderContextPrompt } from '../gateway/context-prompt.js';
+import type { FourLibGateway } from '../gateway/ports.js';
 
 /**
  * 平台侧会话服务：对适配器原语做登记、审计与幂等封装。
@@ -16,6 +23,8 @@ export class SessionService {
   constructor(
     @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
     private readonly audit: AuditService,
+    @Optional() @Inject(PLATFORM_CONFIG) private readonly config?: PlatformConfig,
+    @Optional() @Inject(FOURLIB_GATEWAY) private readonly gateway?: FourLibGateway,
   ) {}
 
   async open(request: SessionOpenRequest): Promise<SessionHandle> {
@@ -101,17 +110,65 @@ export class SessionService {
     }
   }
 
+  /**
+   * 每轮检索四库并注入 system prompt。失败不阻断对话（记录 gateway.context failure 审计），
+   * 避免远端 401/5xx 把整个会话打死；成功/降级都必须可审计。
+   */
+  private async withContext(sessionId: string, handle: SessionHandle, turn: TurnRequest): Promise<TurnRequest> {
+    if (!this.gateway) return turn;
+    const ctx = {
+      userId: handle.userId,
+      ...(handle.projectId ? { projectId: handle.projectId } : {}),
+    };
+    try {
+      const view = compressView(await assembleContextView(this.gateway, ctx), this.config?.gateway.context ?? {});
+      const prompt = renderContextPrompt(view);
+      await this.audit.record({
+        actor: handle.userId,
+        scope: 'user',
+        action: 'gateway.context',
+        resourceType: 'session',
+        resourceId: sessionId,
+        sessionId,
+        status: 'success',
+        payload: {
+          memory: view.memory.length,
+          knowledge: view.knowledge.length,
+          rules: view.rules.length,
+          params: view.params.length,
+          conflicts: view.conflicts.length,
+          injected: prompt.length > 0,
+        },
+      });
+      if (!prompt) return turn;
+      return { ...turn, messages: [{ role: 'system', content: prompt }, ...turn.messages] };
+    } catch (error) {
+      await this.audit.record({
+        actor: handle.userId,
+        scope: 'user',
+        action: 'gateway.context',
+        resourceType: 'session',
+        resourceId: sessionId,
+        sessionId,
+        status: 'failure',
+        payload: { errorCode: error instanceof Error ? error.name : 'UNKNOWN', errorMessage: String(error instanceof Error ? error.message : error) },
+      });
+      return turn;
+    }
+  }
+
   async *stream(sessionId: string, turn: TurnRequest, signal?: AbortSignal): AsyncIterable<EngineEvent> {
     const handle = this.handles.get(sessionId);
     if (!handle) {
       throw new EngineError('SESSION_CLOSED', `会话 ${sessionId} 已关闭`, false);
     }
+    const turnWithContext = await this.withContext(sessionId, handle, turn);
     const start = Date.now();
     let status: 'success' | 'failure' = 'success';
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
     try {
-      for await (const event of this.adapter.streamTurn(handle, turn, signal)) {
+      for await (const event of this.adapter.streamTurn(handle, turnWithContext, signal)) {
         // 流内 error 事件同样归 failure：避免被后续空收尾记成 success
         if (event.type === 'error') {
           status = 'failure';

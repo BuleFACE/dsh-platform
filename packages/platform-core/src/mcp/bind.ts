@@ -1,10 +1,22 @@
 /**
- * 会话插件 / 令牌绑定记录（管理端台账所需的最小记录契约与内存库存）。
+ * 会话插件 / 令牌绑定记录（契约 §7.2 / §7.3 / §9）。
  *
  * 不变量：
  * - 记录只存令牌标识（tokenId）与引用句柄（tokenRef）；令牌明文不落记录、不进 patch、不进审计；
- * - 出库内字段拷贝，避免外部回写白名单/工具集。
+ * - `patchGeneration` 随每次 bind 变更递增，用于判断「下一轮生效」是否已落地（§7.3）；
+ * - 绑定变更只更新记录，已 spawn 的运行中子进程不受影响（headless 无 hmr，facts Q8）。
  */
+import type { SignedFragment } from './fragment.js';
+
+/** bind 请求单条入参（门户侧选定的插件 + 片段 + 派生令牌）。 */
+export interface BindRequestEntry {
+  pluginId: string;
+  fragment: SignedFragment;
+  /** 派生令牌明文；仅本次校验使用，校验通过后不落地。 */
+  token: string;
+  /** 可选：本轮请求的工具子集；缺省取三级交集全集。 */
+  requestedTools?: string[];
+}
 
 /** 绑定落库的单条插件视图（不含明文、不含 hash/salt）。 */
 export interface BoundPlugin {
@@ -22,7 +34,7 @@ export interface BoundPlugin {
   boundAt: string;
 }
 
-/** 会话绑定记录；空记录等价于未绑定（合成器产出仅 base patch 的覆盖层）。 */
+/** 会话绑定记录；空记录等价于未绑定（合成器产出仅 base patch 的覆盖层，§7.5）。 */
 export interface SessionBindRecord {
   sessionId: string;
   principal: string;
@@ -32,7 +44,7 @@ export interface SessionBindRecord {
 }
 
 /**
- * 绑定记录库存（段 1 内存实现；PG 持久化随后续段迁移）。
+ * 绑定记录库存（段 1 内存实现；PG 持久化随 §9.7 段 2 迁移）。
  * 拷贝入出库内字段，避免外部回写白名单/工具集。
  */
 export class SessionBindStore {

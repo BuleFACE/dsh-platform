@@ -3,12 +3,21 @@ import { EngineRunner } from './runner.js';
 import { createServer } from './http-server.js';
 import { BridgeArchivist } from './archive/bridge-archivist.js';
 import { NOOP_ARCHIVE_HOOK } from './archive/port.js';
+import { createBridgeMcpRuntime } from './mcp/mcp-runtime.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
   // 段 1：归档钩子注入 no-op 实现；段 2 接平台内部端点/MinIO 时替换为真实实现。
   const archivist = new BridgeArchivist(NOOP_ARCHIVE_HOOK);
   const runner = new EngineRunner(config, archivist);
+  if (config.mcp) {
+    runner.attachMcpRuntime(
+      createBridgeMcpRuntime(config.mcp, {
+        has: (sid) => runner.getSession(sid) !== undefined,
+        isBusy: (sid) => runner.hasActiveTurn(sid),
+      }),
+    );
+  }
   await runner.init();
 
   const server = createServer(runner, config);

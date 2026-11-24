@@ -45,6 +45,19 @@ export interface SessionRecord {
   createdAt: number;
 }
 
+/** MCP 令牌/片段/绑定链配置（全部来自环境变量；缺省 secret 为空时 MCP 链不启用）。 */
+export interface BridgeMcpConfig {
+  /** 片段 HMAC 密钥；空串表示 MCP 绑定链禁用。 */
+  hmacSecret: string;
+  endpointWhitelist: string[];
+  tokenRefNamespaceWhitelist: string[];
+  derivedTokenTtlMs: number;
+  /** 平台级工具白名单；含 `*` 表示平台层不收紧。 */
+  platformToolAllowlist: string[];
+  /** 每轮合成 patch 落盘目录（tmpfs/emptyDir），按会话分子目录。 */
+  patchStateDir: string;
+}
+
 /** 桥启动配置（全部来自环境变量，见 docs/engine-image-v1.md）。 */
 export interface BridgeConfig {
   /** 桥监听端口，默认 8100。 */
@@ -65,4 +78,6 @@ export interface BridgeConfig {
   killWaitMs?: number;
   /** 内部存档/恢复端点令牌（X-Internal-Token）；缺省空串时 fail-closed 一律 401。 */
   internalToken?: string;
+  /** MCP 绑定链配置；缺省 undefined 表示链未启用。 */
+  mcp?: BridgeMcpConfig;
 }

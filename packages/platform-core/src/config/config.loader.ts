@@ -12,6 +12,14 @@ export type EngineAdapterKind = 'mock' | 'dsh-bridge';
 export type EngineResolverKind = 'static' | 'scheduler';
 export type FacadeToolCallMode = 'passthrough' | 'suppress';
 
+export interface RemoteLibGatewayConfig {
+  enabled: boolean;
+  endpoint: string;
+  token: string;
+  timeoutMs: number;
+  limit: number;
+}
+
 export interface PlatformConfig {
   app: { name: string; env: string };
   server: { host: string; port: number; basePath: string };
@@ -43,8 +51,11 @@ export interface PlatformConfig {
     pg: { enabled: boolean; url: string; poolMax: number };
   };
   gateway: {
-    mnemon: { endpoint: string; timeoutMs: number };
+    mnemon: { endpoint: string; timeoutMs: number; token: string };
     mem0: { endpoint: string; apiKeyRef: string; timeoutMs: number };
+    knowledge: RemoteLibGatewayConfig;
+    rule: RemoteLibGatewayConfig;
+    param: RemoteLibGatewayConfig;
     context: { maxMemory: number; maxKnowledge: number; maxRules: number; maxValueChars: number };
     warnings: string[];
   };
@@ -53,6 +64,7 @@ export interface PlatformConfig {
     endpointWhitelist: string[];
     tokenRefNamespaceWhitelist: string[];
     derivedTokenTtlMs: number;
+    bind: { platformToolAllowlist: string[] };
     warnings: string[];
   };
   archive: {
@@ -77,7 +89,14 @@ export interface PlatformConfig {
     warnings: string[];
   };
   audit: {
-    pg: { enabled: boolean; url: string; poolMax: number };
+    pg: {
+      enabled: boolean;
+      url: string;
+      poolMax: number;
+      retentionDays: number;
+      partitionByMonth: boolean;
+      redactKeys: string[];
+    };
     memory: {
       enabled: boolean;
       capacity: number;
@@ -114,8 +133,28 @@ function nonNegativeInt(raw: unknown, fallback: number, field: string): number {
   return n;
 }
 
+/**
+ * 四库远端段（knowledge / rule / param）。enabled=true 但 endpoint 为空必须拒绝启动，
+ * 避免“以为接了远端、实际静默落本地”的假联通。
+ */
+function parseRemoteLibConfig(raw: unknown, key: string): RemoteLibGatewayConfig {
+  const section = isPlainObject(raw) ? raw : {};
+  const enabled = Boolean(lookup(section, 'enabled') ?? false);
+  const endpoint = String(lookup(section, 'endpoint') ?? '');
+  const token = String(lookup(section, 'token') ?? '');
+  const timeoutMs = positiveInt(lookup(section, 'timeoutMs'), 3000, `gateway.${key}.timeoutMs`);
+  const limit = positiveInt(lookup(section, 'limit'), 100, `gateway.${key}.limit`);
+  if (limit > 500) {
+    throw new ConfigError(`gateway.${key}.limit 非法：${limit}（上限 500）`);
+  }
+  if (enabled && !endpoint) {
+    throw new ConfigError(`gateway.${key}.enabled=true 但 endpoint 为空（fail-closed，须注入 DSH__GATEWAY__${key.toUpperCase()}__ENDPOINT）`);
+  }
+  return { enabled, endpoint: endpoint.replace(/\/+$/, ''), token, timeoutMs, limit };
+}
+
 function nonEmptyStringArray(raw: unknown, fallback: string[], field: string): string[] {
-  const list = Array.isArray(raw) ? raw : fallback;
+  const list = typeof raw === 'string' ? raw.split(',').map((x) => x.trim()) : Array.isArray(raw) ? raw : fallback;
   if (list.length === 0 || list.some((x) => typeof x !== 'string' || x.trim() === '')) {
     throw new ConfigError(`${field} 必须为非空字符串数组`);
   }
@@ -295,9 +334,13 @@ function validate(cfg: Plain): PlatformConfig {
   const contextRaw = isPlainObject(lookup(gatewayRaw, 'context')) ? lookup(gatewayRaw, 'context') : {};
   const mnemonEndpoint = String(lookup(mnemonRaw, 'endpoint') ?? '');
   const mnemonTimeoutMs = positiveInt(lookup(mnemonRaw, 'timeoutMs'), 3000, 'gateway.mnemon.timeoutMs');
+  const mnemonToken = String(lookup(mnemonRaw, 'token') ?? '');
   const mem0Endpoint = String(lookup(mem0Raw, 'endpoint') ?? '');
   const mem0ApiKeyRef = String(lookup(mem0Raw, 'apiKeyRef') ?? '');
   const mem0TimeoutMs = positiveInt(lookup(mem0Raw, 'timeoutMs'), 3000, 'gateway.mem0.timeoutMs');
+  const knowledgeRemote = parseRemoteLibConfig(lookup(gatewayRaw, 'knowledge'), 'knowledge');
+  const ruleRemote = parseRemoteLibConfig(lookup(gatewayRaw, 'rule'), 'rule');
+  const paramRemote = parseRemoteLibConfig(lookup(gatewayRaw, 'param'), 'param');
   const maxMemory = nonNegativeInt(lookup(contextRaw, 'maxMemory'), 20, 'gateway.context.maxMemory');
   const maxKnowledge = nonNegativeInt(lookup(contextRaw, 'maxKnowledge'), 10, 'gateway.context.maxKnowledge');
   const maxRules = nonNegativeInt(lookup(contextRaw, 'maxRules'), 20, 'gateway.context.maxRules');
@@ -319,6 +362,12 @@ function validate(cfg: Plain): PlatformConfig {
     'mcp.tokenRefNamespaceWhitelist',
   );
   const derivedTokenTtlMs = positiveInt(lookup(mcpRaw, 'derivedTokenTtlMs'), 30 * 60 * 1000, 'mcp.derivedTokenTtlMs');
+  const bindRaw = isPlainObject(lookup(mcpRaw, 'bind')) ? lookup(mcpRaw, 'bind') : {};
+  const platformToolAllowlist = nonEmptyStringArray(
+    lookup(bindRaw, 'platformToolAllowlist'),
+    ['*'],
+    'mcp.bind.platformToolAllowlist',
+  );
   const mcpWarnings: string[] = [];
   if (!hmacSecret) {
     if (facadeEnvName !== 'local') {
@@ -396,17 +445,36 @@ function validate(cfg: Plain): PlatformConfig {
   // 审计鉴权守卫：非 local 环境 token 为空必须拒绝启动，除非显式 allowNoAuth 逃生舱；
   // local 允许空但打 WARN。告警经 audit.warnings 带出，由启动日志逐条醒目输出。
   const auditRaw = isPlainObject(cfg.audit) ? cfg.audit : {};
+  const auditPgRaw = isPlainObject(lookup(auditRaw, 'pg')) ? lookup(auditRaw, 'pg') : {};
+  const auditPgEnabled = Boolean(lookup(auditPgRaw, 'enabled') ?? false);
+  const auditPgUrl = String(lookup(auditPgRaw, 'url') ?? '');
+  const auditPgPoolMax = positiveInt(lookup(auditPgRaw, 'poolMax'), 5, 'audit.pg.poolMax');
+  const auditRetentionDays = nonNegativeInt(lookup(auditPgRaw, 'retentionDays'), 0, 'audit.pg.retentionDays');
+  const auditPartitionByMonth = Boolean(lookup(auditPgRaw, 'partitionByMonth') ?? true);
+  const auditRedactKeys = nonEmptyStringArray(
+    lookup(auditPgRaw, 'redactKeys'),
+    ['authorization', 'token', 'apiKey', 'apiSecret', 'secret', 'password', 'accessKey', 'secretKey'],
+    'audit.pg.redactKeys',
+  );
+  // PG 关闭时的内存环形缓冲：local 默认开；非 local 必须显式 enabled=true 才允许（重启即失，禁止生产依赖）。
   const auditMemoryRaw = isPlainObject(lookup(auditRaw, 'memory')) ? lookup(auditRaw, 'memory') : {};
   const auditEnvName = String(lookup(cfg.app, 'env') ?? 'base');
   const auditMemoryEnabled =
     lookup(auditMemoryRaw, 'enabled') === undefined ? auditEnvName === 'local' : Boolean(lookup(auditMemoryRaw, 'enabled'));
   const auditMemoryCapacity = positiveInt(lookup(auditMemoryRaw, 'capacity'), 1000, 'audit.memory.capacity');
-  const auditPgRawLocal = isPlainObject(lookup(auditRaw, 'pg')) ? lookup(auditRaw, 'pg') : {};
-  const auditPgEnabledLocal = Boolean(lookup(auditPgRawLocal, 'enabled') ?? false);
   const ingestToken = String(lookup(auditRaw, 'ingestToken') ?? '');
   const adminToken = String(lookup(auditRaw, 'adminToken') ?? '');
   const allowNoAuth = Boolean(lookup(auditRaw, 'allowNoAuth') ?? false);
   const envName = String(lookup(cfg.app, 'env') ?? 'base');
+  const schedulerToken = String(lookup(cfg.engine, 'schedulerToken') ?? '');
+  if (envName !== 'local') {
+    if (!schedulerToken.trim()) {
+      throw new ConfigError('engine.schedulerToken 为空；非 local 环境必须注入调度器令牌（环境变量 DSH__ENGINE__SCHEDULERTOKEN）');
+    }
+    if (!fourlibPgUrl.trim()) {
+      throw new ConfigError('fourlib.pg.url 为空；非 local 环境必须注入四库 PG 连接串（环境变量 DSH__FOURLIB__PG__URL）');
+    }
+  }
   const auditMissing: string[] = [];
   if (!ingestToken) auditMissing.push('ingestToken');
   if (!adminToken) auditMissing.push('adminToken');
@@ -422,7 +490,7 @@ function validate(cfg: Plain): PlatformConfig {
       `audit.${auditMissing.join('、')} 为空，审计鉴权未启用（${reason}）；仅限内网联调，禁止用于生产环境`,
     );
   }
-  if (!auditPgEnabledLocal && auditMemoryEnabled) {
+  if (!auditPgEnabled && auditMemoryEnabled) {
     auditWarnings.push(
       'audit.pg 未启用，审计写入内存环形缓冲（重启即失）；生产/非 local 环境必须启用 audit.pg 持久化',
     );
@@ -483,8 +551,11 @@ function validate(cfg: Plain): PlatformConfig {
       },
     },
     gateway: {
-      mnemon: { endpoint: mnemonEndpoint, timeoutMs: mnemonTimeoutMs },
+      mnemon: { endpoint: mnemonEndpoint, timeoutMs: mnemonTimeoutMs, token: mnemonToken },
       mem0: { endpoint: mem0Endpoint, apiKeyRef: mem0ApiKeyRef, timeoutMs: mem0TimeoutMs },
+      knowledge: knowledgeRemote,
+      rule: ruleRemote,
+      param: paramRemote,
       context: { maxMemory, maxKnowledge, maxRules, maxValueChars },
       warnings: gatewayWarnings,
     },
@@ -493,6 +564,7 @@ function validate(cfg: Plain): PlatformConfig {
       endpointWhitelist,
       tokenRefNamespaceWhitelist,
       derivedTokenTtlMs,
+      bind: { platformToolAllowlist },
       warnings: mcpWarnings,
     },
     archive: {
@@ -518,9 +590,12 @@ function validate(cfg: Plain): PlatformConfig {
     },
     audit: {
       pg: {
-        enabled: Boolean(pick(pick(auditRaw, 'pg', {}), 'enabled', false)),
-        url: String(pick(pick(auditRaw, 'pg', {}), 'url', 'postgres://127.0.0.1:5432/dsh')),
-        poolMax: Number(pick(pick(auditRaw, 'pg', {}), 'poolMax', 5)),
+        enabled: auditPgEnabled,
+        url: auditPgUrl,
+        poolMax: auditPgPoolMax,
+        retentionDays: auditRetentionDays,
+        partitionByMonth: auditPartitionByMonth,
+        redactKeys: auditRedactKeys,
       },
       memory: {
         enabled: auditMemoryEnabled,
