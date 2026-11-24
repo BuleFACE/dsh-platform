@@ -145,4 +145,18 @@ export class SessionService {
   getHandle(sessionId: string): SessionHandle | undefined {
     return this.handles.get(sessionId);
   }
+
+  /** 管理端只读台账：当前已登记句柄快照（拷贝，避免外部回写句柄字段） */
+  listHandles(): SessionHandle[] {
+    return [...this.handles.values()].map((handle) => ({ ...handle }));
+  }
+
+  /**
+   * 管理端强制回收：摘除本地登记句柄（不触发适配器关闭链路）。
+   * 返回是否原本存在登记；调度器槽位回收由管理服务侧另行调用。
+   */
+  dropHandle(sessionId: string): boolean {
+    const existed = this.handles.delete(sessionId);
+    return existed;
+  }
 }

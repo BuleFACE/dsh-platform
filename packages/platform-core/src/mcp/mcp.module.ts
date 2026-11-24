@@ -7,9 +7,12 @@ import {
   createMcpTokenServices,
   type McpTokenServices,
 } from './mcp-factory.js';
+import { SessionBindStore } from './bind.js';
 
 /** 令牌服务聚合 DI token。 */
 export const MCP_TOKEN_SERVICES = 'MCP_TOKEN_SERVICES';
+/** 会话绑定记录库存 DI token。 */
+export const MCP_BIND_STORE = 'MCP_BIND_STORE';
 
 /**
  * MCP 模块（片段验签/nonce 一次性消费 + 主/派生令牌联动）。
@@ -31,7 +34,8 @@ export const MCP_TOKEN_SERVICES = 'MCP_TOKEN_SERVICES';
       inject: [PLATFORM_CONFIG],
       useFactory: (config: PlatformConfig): McpTokenServices => createMcpTokenServices(config.mcp),
     },
+    { provide: MCP_BIND_STORE, useFactory: (): SessionBindStore => new SessionBindStore() },
   ],
-  exports: [McpFragmentService, MCP_TOKEN_SERVICES],
+  exports: [McpFragmentService, MCP_TOKEN_SERVICES, MCP_BIND_STORE],
 })
 export class McpModule {}
