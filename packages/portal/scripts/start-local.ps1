@@ -1,4 +1,4 @@
-#Requires -PSEdition Core
+﻿#Requires -PSEdition Core
 <#
 .SYNOPSIS
   DSH 门户（LibreChat）本机一键启动脚本（Phase 1 任务1）。
@@ -36,16 +36,28 @@ $RepoRoot = Split-Path -Parent (Split-Path -Parent $PortalDir)
 $ProbeDir = Join-Path $RepoRoot '_probe\phase1\librechat'
 New-Item -ItemType Directory -Force -Path $ProbeDir | Out-Null
 
-# ---------- 1. 解析 Node 24：优先 PATH，其次本机工具链解压目录 ----------
+# ---------- 1. 解析 Node 24：优先 $env:DSH_NODE_HOME，其次 PATH，再次仓库 tools/ 便携目录探测 ----------
 function Resolve-Node {
+  # 1) 显式环境变量 DSH_NODE_HOME（Node 安装目录，内含 node.exe）
+  if ($env:DSH_NODE_HOME) {
+    $candidate = Join-Path $env:DSH_NODE_HOME 'node.exe'
+    if (Test-Path $candidate) { return $candidate }
+    throw "DSH_NODE_HOME 指定的目录下未找到 node.exe：$env:DSH_NODE_HOME"
+  }
+  # 2) PATH 中的 node，主版本 >= 24
   $cmd = Get-Command node -ErrorAction SilentlyContinue
   if ($cmd) {
     $ver = [version]((& node -v).TrimStart('v'))
     if ($ver.Major -ge 24) { return $cmd.Source }
   }
-  $toolchain = 'D:\DoubaoRepo\tools\node24\node-v24.22.3-win-x64\node.exe'
-  if (Test-Path $toolchain) { return $toolchain }
-  throw '未找到 Node >=24：请安装 Node 24，或将其目录前置到 PATH。'
+  # 3) 仓库相对 tools/node-* 便携目录通配探测（不写死本机绝对路径）
+  $toolsDir = Join-Path $RepoRoot 'tools'
+  if (Test-Path $toolsDir) {
+    $probe = Get-ChildItem -Path $toolsDir -Recurse -Filter 'node.exe' -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match 'node-v?\d' } | Select-Object -First 1
+    if ($probe) { return $probe.FullName }
+  }
+  throw '未找到 Node >=24：请设置 $env:DSH_NODE_HOME 指向 Node 24 安装目录，或将 node 前置到 PATH。'
 }
 $NodeExe = Resolve-Node
 $NodeDir = Split-Path $NodeExe
@@ -55,7 +67,7 @@ Write-Host "[node] $(& $NodeExe -v) -> $NodeExe"
 # ---------- 2. 检查 MongoDB 27017 ----------
 $mongoUp = (Test-NetConnection -ComputerName '127.0.0.1' -Port 27017 -WarningAction SilentlyContinue).TcpTestSucceeded
 if (-not $mongoUp) {
-  throw 'MongoDB 27017 未监听：请先启动本机便携版 mongod（dbpath=D:\DoubaoRepo\tools\mongodb-data）。'
+  throw 'MongoDB 27017 未监听：请先启动本机 mongod（数据目录可由 $env:DSH_MONGO_DBPATH 指定；本脚本只检查端口，不负责拉起 mongod）。'
 }
 Write-Host '[mongo] 127.0.0.1:27017 可达'
 
