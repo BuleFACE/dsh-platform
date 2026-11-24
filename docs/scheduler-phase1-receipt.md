@@ -168,5 +168,5 @@ python scripts/k8s/warmpool_scheduler_probe.py
 # VM 上人工复核
 sudo k3s kubectl get deploy warmpool -n dsh-engine
 sudo k3s kubectl get pods,svc,endpoints -n dsh-engine
-curl -s http://192.168.66.10:30820/v1/status -H 'X-Scheduler-Token: phase1-scheduler-token'
+curl -s http://192.168.66.10:30820/v1/status -H 'X-Scheduler-Token: <SCHEDULER_TOKEN>'   # 令牌取自环境变量 SCHED_TOKEN（本地测试值由 *.local.env 提供）
 ```

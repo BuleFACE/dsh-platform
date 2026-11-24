@@ -30,8 +30,11 @@ fourlib:
 
 # 审计鉴权：test 为内网联调环境，沿用空 token + 显式逃生舱（启动会打醒目 WARN）。
 # 生产（prod.yaml）必须注入 DSH__AUDIT__INGESTTOKEN / ADMINTOKEN，禁止开启 allowNoAuth。
+# 审计 PG：test 暂未接审计库，显式逃生舱放行内存降级（启动打醒目 WARN，重启即失）；
+# 生产必须注入 DSH__AUDIT__PG__ENABLED=true / DSH__AUDIT__PG__URL，禁止开启 allowMemoryWithoutPg。
 audit:
   allowNoAuth: true
+  allowMemoryWithoutPg: true
 
 # 暖池线 test 基线：常驻 2 / 峰值 8（VM 与其它开发栈共享内存，资源受限）。
 # 这是运行基线，不是能力上限；需要 8 并发真机验证时临时把 min/size 拉回 8，验完再缩。

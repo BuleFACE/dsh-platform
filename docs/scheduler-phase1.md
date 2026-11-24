@@ -30,25 +30,27 @@
 
 ### 调用样例
 
+> 鉴权头 `X-Scheduler-Token` 的取值来自环境变量 `SCHED_TOKEN`（本地测试值由未跟踪的 `*.local.env` 提供，仓库内不保存明文令牌）；下文样例以 `<SCHEDULER_TOKEN>` 占位。
+
 ```bash
 # 健康检查（免鉴权）
 curl -s http://192.168.66.10:30820/healthz
 
 # 分配（粘滞）
 curl -s -X POST http://192.168.66.10:30820/v1/allocate \
-  -H 'X-Scheduler-Token: phase1-scheduler-token' \
+  -H 'X-Scheduler-Token: <SCHEDULER_TOKEN>' \
   -H 'Content-Type: application/json' \
   -d '{"sessionId":"sid-001"}'
 
 # 释放
 curl -s -X POST http://192.168.66.10:30820/v1/release \
-  -H 'X-Scheduler-Token: phase1-scheduler-token' \
+  -H 'X-Scheduler-Token: <SCHEDULER_TOKEN>' \
   -H 'Content-Type: application/json' \
   -d '{"sessionId":"sid-001"}'
 
 # 状态与审计
 curl -s http://192.168.66.10:30820/v1/status \
-  -H 'X-Scheduler-Token: phase1-scheduler-token'
+  -H 'X-Scheduler-Token: <SCHEDULER_TOKEN>'
 ```
 
 ## 3. 会话分配表与单实例单会话不变量
@@ -236,10 +238,10 @@ sudo k3s kubectl describe deploy warmpool -n dsh-engine | sed -n '/Containers:/,
 
 # 3. API 冒烟
 curl -s http://192.168.66.10:30820/healthz
-curl -s http://192.168.66.10:30820/v1/status -H 'X-Scheduler-Token: phase1-scheduler-token'
+curl -s http://192.168.66.10:30820/v1/status -H 'X-Scheduler-Token: <SCHEDULER_TOKEN>'
 
 # 4. 粘滞 → 杀 Pod → 迁移
-curl -s -X POST http://192.168.66.10:30820/v1/allocate -H 'X-Scheduler-Token: phase1-scheduler-token' -H 'Content-Type: application/json' -d '{"sessionId":"sid-check"}'
+curl -s -X POST http://192.168.66.10:30820/v1/allocate -H 'X-Scheduler-Token: <SCHEDULER_TOKEN>' -H 'Content-Type: application/json' -d '{"sessionId":"sid-check"}'
 # 记录 pod 名后：
 sudo k3s kubectl delete pod <pod名> -n dsh-engine
 # 再次 allocate 同一 sessionId，pod 应变化；readyReplicas 回到当前基线（常驻2；临时扩容时8）

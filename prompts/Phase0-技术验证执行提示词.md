@@ -14,7 +14,7 @@
 
 【环境与资产】
 1. 本机 Windows 为开发机，新项目根目录 D:\DoubaoRepo\DSH产品化重构，所有新代码写在这里。
-2. 测试 VM：x86 架构 Debian 13，IP 192.168.66.10，SSH 账户 raticat / 密码 pp521，已装 docker 和 k3s，可联网；所有 SSH 操作用 Python paramiko 执行；所有 docker 镜像拉取在 VM 上完成。
+2. 测试 VM：x86 架构 Debian 13，IP 192.168.66.10，SSH 账户 raticat / 密码 `<VM_PASSWORD>`（本地测试值由环境变量 VM_PASS / `*.local.env` 提供，仓库内不保存明文），已装 docker 和 k3s，可联网；所有 SSH 操作用 Python paramiko 执行；所有 docker 镜像拉取在 VM 上完成。
 3. 参考实现：D:\DoubaoRepo\DSH产品化\dsh-api——此前已用 API 形态封装 DSH 且 22 组测试全过，headless 验证以它为第一参考；只读参考，禁止修改其源码。
 4. LibreChat 源码获取：GitHub danny-avila/LibreChat（MIT），npm 国内源直跑即可，无需翻墙。
 5. 生产网（192.168.11.x）与本次工作完全无关，任何情况下不得连接。

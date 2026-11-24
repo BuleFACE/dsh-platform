@@ -12,7 +12,7 @@ Phase1 暖池调度器六项验收取证脚本（测试 VM 192.168.66.10，k3s�
 
 环境变量：
   SCHED_URL   调度器对外地址，默认 http://192.168.66.10:30820
-  SCHED_TOKEN X-Scheduler-Token，默认 phase1-scheduler-token
+  SCHED_TOKEN X-Scheduler-Token，必填，缺失时报错退出（本地测试值由 *.local.env 提供）
   RUN_TTL=1   执行 TTL 回收取证（会临时把 TTL 调到 45s 并重启调度器）
 
 证据落盘：_probe/phase1/scheduler/probe/
@@ -33,7 +33,9 @@ sys.path.insert(0, HERE)
 from warmpool_scheduler_lib import connect, run, k3s, save_evidence, upload_text  # noqa: E402
 
 SCHED_URL = os.environ.get("SCHED_URL", "http://192.168.66.10:30820").rstrip("/")
-SCHED_TOKEN = os.environ.get("SCHED_TOKEN", "phase1-scheduler-token")
+SCHED_TOKEN = os.environ.get("SCHED_TOKEN")
+if not SCHED_TOKEN:
+    sys.exit("缺少 SCHED_TOKEN：请通过环境变量提供调度器令牌（仓库内不保存凭据；本地测试值由 *.local.env 提供）")
 RUN_TTL = os.environ.get("RUN_TTL", "0") == "1"
 
 EVID_DIR = os.path.join(REPO, "_probe", "phase1", "scheduler", "probe")

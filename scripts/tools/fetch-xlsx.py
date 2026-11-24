@@ -1,7 +1,8 @@
 import base64, hashlib, os, sys, time, urllib.request
 
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 URL = "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
-OUT = r"D:\DoubaoRepo\DSH产品化重构\vendor\xlsx-0.20.3.tgz"
+OUT = os.path.join(REPO_ROOT, 'vendor', 'xlsx-0.20.3.tgz')
 EXPECTED = "oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA=="
 
 os.makedirs(os.path.dirname(OUT), exist_ok=True)

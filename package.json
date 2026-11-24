@@ -13,6 +13,10 @@
     "test": "pnpm -r --workspace-concurrency=2 run test",
     "build": "pnpm -r --workspace-concurrency=2 run build",
     "verify": "pnpm lint && pnpm test && pnpm build",
+    "sim": "node scripts/sim/run-sim.mjs",
+    "sim:verify": "node scripts/sim/run-sim.mjs --verify",
+    "sim:no-build": "node scripts/sim/run-sim.mjs --no-build",
+    "demo": "node scripts/sim/run-demo.mjs",
     "clean": "pnpm -r run clean"
   },
   "devDependencies": {

@@ -188,25 +188,45 @@
 
 ## 五、Phase 2 段 2 实测遗留与待拍板（2026-11-23 登记）
 
-> 来源：`Phase2-段2-执行报告.md`（同仓库根目录）。本段暖池复测 / MinIO 存档 E2E / 调度器 Node24 amd64 上线已验证；**四库仅完成可达性核查，未真实联调**。本节只登记结论与缺口，不实现、不排期、不改代码。状态口径：**已验证**（有真机证据）/ **未验证**（仅构建或设计，未运行）/ **阻塞**（缺服务、凭据或镜像）。
+> 来源：`Phase2-段2-执行报告.md`（同仓库根目录）。本段暖池复测 / MinIO 存档 E2E / 调度器 Node24 amd64 上线已验证；**四库仅完成可达性核查，未真实联调**。状态口径：**已验证**（有真机证据）/ **未验证**（仅构建或设计，未运行）/ **阻塞（B 类·内网）**（缺真实服务、凭据或镜像，按 `docs/local-vs-intranet-scope.md` 留内网）。
+>
+> **2026-11-23 口径覆盖**：涉及连接四库与 MCPHub 的真实端点/凭据只能到内网做；其余实现与调试必须本机做完。B 类仍要求契约冻结、本地仿真端点跑通、配置开关就位（默认关、缺配置不崩）。本节 §5.1 四项据此统一标为 **B 类（内网）**；A 类工作项见 §5.1.1。
 
-### 5.1 阻塞项（四库服务 / 凭据 / 镜像）
+### 5.1 B 类（内网执行，本地只做契约/仿真/配置开关）
 
-1. **WeKnora 知识通路（阻塞）**：app 仅 `/health` 200，业务 API 全部 401；登录端点 / 授权方式未实测，机器账号缺失，路由与数据集字段清单未知；docreader gRPC 探针 `exec format error` CrashLoop（被杀的是探针二进制，非应用本体）。待输入：登录方式（账号密码或机器账号 token）、业务 API / 数据集路由与字段清单、集群内 base URL；随后落地 KnowledgePort 适配器与 `gateway.knowledge.*` 配置键。证据：`_probe/phase2/segment2/fourlib-reachability/01-*`、`06-*`。
-2. **准绳 zs 规则 / 参数通路（阻塞）**：zs-db 集群内可达（rules 8 / params 7 / rule_versions 11 / param_versions 14，pg_trgm 1.6）；zs-api / zs-mcp / zs-web 均 ImagePullBackOff——x86 镜像在 docker daemon 但未导入 k3s containerd，deployment 仍指向生产 Harbor `192.168.11.50:30090`，离线拉取必然超时。待办：x86 三服务镜像导入 containerd（或 retag 本地 30002 并修 deployment image）；起服务后复核 `/healthz`、`/readyz` 与查询 API、鉴权头；取 `zs-secret` 内 `dsn-postgres` / `dsn-app` 与服务令牌；再接 RulePort / ParamPort。证据：`02-*`、`06-ctr-images-zs.txt`、`07-zs-rowcount.txt`。
-3. **记忆通路选型（待拍板，阻塞对接）**：dsh-mnemon 为进程内 DSH 插件，不暴露独立 HTTP REST；引擎头less 镜像未装插件，DSH_HOME 为空；网关 `HttpMnemonTransport` 期望独立 HTTP endpoint。路线二选一：(a) 头less profile 内置 mnemon 插件（镜像烘焙或持久化 DSH_HOME），传输改进程内调用；(b) 新建独立 mnemon HTTP 适配层，暴露 `/memory.add`、`/memory.recall` 与契约响应。mem0 server 未部署（CM `mem0-pg-init` 与 4 键 secret 已就位），按选型结果决定是否部署。证据：`04-mem0-*`、`05-engine-*`、`06-engine-find-mnemon.txt`、`07-dshweb-*`；契约 `docs/dsh-mnemon-contract.md`。
-4. **secretRef 解析（未验证）**：存档守卫认可 secretRef 非空作为凭据来源声明，但工厂仍直注 AK/SK；上线前需部署层 / 密钥管理把 secretRef 解析为实际 AK/SK 注入环境变量，并明确生产 Secret 下发与轮换方式。证据：`minio/minio-archive-receipt.md` §6.1。
+1. **WeKnora 知识通路（B 类·内网）**：app 仅 `/health` 200，业务 API 全部 401；登录端点 / 授权方式未实测，机器账号缺失，路由与数据集字段清单未知；docreader gRPC 探针 `exec format error` CrashLoop（被杀的是探针二进制，非应用本体）。待输入：登录方式（账号密码或机器账号 token）、业务 API / 数据集路由与字段清单、集群内 base URL；随后落地 KnowledgePort 适配器与 `gateway.knowledge.*` 配置键。证据：`_probe/phase2/segment2/fourlib-reachability/01-*`、`06-*`。
+2. **准绳 zs 规则 / 参数通路（B 类·内网）**：zs-db 集群内可达（rules 8 / params 7 / rule_versions 11 / param_versions 14，pg_trgm 1.6）；zs-api / zs-mcp / zs-web 均 ImagePullBackOff——x86 镜像在 docker daemon 但未导入 k3s containerd，deployment 仍指向生产 Harbor `192.168.11.50:30090`，离线拉取必然超时。待办：x86 三服务镜像导入 containerd（或 retag 本地 30002 并修 deployment image）；起服务后复核 `/healthz`、`/readyz` 与查询 API、鉴权头；取 `zs-secret` 内 `dsn-postgres` / `dsn-app` 与服务令牌；再接 RulePort / ParamPort。证据：`02-*`、`06-ctr-images-zs.txt`、`07-zs-rowcount.txt`。
+3. **记忆通路选型（B 类·内网，本地按契约仿真）**：dsh-mnemon 为进程内 DSH 插件，不暴露独立 HTTP REST；引擎头less 镜像未装插件，DSH_HOME 为空。平台侧 `HttpMnemonTransport` 已按 `docs/fourlib-endpoint-contract.md` v1 对齐 `/v1/memory/add`、`/v1/memory/recall`，并支持 `gateway.mnemon.token`；2026-11-23 本地仿真 `memoryRecall=1`（全链冒烟）、门户一轮 `memoryRecall=29`。内网二选一：(a) 头less profile 内置 mnemon 插件（镜像烘焙或持久化 DSH_HOME），传输改进程内调用；(b) 新建独立 mnemon HTTP 适配层，按 v1 契约暴露 `/v1/memory/*`。mem0 server 未部署（CM `mem0-pg-init` 与 4 键 secret 已就位），按选型结果决定是否部署。证据：`04-mem0-*`、`05-engine-*`、`06-engine-find-mnemon.txt`、`07-dshweb-*`；契约 `docs/dsh-mnemon-contract.md`。`MemoryFourLibProvider` 仅保留为离线单测/本地内存实现，不再作为生产记忆通路。
+4. **secretRef 解析（B 类·内网）**：存档守卫认可 secretRef 非空作为凭据来源声明，但工厂仍直注 AK/SK；上线前需部署层 / 密钥管理把 secretRef 解析为实际 AK/SK 注入环境变量，并明确生产 Secret 下发与轮换方式。证据：`minio/minio-archive-receipt.md` §6.1。
+
+### 5.1.1 A 类（本地必须做完；到内网只改配置）
+
+> 判据：代码写完 + 本机/测试 VM 跑通 + 可复现证据；到内网只改 `config/<env>.yaml` / 环境变量 / Secret，不改代码、不改清单结构。顺序按用户 2026-11-23 指令，1→11 串行依赖。
+
+| # | 项 | 本地验收 | 当前状态 |
+|---|---|---|---|
+| 1 | 四库契约冻结 + 本地仿真端点 | `docs/fourlib-endpoint-contract.md` 存在；`node scripts/sim/fourlib-sim.mjs` 支持正常/401/5xx/超时/字段缺失 | 完成（2026-11-23） |
+| 2 | 四库远端适配器 | knowledge/rule/param 远端 Port + `gateway.*` 配置键；五类用例对仿真端点通过 | 完成（2026-11-23，51/51） |
+| 3 | 本地全链仿真 | `pnpm sim` 拉起仿真四库 + 仿真 MCPHub + platform-core + 调度器，门户走通一轮 | 完成（2026-11-23，门户一轮 memoryRecall=29） |
+| 4 | MCP 令牌全链 | per-turn patch、`POST /v1/sessions/{sid}/bind`、下一轮生效；VM 真引擎 Pod 验插件变更/越权/重放 | 完成（2026-11-23，本机 270/28，VM 13 场景） |
+| 5 | 工作区存档收口 | `out/` 产物回传并挂门户消息，本地 MinIO + 门户字节一致 | 完成（2026-11-23，PASS） |
+| 6 | 门户端到端接线 | 四库/令牌/存档在门户可见可用，本地门户起、完整会话跑通 | 完成（2026-11-23，PASS） |
+| 7 | 门户镜像离线供应链 | 本地构建 → `docker save` → `ctr images import` 导回可用，不依赖 registry 监听 | 完成（2026-11-23，完整 api+client 镜像，VM PASS） |
+| 8 | xlsx 等 CDN 依赖内部化 | 本地 verdaccio 仿真实源，`pnpm install --offline` 可复现，哈希与 `vendor/sheetjs-ce-0.20.3.tgz` 一致 | 完成（xlsx 包级；全量 closure 留内网 verdaccio，B 类） |
+| 9 | 调度进阶 | 全局并发上限、队列水位 2↔8 自动扩缩、降冷唤醒状态恢复；VM 验完缩回 2 | 完成（2026-11-23，本地 66/66，VM 8 项 PASS，终态 2/2） |
+| 10 | 审计 PG 生产化 + 配置自检 | 分区/保留/连接池/脱敏；非 local 缺 5 个关键键逐个断言拒启 | 完成（2026-11-23，47/47） |
+| 11 | 重出交付包 | A 类定稿后打新包 + MANIFEST，旧包标过期 | 完成（2026-11-23，p3；13,299 条 MANIFEST；67.7MB tar.gz） |
 
 ### 5.2 未验证项（构建 / 设计已就位，运行时待验）
 
 5. **引擎 arm64 未构建（未验证）**：dsh-engine 基线 / 桥 arm64 待构建；调度器 arm64 镜像（`node24-arm64-v1`）仅完成构建与 manifest/config blob 架构证明，未导入 containerd、未在 x86 运行。需原生 arm64 节点或多阶段参数化构建，生产鲲鹏 920 / 麒麟 V10 真机验证另立批次（与 §一.9 合并跟踪）。证据：`scheduler-node24/arm64-manifest-proof.txt`、`build-arm64.log`。
-6. **门户嵌套仓 dirty（未复核）**：LibreChat fork 二开改动边界待复核；上游基线 4700c44 / v0.8.9 / 1.3.19。证据：`docs/portal-fork-baseline.md`。
+6. **门户嵌套仓 dirty（已解决，2026-11-23）**：`packages/portal/librechat` 已作为独立 `librechat-dsh` 工作树存在（remote `gitee https://gitee.com/bulefacehub/librechat-dsh.git`，HEAD `0abef3c`），父仓 gitlink 已清、不再以子模块跟踪；二开改动在独立仓内提交。上游基线 4700c44 / v0.8.9 / 1.3.19。证据：`docs/portal-fork-baseline.md`。
 7. **warmpool 仍 phase1-v1（现状已验证，换新待指令）**：线上引擎镜像未含本段新桥 / 存档 / MinIO 适配代码；emptyDir `/workspace` 为集群侧增量补丁；清单 `deploy/scheduler/warmpool-deployment.yaml` 仍是占位镜像，未 apply。换新前需确认 Secret 注入、emptyDir 挂载与工作区 cwd 规则随新副本生效。线上旧代码差异：`/v1/status` 无 `instances` 数组，allocate 响应无 `workspaceGeneration` 字段（源码 HEAD 已有）。证据：`warmpool/receipt.md` §8。
 
 ### 5.3 后置与承接项
 
 8. **TAM 遗留栈（后置）**：契约为 serviceId/serviceToken + `x-team/agent/task-id` 头、`/v3/knowledge` 等路径，响应结构与网关 MemoryPort 不一致；上游 LLM `192.168.66.12:32100` 不通，proxy `some_failed`。仅在需要迁移既有记忆 / 知识数据时再评估，不直接替换网关 MemoryPort。
 9. **镜像供应链离线固化（硬约束，承接 `docs/engine-image-v1.md` §9.8 / §9.9）**：镜像必须本地固化 / 离线导入，禁止依赖 30002 可用；GC / 重启前核对 `k3s ctr -n k8s.io images ls`；构建 / 导入后镜像 ID 与 tag 记入发布清单，禁止只留 docker daemon 一份；清理大镜像前先查共享层引用与 pin 容器。`dsh/minio:local` 与 zs 镜像的生产离线打包另议。
-10. **仓库适配器缺口（待补）**：knowledge / rule / param 远端适配器代码与配置键尚未落地；fourlib 当前为内存 `MemoryFourLibProvider`。即使对应服务起来，无适配器接入点。本段未发任何 POST / 写入，写通路字段未核对。
+10. **仓库适配器缺口（A 类，项 2 处理）**：knowledge / rule / param 远端适配器代码与配置键尚未落地；fourlib 当前为内存 `MemoryFourLibProvider`。按新口径本机实现并对仿真端点跑通五类用例，真实端点只留内网改配置。
 11. **既有安全批次（对外前需完成，承接 §4.4 与 CodeReview-Phase1 I-11）**：facade Bearer 鉴权（`facade.apiKey`）与调度器 token 已落地，非 local 空值拒绝启动；但 SSO 未实接、`userId` 仍由客户端传入可伪造，适配器 `X-Adapter-Token` 当前未设。需对接门户 SSO / 会话身份绑定、服务端派生 userId、补适配器 token；完成前不要把平台暴露到局域网 / 对外演示，本地单机自用不受限。
 12. **暖池按需自动扩容未实现（设计缺口，待拍板）**：`warmPool.size` 决定 Deployment 副本数，`max` 仅用于 `/healthz` 与配置上限，allocate 在空闲实例不足时只排队/429，**不会自动从 2 扩到 8**。当前“常驻2/峰值8”的峰值靠临时把 `MIN/SIZE` 拉回 8、验完再缩；若要求按队列水位自动突发，需新增扩容/回收逻辑，属调度器行为变更，不在本次缩容范围。证据：`scale-down/step23-verify.txt`、`scale-down/receipt.md`。

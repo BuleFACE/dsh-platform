@@ -219,8 +219,10 @@ audit:
     enabled: false
     url: postgres://127.0.0.1:5432/dsh
     poolMax: 5
-    # 保留天数：0=不自动清理；生产建议 30/90，由迁移脚本/scheduler 定时 DELETE 旧分区行
+    # 保留天数：0=不自动清理；生产建议 30/90，由进程内定时或 CronJob 定时 DELETE 旧分区行
     retentionDays: 0
+    # 进程内清理定时间隔（小时）；0=关闭进程内定时，由 deploy/platform-core/cronjob-audit-prune.yaml 承担
+    pruneIntervalHours: 24
     # 新建库按 ts 月分区；已有库需维护窗口手工迁移（见 docs/audit-pg-production.md）
     partitionByMonth: true
     # 写入前脱敏的 payload 键（大小写不敏感，递归到 4 层）
@@ -234,3 +236,5 @@ audit:
   adminToken: ""
   # 逃生舱：非 local 环境 token 为空时是否允许启动；默认 false（拒绝启动），true 仅用于内网联调并打醒目 WARN
   allowNoAuth: false
+  # 逃生舱：非 local 环境未配审计 PG 时是否允许以内存缓冲启动；默认 false（拒绝启动），true 仅用于内网联调并打醒目 WARN
+  allowMemoryWithoutPg: false

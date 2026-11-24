@@ -1,0 +1,30 @@
+# 内网 verdaccio 5.x 离线镜像源配置骨架（项8 内部化落地参考）。
+# 本地仿真源 scripts/offline/registry-sim.mjs 对应本文件的 packages 段；
+# 物理隔离内网不配置任何公网 uplink，包由离线供应链（镜像/压缩包）上架，禁止在线回源。
+
+listen: 0.0.0.0:4873
+storage: /var/lib/verdaccio/storage
+auth:
+  htpasswd:
+    file: /var/lib/verdaccio/htpasswd
+    # 本地探针免密；生产按内网账号体系接入 LDAP/htpasswd
+    max_users: 1000
+
+uplinks: {}
+
+packages:
+  '@oleg_tarasov/*':
+    access: $authenticated
+    publish: $authenticated
+    proxy: []
+  'xlsx':
+    access: $authenticated
+    publish: $authenticated
+    proxy: []
+  '**':
+    access: $authenticated
+    proxy: []
+
+# 审计：保留下载量与上架记录；缓存上限按内网磁盘规划。
+logs:
+  - { type: stdout, format: pretty, level: http }

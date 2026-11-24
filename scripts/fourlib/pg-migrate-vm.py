@@ -14,7 +14,9 @@ import paramiko
 
 VM_HOST = os.environ.get("VM_HOST", "192.168.66.10")
 VM_USER = os.environ.get("VM_USER", "raticat")
-VM_PASS = os.environ.get("VM_PASS", "pp521")
+VM_PASS = os.environ.get("VM_PASS")
+if not VM_PASS:
+    sys.exit("缺少 VM_PASS：请通过环境变量提供测试 VM 口令（仓库内不保存凭据；本地测试值由 *.local.env 提供）")
 
 CONTAINER = "dsh-e2e-pg-tmp"
 PG_PORT = "55432"
@@ -24,7 +26,28 @@ PG_PASSWORD = "e2e-pass"
 PG_DB = "dsh_e2e"
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-NODE_BIN = r"D:\DoubaoRepo\tools\node-v24.11.0-win-x64\node.exe"
+def _resolve_node_bin() -> str:
+    """解析 node：优先 DSH_NODE_HOME，其次 PATH，再次仓库 tools/node-* 便携目录；找不到则清晰报错。"""
+    import glob
+    from shutil import which
+    home = os.environ.get("DSH_NODE_HOME")
+    if home:
+        cand = os.path.join(home, "node.exe" if os.name == "nt" else "node")
+        if os.path.exists(cand):
+            return cand
+    on_path = which("node")
+    if on_path:
+        return on_path
+    tools_dir = os.path.join(REPO_ROOT, "tools")
+    if os.path.isdir(tools_dir):
+        hits = glob.glob(os.path.join(tools_dir, "node-*", "node.exe")) + \
+               glob.glob(os.path.join(tools_dir, "node-*", "bin", "node"))
+        if hits:
+            return hits[0]
+    raise SystemExit("未找到 Node：请设置 DSH_NODE_HOME，或将 node 前置到 PATH。")
+
+
+NODE_BIN = _resolve_node_bin()
 MIGRATE_JS = os.path.join(REPO_ROOT, "packages", "platform-core", "dist", "fourlib", "migrate.js")
 
 

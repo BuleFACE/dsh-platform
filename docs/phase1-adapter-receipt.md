@@ -137,7 +137,7 @@ audit:
 
 - 调度器：`http://192.168.66.10:30820`（NodePort→8200），头 `X-Scheduler-Token`（值见 `config/test.yaml`，不入文档）；引擎池 8/8 就绪，allocate 返回 `engineUrl=http://192.168.66.10:<nodePort>`。
 - 配置：`DSH_ENV=test`，`config/test.yaml` engine 段 `adapter: dsh-bridge` / `resolver: scheduler`；代码零改动。
-- 启动：`pnpm -F @dsh/shared build && pnpm -F @dsh/platform-core build`；`DSH_ENV=test DSH__SERVER__PORT=3199 DSH__AUDIT__PG__ENABLED=true DSH__AUDIT__PG__URL=postgres://postgres:postgres@192.168.66.10:55432/dsh node packages/platform-core/dist/main.js`（PG 环境变量仅本地测试态，不入生产配置）。
+- 启动：`pnpm -F @dsh/shared build && pnpm -F @dsh/platform-core build`；`DSH_ENV=test DSH__SERVER__PORT=3199 DSH__AUDIT__PG__ENABLED=true DSH__AUDIT__PG__URL=postgres://postgres:<PG_PASSWORD>@192.168.66.10:55432/dsh node packages/platform-core/dist/main.js`（PG 环境变量仅本地测试态，不入生产配置）。
 - 探针：`_probe/phase1/adapter/integration/` 下 `e2e_lib.mjs`（open/turn/close/status）、`facade_probe.mjs`（门户 SSE）、`audit_probe.mjs`（审计接收/查询）、`raw_verify.mjs`（直连调度器+桥协议对照）、`raw_no_id.mjs`（省略 id 对照）、`vm_ssh.py`（VM 只读核查）。
 - 审计库：VM 临时 `postgres:16-alpine`（amd64，容器 `dsh-p1-pg`，宿主 `55432`，库 `dsh`）；`node packages/platform-core/dist/audit/migrate.js` 幂等建表后再跑探针；容器验收后已清理。
 - 时间线：下列成功 E2E 跑在调度器健康窗口；验收后 VM DiskPressure 引发调度器 CrashLoopBackOff，故障期未做新的链路重试断言，观察项与调用形态反馈见 §5.4，恢复复核快照 `integration/scheduler-status-final3.json`。本轮适配器改动后只读复核 `/healthz` 返回 `ready=8/max=8`、30820 可达；完整终验 E2E（含 busy 登记、续接粘滞、release）仍待调度线稳定通知后复跑（任务 #15）。
