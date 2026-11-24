@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, dialog } from 'electron';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import type { ShellConfig } from './config.js';
@@ -10,9 +10,10 @@ import type { CoreSource, ShellStatus } from './shared.js';
  * 定位：门户的轻外壳 + 本地引擎管理入口；不自研会话 UI（会话层由 LibreChat 二开承担）。
  * 收口纪律：只启停本壳自己拉起的子进程；外部共享实例（3080/3100/27017 等）只读探测，不杀不停。
  *
- * 崩溃弹窗收口：模块加载/引导阶段的任何异常都走受控兜底——只写日志文件后退出，
- * 不调用任何原生错误框（dialog.showErrorBox / showMessageBox 错误弹窗一律不用），
- * 不触发 Electron 默认英文 “A javascript error occurred in the main process” 对话框。
+ * 崩溃弹窗收口：模块加载/引导阶段的任何异常都走受控兜底——先写日志文件，再按模式决定提示方式：
+ *   · 正常模式：弹**一次**中文受控提示（dialog.showErrorBox，带日志路径），同一进程绝不重复弹；
+ *   · 自检模式（--smoke）：零弹窗、只写日志、静默退出，验证过程不得打扰用户屏幕。
+ * 无论哪种模式，都不再触发 Electron 默认英文 “A javascript error occurred in the main process” 对话框。
  *
  * 加载顺序收口：本入口只静态依赖 Electron/Node 内置模块；内部业务模块全部惰性 require，
  * 必须先通过 dist 产物齐全性校验，再加载内部模块。残缺产物在 require 阶段被拦截并写日志退出，
@@ -21,6 +22,16 @@ import type { CoreSource, ShellStatus } from './shared.js';
 
 const PACKAGE_DIR = path.resolve(__dirname, '..');
 const PROBE_TIMEOUT_MS = 3000;
+
+/**
+ * 管道断开防护（必须在任何日志写入之前生效）：
+ * 宿主终端/父进程关闭 stdout、stderr 管道时，控制台写入会产生 EPIPE；
+ * 若不在此处吞掉流上的 error，EPIPE 会升级成 uncaughtException，
+ * 与下面的致命兜底互相递归（历史事故：日志被刷到 200MB+ 且进程不退出）。
+ */
+for (const stream of [process.stdout, process.stderr]) {
+  stream?.on?.('error', () => undefined);
+}
 
 /** 启动前必须存在的编译产物清单（与 dist-check.ts 的 REQUIRED_DIST_MODULES 保持一致）。 */
 const REQUIRED_DIST_MODULES = [
@@ -64,6 +75,20 @@ function earlyLogPath(): string {
 let modules: InternalModules | null = null;
 let fatalLogger: ShellLogger | null = null;
 let controller: ShellController | null = null;
+/** 同一进程内只允许弹一次受控提示，避免连环弹窗。 */
+let fatalDialogShown = false;
+/** 兜底流程是否已在进行中（防重入）。 */
+let fatalHandling = false;
+
+/** 自检模式判定（只看命令行，不依赖尚未加载的配置模块）。 */
+function isSmokeRun(): boolean {
+  return process.argv.includes('--smoke');
+}
+
+function describeError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
 
 function writeEarlyFatal(context: string, err: unknown): void {
   const message = err instanceof Error ? `${err.message}\n${err.stack ?? ''}` : String(err);
@@ -78,11 +103,42 @@ function writeEarlyFatal(context: string, err: unknown): void {
 }
 
 /**
- * 受控致命错误兜底：写早期日志 + 主进程日志后静默退出。
- * 无论自检模式还是正常模式，都不弹原生错误框、不留窗口；崩溃原因只落日志文件。
+ * 受控致命错误兜底：写早期日志 + 主进程日志，然后按模式提示并退出。
+ * - 自检模式（--smoke）：零弹窗、静默退出，只留日志；
+ * - 正常模式：最多弹一次中文受控提示，正文带崩溃上下文与日志绝对路径，方便用户自救；
+ * 两种情况都不让 Electron 弹默认英文对话框。
+ *
+ * 防重入：兜底流程自身出错（例如日志写盘/管道异常）时只保证退出，绝不再次进入兜底递归。
  */
 function handleFatal(context: string, err: unknown): void {
+  if (fatalHandling) {
+    app.exit(1);
+    return;
+  }
+  fatalHandling = true;
+  // 摘掉异常监听，防止“兜底里再抛错”重新回到这里
+  process.removeAllListeners('uncaughtException');
+  process.removeAllListeners('unhandledRejection');
+  try {
+    fatalLogger?.silenceConsole();
+  } catch {
+    // 忽略：仅影响控制台镜像
+  }
   writeEarlyFatal(context, err);
+  // DSH_DESKTOP_FATAL_DIALOG=0 可关闭受控提示（只留日志），便于无人值守/批量场景
+  const dialogEnabled = process.env.DSH_DESKTOP_FATAL_DIALOG !== '0';
+  if (dialogEnabled && !fatalDialogShown && !isSmokeRun()) {
+    fatalDialogShown = true;
+    try {
+      dialog.showErrorBox(
+        'DSH 工作台启动失败',
+        `【${context}】${describeError(err)}\n\n日志：${earlyLogPath()}\n\n` +
+          '若提示“编译产物不完整”，请先用 scripts\\desktop\\start-shell.ps1 启动（脚本会自动完整构建并做产物门禁）。',
+      );
+    } catch {
+      // 提示失败不阻断兜底：日志已落盘
+    }
+  }
   app.exit(1);
 }
 
@@ -147,7 +203,10 @@ class ShellController {
     });
 
     this.win.webContents.on('did-finish-load', () => {
-      this.logger.info('page_loaded', { url: this.win?.webContents.getURL() ?? '', title: this.win?.getTitle() ?? '' });
+      const url = this.win?.webContents.getURL() ?? '';
+      // 内嵌等待页是 data: URL，正文会撑爆日志且无诊断价值，只记来源类型
+      const urlForLog = url.startsWith('data:') ? 'data:(内嵌等待页)' : url;
+      this.logger.info('page_loaded', { url: urlForLog, title: this.win?.getTitle() ?? '' });
     });
     this.win.webContents.on('did-fail-load', (_event, code, desc) => {
       this.logger.warn('page_load_failed', { code, desc });
