@@ -1,0 +1,45 @@
+# 门户（LibreChat 二开）非敏感配置。
+# librechat.yaml 经 ConfigMap 挂载；custom endpoint 指向同命名空间内 platform-core Service。
+# 约束：本文件不含凭据；Mongo 连接串/JWT/CREDS 密钥在 02-secret.yaml。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: portal-config
+  namespace: dsh-platform
+  labels:
+    dsh/app: portal
+data:
+  # 挂载到容器 /app/librechat.yaml（CONFIG_PATH=librechat.yaml）。
+  librechat.yaml: |
+    version: 1.1.0
+    endpoints:
+      custom:
+        # DSH 引擎门面：platform-core Service（集群内 DNS）。
+        # apiKey 从环境变量 DSH_FACADE_APIKEY 引用（Secret 注入），清单内不留明文。
+        - name: 'dsh'
+          apiKey: '${DSH_FACADE_APIKEY}'
+          baseURL: 'http://platform-core.dsh-platform:3100/v1'
+          models:
+            default: ['dsh-default', 'dsh-code']
+            fetch: true
+          titleConvo: true
+          titleModel: 'dsh-default'
+          modelDisplayLabel: 'DSH'
+  # ---- 服务监听 / 注册策略（非敏感）----
+  HOST: "0.0.0.0"
+  PORT: "3080"
+  # 对外访问入口由内网 Ingress/NodePort overlay 替换；禁止写死测试/生产 IP。
+  DOMAIN_CLIENT: "http://__PORTAL_INGRESS_HOST__:3080"
+  DOMAIN_SERVER: "http://__PORTAL_INGRESS_HOST__:3080"
+  ALLOW_EMAIL_LOGIN: "true"
+  ALLOW_REGISTRATION: "true"
+  ALLOW_SOCIAL_LOGIN: "false"
+  ALLOW_SOCIAL_REGISTRATION: "false"
+  ALLOW_UNVERIFIED_EMAIL_LOGIN: "true"
+  ALLOW_PASSWORD_RESET: "false"
+  CONFIG_PATH: "librechat.yaml"
+  NO_INDEX: "true"
+  TRANSPORT_PLUGINS: ""
+  # ---- DSH 平台代理（门户服务端持有，不下发浏览器）----
+  DSH_FACADE_BASEURL: "http://platform-core.dsh-platform:3100/v1"
+  DSH_PLATFORM_BASEURL: "http://platform-core.dsh-platform:3100"

@@ -1,0 +1,63 @@
+# platform-core 非敏感配置。环境变量名对应 config loader 的 DSH__<TOPLEVEL>__KEY 覆盖约定
+# （双下划线分层，大小写不敏感，见 packages/platform-core/src/config/config.loader.ts）。
+# 约束：本文件只放非敏感项；地址/镜像/凭据一律走占位或 Secret，禁止入库真实值。
+# 环境差异（local/test/prod）通过 overlay 或本 ConfigMap 覆盖，代码与镜像内不写死地址。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-core-config
+  namespace: dsh-platform
+  labels:
+    dsh/app: platform-core
+data:
+  # 运行环境：local | test | prod。非 local 下守卫逐项校验凭据（见 02-secret.yaml）。
+  DSH__APP__ENV: "test"
+  DSH__SERVER__HOST: "0.0.0.0"
+  DSH__SERVER__PORT: "3100"
+  DSH__LOGGING__LEVEL: "info"
+
+  # ---- 引擎接入 ----
+  # adapter: mock（本地造假引擎）| dsh-bridge（引擎 Pod 内桥）
+  DSH__ENGINE__ADAPTER: "dsh-bridge"
+  # resolver: static（直接用 baseUrl）| scheduler（调度器 allocate/release）
+  DSH__ENGINE__RESOLVER: "scheduler"
+  # 调度器 Service 地址（集群内 DNS；命名空间/服务名按既有 deploy/scheduler 清单）。
+  # 占位说明：__SCHEDULER_SERVICE__ 由部署 overlay 替换为 <service>.<namespace>，禁止写死测试/生产 IP。
+  DSH__ENGINE__SCHEDULERURL: "http://__SCHEDULER_SERVICE__:8200"
+  DSH__ENGINE__BASEURL: "http://__ENGINE_BRIDGE_SERVICE__:8100"
+  DSH__ENGINE__TIMEOUTMS: "30000"
+
+  # ---- 门面（OpenAI 兼容 facade，供门户 custom endpoint 接入）----
+  # toolCallMode: passthrough | suppress（门户环境用 suppress，工具不外显）
+  DSH__FACADE__TOOLCALLMODE: "suppress"
+
+  # ---- MongoDB（LibreChat 会话/用户库与平台库共用；连接串含凭据时改走 Secret）----
+  DSH__STORAGE__MONGO__URI: "mongodb://__MONGO_SERVICE__:27017/dsh"
+  DSH__STORAGE__MONGO__DBNAME: "dsh"
+
+  # ---- 四库 PG / 审计 PG：enabled 开关；连接串（含凭据）在 02-secret.yaml ----
+  DSH__FOURLIB__PG__ENABLED: "true"
+  DSH__FOURLIB__PG__POOLMAX: "5"
+  DSH__AUDIT__PG__ENABLED: "true"
+  DSH__AUDIT__PG__POOLMAX: "5"
+  DSH__AUDIT__PG__RETENTIONDAYS: "30"
+
+  # ---- 归档存储：local（本地磁盘 PVC）| minio（对象存储）----
+  DSH__ARCHIVE__STORE__TYPE: "local"
+  DSH__ARCHIVE__STORE__LOCALPATH: "/data/archive"
+  # type=minio 时由 overlay 覆盖下列非敏感项；AK/SK 在 02-secret.yaml。
+  DSH__ARCHIVE__STORE__ENDPOINT: "__MINIO_SERVICE__:9000"
+  DSH__ARCHIVE__STORE__BUCKET: "dsh-archive"
+  DSH__ARCHIVE__STORE__REGION: "us-east-1"
+  DSH__ARCHIVE__STORE__PREFIX: ""
+
+  # ---- 远端四库/记忆接入：默认关闭；内网启用时必须同时给 endpoint（fail-closed）----
+  DSH__GATEWAY__KNOWLEDGE__ENABLED: "false"
+  DSH__GATEWAY__RULE__ENABLED: "false"
+  DSH__GATEWAY__PARAM__ENABLED: "false"
+  DSH__GATEWAY__MNEMON__ENDPOINT: ""
+  DSH__GATEWAY__MEM0__ENDPOINT: ""
+
+  # ---- 会话/并发基线（与 config/base.yaml 对齐，生产按容量规划覆盖）----
+  DSH__SCHEDULER__SESSIONPOD__MAXSESSIONSPERUSER: "4"
+  DSH__SCHEDULER__SESSIONPOD__GLOBALMAXSESSIONS: "8"

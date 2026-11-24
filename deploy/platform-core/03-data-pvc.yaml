@@ -1,0 +1,15 @@
+# platform-core 归档本地磁盘 / 状态持久化卷。
+# 当 archive.store.type=local 时归档段落本卷；type=minio 时本卷仅保留运行态状态目录，可缩容。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: platform-data
+  namespace: dsh-platform
+  labels:
+    dsh/app: platform-core
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi

@@ -1,0 +1,133 @@
+# PostgreSQL：四库库（dsh_fourlib）+ 审计库（dsh_audit）。
+# 可选模板：内网已有共享 PG 实例时外置，不 apply 本文件（见 README.md）。
+# 镜像占位：__REGISTRY__/__NAMESPACE__/postgres:__IMAGE_TAG__。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres-secret
+  namespace: dsh-deps
+  labels:
+    dsh/app: postgres
+type: Opaque
+stringData:
+  postgres-user: "CHANGE_ME_POSTGRES_USER"
+  postgres-password: "CHANGE_ME_POSTGRES_PASSWORD"
+  # 镜像初始化库名；四库/审计库由下方 initdb 脚本额外创建。
+  postgres-db: "CHANGE_ME_POSTGRES_DB"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-initdb
+  namespace: dsh-deps
+  labels:
+    dsh/app: postgres
+data:
+  01-create-databases.sql: |
+    -- 首次初始化（空数据目录）时执行；创建四库库与审计库。
+    CREATE DATABASE dsh_fourlib;
+    CREATE DATABASE dsh_audit;
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: dsh-deps
+  labels:
+    dsh/app: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      dsh/app: postgres
+  template:
+    metadata:
+      labels:
+        dsh/app: postgres
+    spec:
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: postgres
+          image: "__REGISTRY__/__NAMESPACE__/postgres:__IMAGE_TAG__"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+              name: pg
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: postgres-user
+                  optional: false
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: postgres-password
+                  optional: false
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: postgres-db
+                  optional: false
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: initdb
+              mountPath: /docker-entrypoint-initdb.d
+          readinessProbe:
+            tcpSocket:
+              port: 5432
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: 5432
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+      volumes:
+        - name: initdb
+          configMap:
+            name: postgres-initdb
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          dsh/app: postgres
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: dsh-deps
+  labels:
+    dsh/app: postgres
+spec:
+  type: ClusterIP
+  selector:
+    dsh/app: postgres
+  ports:
+    - name: pg
+      port: 5432
+      targetPort: 5432
+      protocol: TCP

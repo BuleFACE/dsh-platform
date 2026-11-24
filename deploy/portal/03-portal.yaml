@@ -1,0 +1,121 @@
+# 门户 LibreChat 二开 Deployment + Service（3080）。
+# 镜像占位：__REGISTRY__/__NAMESPACE__/dsh-portal-librechat:__IMAGE_TAG__，由 overlay 替换。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: portal
+  namespace: dsh-platform
+  labels:
+    dsh/app: portal
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      dsh/app: portal
+  template:
+    metadata:
+      labels:
+        dsh/app: portal
+    spec:
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: portal
+          image: "__REGISTRY__/__NAMESPACE__/dsh-portal-librechat:__IMAGE_TAG__"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3080
+              name: http
+          envFrom:
+            - configMapRef:
+                name: portal-config
+          env:
+            - name: MONGO_URI
+              valueFrom:
+                secretKeyRef:
+                  name: portal-secret
+                  key: mongo-uri
+                  optional: false
+            - name: CREDS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: portal-secret
+                  key: creds-key
+                  optional: false
+            - name: CREDS_IV
+              valueFrom:
+                secretKeyRef:
+                  name: portal-secret
+                  key: creds-iv
+                  optional: false
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: portal-secret
+                  key: jwt-secret
+                  optional: false
+            - name: JWT_REFRESH_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: portal-secret
+                  key: jwt-refresh-secret
+                  optional: false
+            - name: DSH_FACADE_APIKEY
+              valueFrom:
+                secretKeyRef:
+                  name: portal-secret
+                  key: dsh-facade-apikey
+                  optional: false
+            - name: DSH_PLATFORM_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: portal-secret
+                  key: dsh-platform-admin-token
+                  optional: false
+          volumeMounts:
+            - name: config
+              mountPath: /app/librechat.yaml
+              subPath: librechat.yaml
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3080
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+      volumes:
+        - name: config
+          configMap:
+            name: portal-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: portal
+  namespace: dsh-platform
+  labels:
+    dsh/app: portal
+spec:
+  type: ClusterIP
+  selector:
+    dsh/app: portal
+  ports:
+    - name: http
+      port: 3080
+      targetPort: 3080
+      protocol: TCP

@@ -1,0 +1,8 @@
+# 平台依赖栈命名空间：MongoDB / MinIO / PostgreSQL。
+# 若内网已有共享依赖栈，可整体外置（见 deploy/deps/README.md），本命名空间与清单不 apply。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dsh-deps
+  labels:
+    dsh/app: deps

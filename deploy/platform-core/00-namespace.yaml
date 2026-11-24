@@ -1,0 +1,8 @@
+# platform-core 常驻服务命名空间。
+# 与既有 dsh-scheduler / dsh-engine 命名空间平级；门户 portal 清单复用本命名空间。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dsh-platform
+  labels:
+    dsh/app: platform-core

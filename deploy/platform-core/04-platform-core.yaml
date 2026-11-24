@@ -1,0 +1,177 @@
+# platform-core Deployment + Service（常驻门面/网关/审计/归档/四库网关）。
+# 镜像、注册表、tag 全部占位：__REGISTRY__/__NAMESPACE__/dsh-platform-core:__IMAGE_TAG__，
+# 由部署 overlay（envsubst / helm / kustomize）替换；清单内不写测试 VM 或生产 Harbor 地址。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: platform-core
+  namespace: dsh-platform
+  labels:
+    dsh/app: platform-core
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: platform-core
+  namespace: dsh-platform
+  labels:
+    dsh/app: platform-core
+spec:
+  replicas: 1
+  # 归档本地盘为单写卷：滚动更新期间新旧 Pod 不得同时写 /data/archive，用 Recreate。
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      dsh/app: platform-core
+  template:
+    metadata:
+      labels:
+        dsh/app: platform-core
+    spec:
+      serviceAccountName: platform-core
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: platform-core
+          image: "__REGISTRY__/__NAMESPACE__/dsh-platform-core:__IMAGE_TAG__"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3100
+              name: http
+          envFrom:
+            - configMapRef:
+                name: platform-core-config
+          env:
+            # 守卫类凭据：Secret 缺失直接启动失败（fail-fast），不允许降级为无鉴权启动。
+            - name: DSH__FACADE__APIKEY
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: facade-api-key
+                  optional: false
+            - name: DSH__MCP__FRAGMENT__HMACSECRET
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: mcp-fragment-hmac-secret
+                  optional: false
+            - name: DSH__ARCHIVE__INTERNALTOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: archive-internal-token
+                  optional: false
+            - name: DSH__AUDIT__INGESTTOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: audit-ingest-token
+                  optional: false
+            - name: DSH__AUDIT__ADMINTOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: audit-admin-token
+                  optional: false
+            - name: DSH__ENGINE__SCHEDULERTOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: engine-scheduler-token
+                  optional: false
+            - name: DSH__FOURLIB__PG__URL
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: fourlib-pg-url
+                  optional: false
+            - name: DSH__AUDIT__PG__URL
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: audit-pg-url
+                  optional: false
+            # 下列为条件凭据：对应后端未启用时允许 Secret 键存在但为空占位。
+            - name: DSH__ARCHIVE__STORE__ACCESSKEY
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: archive-minio-access-key
+                  optional: true
+            - name: DSH__ARCHIVE__STORE__SECRETKEY
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: archive-minio-secret-key
+                  optional: true
+            - name: DSH__GATEWAY__MNEMON__TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: gateway-mnemon-token
+                  optional: true
+            - name: DSH__GATEWAY__KNOWLEDGE__TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: gateway-knowledge-token
+                  optional: true
+            - name: DSH__GATEWAY__RULE__TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: gateway-rule-token
+                  optional: true
+            - name: DSH__GATEWAY__PARAM__TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: gateway-param-token
+                  optional: true
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 3100
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 3100
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: platform-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-core
+  namespace: dsh-platform
+  labels:
+    dsh/app: platform-core
+spec:
+  type: ClusterIP
+  selector:
+    dsh/app: platform-core
+  ports:
+    - name: http
+      port: 3100
+      targetPort: 3100
+      protocol: TCP
