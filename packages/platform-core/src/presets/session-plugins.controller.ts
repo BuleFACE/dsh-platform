@@ -117,14 +117,16 @@ export class SessionPluginsController {
     return { sessions };
   }
 
-  /** GET /v1/conversations/:conversationId/session：会话映射；未知返回 sessionId:null。 */
+  /** GET /v1/conversations/:conversationId/session：会话映射；仅本主体可见，跨主体/未知返回 sessionId:null。 */
   @Get('conversations/:conversationId/session')
   getByConversation(
     @Headers('x-internal-token') token: string | undefined,
+    @Headers('x-dsh-principal') principal: string | undefined,
     @Param('conversationId') conversationId: string,
   ) {
     this.assertInternalToken(token);
-    const sessionId = this.sessions.getSessionByConversation(conversationId.trim());
+    const userId = this.assertPrincipal(principal);
+    const sessionId = this.sessions.getSessionByConversation(conversationId.trim(), userId);
     if (!sessionId) return { sessionId: null, plugins: [] };
     const record = this.bindService.getRecord(sessionId);
     return { sessionId, plugins: record?.plugins ?? [] };

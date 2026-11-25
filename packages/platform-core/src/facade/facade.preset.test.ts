@@ -46,18 +46,18 @@ interface OpenCapture {
 }
 
 function makeHarness(registryOverrides?: Partial<PresetRegistryService>) {
-  const auditRecords: Array<{ action?: string; payload?: Record<string, unknown> }> = [];
+  const auditRecords: Array<{ action?: string; actor?: string; payload?: Record<string, unknown> }> = [];
   const audit = {
-    record: async (event: { action?: string; payload?: Record<string, unknown> }) => {
-      auditRecords.push({ action: event.action, payload: event.payload });
+    record: async (event: { action?: string; actor?: string; payload?: Record<string, unknown> }) => {
+      auditRecords.push({ action: event.action, actor: event.actor, payload: event.payload });
     },
   } as unknown as AuditService;
-  const opens: OpenCapture[] = [];
+  const opens: Array<OpenCapture & { userId?: string }> = [];
   const adapter = {
     kind: 'stub',
     capabilities: { multiSession: false, streaming: true, toolCalls: true, continuation: false },
-    async openSession(request: { model: string; systemPrompt?: string; metadata?: Record<string, unknown> }) {
-      opens.push({ model: request.model, systemPrompt: request.systemPrompt, metadata: request.metadata });
+    async openSession(request: { model: string; systemPrompt?: string; metadata?: Record<string, unknown>; userId?: string }) {
+      opens.push({ model: request.model, systemPrompt: request.systemPrompt, metadata: request.metadata, userId: request.userId });
       return {
         sessionId: 's-1',
         engineRef: 'mock://s-1',
@@ -186,5 +186,43 @@ describe('Facade 预设贯通（契约 §3）', () => {
   it('无头 → 401（未带令牌强制拒绝）', () => {
     const { controller } = makeHarness();
     expect(() => controller.listModels(undefined)).toThrow(UnauthorizedException);
+  });
+});
+
+describe('Facade 主体派生（principal）', () => {
+  it('请求体带 user → 派生 user:<id>，open 句柄与审计 actor 同一主体', async () => {
+    const { controller, opens, auditRecords } = makeHarness();
+    await controller.chatCompletions(
+      makeReq({ ...BASE_BODY, user: 'libre-123' }),
+      makeRes(),
+    );
+    expect(opens[0]?.userId).toBe('user:libre-123');
+    const apply = auditRecords.find((r) => r.action === 'preset.apply');
+    // 无预设时不落 preset.apply；句柄主体已落 open（SessionService 审计由其自身落，这里核对 open 入参）
+    expect(opens[0]?.userId).toBe('user:libre-123');
+    expect(apply?.actor).toBeUndefined();
+  });
+
+  it('带 user 且命中预设 → preset.apply 审计 actor 为 user:<id>', async () => {
+    const { controller, opens, auditRecords } = makeHarness();
+    await controller.chatCompletions(
+      makeReq({ ...BASE_BODY, preset_id: 'general', user: 'libre-123' }),
+      makeRes(),
+    );
+    expect(opens[0]?.userId).toBe('user:libre-123');
+    const apply = auditRecords.find((r) => r.action === 'preset.apply');
+    expect(apply?.actor).toBe('user:libre-123');
+  });
+
+  it('不带 user → 回落 key:<hash>（既有 bearer key 场景行为不变）', async () => {
+    const { controller, opens } = makeHarness();
+    await controller.chatCompletions(makeReq(BASE_BODY), makeRes());
+    expect(opens[0]?.userId).toMatch(/^key:[0-9a-f]{12}$/);
+  });
+
+  it('user 为空串 / 纯空白 → 回落 key:<hash>', async () => {
+    const { controller, opens } = makeHarness();
+    await controller.chatCompletions(makeReq({ ...BASE_BODY, user: '   ' }), makeRes());
+    expect(opens[0]?.userId).toMatch(/^key:[0-9a-f]{12}$/);
   });
 });

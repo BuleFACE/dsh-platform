@@ -178,24 +178,41 @@ describe('SessionService 预设四库作用域过滤', () => {
   });
 });
 
-describe('SessionService conversation 映射', () => {
-  it('open 带 conversation_id → 可反查 sessionId；close 后映射摘除', async () => {
+describe('SessionService conversation 映射（按主体归属）', () => {
+  it('open 带 conversation_id → 本主体可反查 sessionId；close 后映射摘除', async () => {
     const service = new SessionService(makeAdapter([]), auditStub);
     const handle = await service.open({
-      userId: 'u1',
+      userId: 'user:u1',
       model: 'dsh-default',
       metadata: { conversation_id: 'conv-1' },
     });
-    expect(service.getSessionByConversation('conv-1')).toBe(handle.sessionId);
+    // 裸 id 与 user:<id> 两种写法都能命中本主体
+    expect(service.getSessionByConversation('conv-1', 'u1')).toBe(handle.sessionId);
+    expect(service.getSessionByConversation('conv-1', 'user:u1')).toBe(handle.sessionId);
     await service.close(handle.sessionId);
-    expect(service.getSessionByConversation('conv-1')).toBeUndefined();
+    expect(service.getSessionByConversation('conv-1', 'u1')).toBeUndefined();
   });
 
-  it('listHandlesByPrincipal 按主体过滤', async () => {
+  it('跨主体反查一律视为无映射（不返回别人的 sid）', async () => {
     const service = new SessionService(makeAdapter([]), auditStub);
-    await service.open({ userId: 'u1', model: 'dsh-default' });
+    await service.open({
+      userId: 'user:u1',
+      model: 'dsh-default',
+      metadata: { conversation_id: 'conv-1' },
+    });
+    expect(service.getSessionByConversation('conv-1', 'u2')).toBeUndefined();
+    expect(service.getSessionByConversation('conv-1', 'user:u2')).toBeUndefined();
+    expect(service.getSessionByConversation('conv-1', '')).toBeUndefined();
+  });
+
+  it('listHandlesByPrincipal 按主体归一过滤（裸 id / user:<id> 互认）', async () => {
+    const service = new SessionService(makeAdapter([]), auditStub);
+    await service.open({ userId: 'user:u1', model: 'dsh-default' });
     await service.open({ userId: 'u2', model: 'dsh-default' });
     expect(service.listHandlesByPrincipal('u1')).toHaveLength(1);
+    expect(service.listHandlesByPrincipal('user:u1')).toHaveLength(1);
     expect(service.listHandlesByPrincipal('u2')).toHaveLength(1);
+    expect(service.listHandlesByPrincipal('user:u2')).toHaveLength(1);
+    expect(service.listHandlesByPrincipal('u3')).toHaveLength(0);
   });
 });

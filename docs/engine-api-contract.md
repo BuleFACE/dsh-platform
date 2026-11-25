@@ -1052,8 +1052,9 @@ plugins:
 | 会话绑定查询 / 启停 | `X-Internal-Token`（+ `X-DSH-Principal: <userId>`） | `archive.internalToken` | 空令牌配置一律 401，不复用 facade key |
 | 管理侧预设 / 插件状态 | `X-Admin-Token` | `audit.adminToken` | 沿用既有 `assertAdminToken`；空配置 fail-closed 401 |
 
-主体（principal）：门面由服务端从 apiKey 派生（§1.1）；内部端点的 `X-DSH-Principal` 由门户服务端
-按 JWT 注入，前端不得接触内部令牌。
+主体（principal）：门面优先取请求体 `user`（LibreChat 上送的用户标识）归一为 `user:<id>`，
+无 `user` 时回落 `key:<apiKey 哈希12>`；内部端点的 `X-DSH-Principal` 由门户服务端按 JWT 注入，
+裸 `<id>` 或 `user:<id>` 均可匹配本主体；前端不得接触内部令牌。详见 8.9。
 
 ### 8.3 用户侧只读清单
 
@@ -1363,3 +1364,23 @@ plugins:
 - `@dsh/shared` 的 `ChatCompletionRequest` 类型字段（`preset_id` / `conversation_id`）随 shared
   下次构建同步；platform-core 当前以本地交叉类型访问，不影响运行时行为。
 - 本地 smoke 使用内置 mock 适配器 + 内存审计缓冲；真机桥 / PG 持久化链路沿用第 2 / 3 章既有结论。
+
+### 8.9 主体派生与会话归属（principal）
+
+**派生规则**（集中在 `FacadeController.derivePrincipal`，归一函数见 `session/principal.ts`）：
+
+1. 请求体 `user` 为非空字符串 → `user:<id>`（去空白），**优先**；
+2. 无 `user`（或空串 / 纯空白）→ 非空 `facade.apiKey` 取 SHA-256 前 12 位 hex，`key:<hash>`；
+3. 本地空 key → `anonymous`。
+
+open 句柄 `userId` 与 `preset.apply` / `session.open` 审计 `actor` 使用同一派生主体，不在各处拼字符串。
+
+**内部端点归属校验**（`X-DSH-Principal`）：
+
+- 归一匹配：请求头裸 `<id>` 或 `user:<id>` 都能命中存储主体（`user:<id>` / 裸 id 互认）；
+- `/v1/sessions/mine`：仅返回归一匹配本主体的句柄，不匹配返回 `sessions: []`，不串号；
+- `/v1/conversations/:conversationId/session`：映射按主体归属存储；跨主体一律视为无映射，
+  返回 `sessionId: null`，不回别人的 sid；
+- 缺 `X-DSH-Principal` → 400 `INVALID_PRINCIPAL`；缺 / 错 `X-Internal-Token` → 401。
+
+**回归口径**：请求体不带 `user` 时，主体仍为 `key:<hash>`，与 §1.1 既有 bearer key 场景一致。

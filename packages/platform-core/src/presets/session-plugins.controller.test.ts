@@ -37,16 +37,24 @@ function makeConfig(): PlatformConfig {
 
 function makeHarness(overrides: { record?: SessionBindRecord | undefined; toggle?: PluginToggleService } = {}) {
   const bindService = { getRecord: () => overrides.record } as unknown as import('../mcp/bind-service.js').BindService;
+  const convCalls: Array<[string, string]> = [];
   const sessions = {
-    listHandlesByPrincipal: () => [{ sessionId: 's-1', userId: 'u1', status: 'active', createdAt: '2026-11-25T00:00:00.000Z' }],
-    getSessionByConversation: () => 's-1',
+    listHandlesByPrincipal: (principal: string) =>
+      principal === 'u1' || principal === 'user:u1'
+        ? [{ sessionId: 's-1', userId: 'user:u1', status: 'active', createdAt: '2026-11-25T00:00:00.000Z' }]
+        : [],
+    getSessionByConversation: (conversationId: string, principal: string) => {
+      convCalls.push([conversationId, principal]);
+      const principalOk = principal === 'u1' || principal === 'user:u1';
+      return conversationId === 'c-1' && principalOk ? 's-1' : undefined;
+    },
     getHandle: () => ({ sessionId: 's-1' }),
   } as unknown as SessionService;
   const toggle =
     overrides.toggle ??
     ({ toggle: () => ({ record: RECORD, entries: [] }) } as unknown as PluginToggleService);
   const controller = new SessionPluginsController(makeConfig(), sessions, bindService, toggle);
-  return { controller, bindService, sessions };
+  return { controller, bindService, sessions, convCalls };
 }
 
 describe('SessionPluginsController 鉴权（X-Internal-Token）', () => {
@@ -64,30 +72,51 @@ describe('SessionPluginsController 鉴权（X-Internal-Token）', () => {
 });
 
 describe('SessionPluginsController 只读接口', () => {
-  it('GET /v1/sessions/mine 返回当前主体会话及绑定摘要', () => {
+  it('GET /v1/sessions/mine 返回当前主体会话及绑定摘要（裸 id）', () => {
     const { controller } = makeHarness({ record: RECORD });
     const result = controller.listMine(INTERNAL, 'u1');
     expect(result.sessions).toHaveLength(1);
     expect(result.sessions[0]).toMatchObject({
       sessionId: 's-1',
-      principal: 'u1',
+      principal: 'user:u1',
       patchGeneration: 2,
       plugins: RECORD.plugins,
     });
   });
 
+  it('GET /v1/sessions/mine 主体前缀写法 user:<id> 同样命中', () => {
+    const { controller } = makeHarness({ record: RECORD });
+    const bare = controller.listMine(INTERNAL, 'u1');
+    const prefixed = controller.listMine(INTERNAL, 'user:u1');
+    expect(bare.sessions).toHaveLength(1);
+    expect(prefixed.sessions).toHaveLength(1);
+  });
+
   it('GET /v1/conversations/:cid/session 未知映射 → sessionId:null', () => {
-    const { controller, sessions } = makeHarness();
-    (sessions as unknown as Record<string, unknown>).getSessionByConversation = () => undefined;
-    const result = controller.getByConversation(INTERNAL, 'c-9');
+    const { controller } = makeHarness();
+    const result = controller.getByConversation(INTERNAL, 'u1', 'c-9');
     expect(result).toEqual({ sessionId: null, plugins: [] });
   });
 
-  it('GET /v1/conversations/:cid/session 已知映射 → 回填 sessionId 与插件', () => {
+  it('GET /v1/conversations/:cid/session 缺 X-DSH-Principal → 400 INVALID_PRINCIPAL', () => {
+    const { controller } = makeHarness();
+    expect(() => controller.getByConversation(INTERNAL, undefined, 'c-1')).toThrow(BadRequestException);
+  });
+
+  it('GET /v1/conversations/:cid/session 已知映射（裸 id / user:<id>）→ 回填 sessionId 与插件', () => {
     const { controller } = makeHarness({ record: RECORD });
-    const result = controller.getByConversation(INTERNAL, 'c-1');
-    expect(result.sessionId).toBe('s-1');
-    expect(result.plugins).toHaveLength(1);
+    const bare = controller.getByConversation(INTERNAL, 'u1', 'c-1');
+    expect(bare.sessionId).toBe('s-1');
+    expect(bare.plugins).toHaveLength(1);
+    const prefixed = controller.getByConversation(INTERNAL, 'user:u1', 'c-1');
+    expect(prefixed.sessionId).toBe('s-1');
+  });
+
+  it('GET /v1/conversations/:cid/session 跨主体 → sessionId:null，不回别人的 sid', () => {
+    const { controller, convCalls } = makeHarness({ record: RECORD });
+    const result = controller.getByConversation(INTERNAL, 'u2', 'c-1');
+    expect(result).toEqual({ sessionId: null, plugins: [] });
+    expect(convCalls).toContainEqual(['c-1', 'u2']);
   });
 
   it('GET /v1/sessions/:sid/plugins 无记录 → 404 SESSION_NOT_FOUND', () => {

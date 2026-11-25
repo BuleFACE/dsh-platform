@@ -9,6 +9,7 @@ import { WorkspaceArchiveService } from '../archive/workspace-archive.service.js
 import { AuditService } from '../audit/audit.service.js';
 import { PresetRegistryService } from '../presets/preset-registry.service.js';
 import { PRESET_ALIAS_PREFIX, type ResolvedPreset } from '../presets/preset.types.js';
+import { userPrincipal } from '../session/principal.js';
 
 interface SseResponse {
   status?: number;
@@ -92,11 +93,14 @@ export class FacadeController {
   }
 
   /**
-   * 审计/句柄 principal 由服务端从已鉴权上下文派生，不采信请求体里的 user 字段：
-   * - 非空 API key：SHA-256 短标识（12 位 hex），不落明文 key；
-   * - 本地空 key：固定 anonymous。
+   * 审计/句柄 principal 派生（归一函数，集中在一处，不在各处拼字符串）：
+   * - 请求体 `user` 非空 → `user:<id>`（LibreChat 上送的用户标识，**优先**）；
+   * - 无 `user`：非空 API key → SHA-256 短标识 `key:<hash>`，不落明文 key；
+   * - 本地空 key：固定 `anonymous`。
    */
-  private derivePrincipal(): string {
+  private derivePrincipal(body: { user?: string }): string {
+    const bodyUser = typeof body.user === 'string' ? body.user.trim() : '';
+    if (bodyUser) return userPrincipal(bodyUser);
     const apiKey = this.config.facade.apiKey;
     if (!apiKey) return 'anonymous';
     const digest = createHash('sha256').update(apiKey).digest('hex').slice(0, 12);
@@ -194,6 +198,8 @@ export class FacadeController {
     const requestId = req.headers['x-request-id'];
     // 预设解析结果见上（刷头前完成）；不带预设时 open 入参与基线一致。
     const openModel = resolved ? resolved.preset.model : body.model;
+    // 主体派生：优先请求体 user，回落 key 哈希；open 句柄与审计 actor 用同一主体。
+    const principal = this.derivePrincipal(body);
     const metadata: JsonObject = { ...(requestId ? { requestId } : {}) };
     if (typeof body.conversation_id === 'string' && body.conversation_id.trim() !== '') {
       metadata.conversation_id = body.conversation_id.trim();
@@ -203,9 +209,9 @@ export class FacadeController {
       metadata.fourlibScope = resolved.preset.fourlibScope;
       metadata.presetTools = resolved.preset.tools;
     }
-    // BLK-2：principal 服务端派生；请求体 user 字段被忽略，不进入句柄/审计。
+    // BLK-2：principal 服务端派生（见上）；请求体 user 作为主体来源之一，进入句柄/审计。
     const handle = await this.sessions.open({
-      userId: this.derivePrincipal(),
+      userId: principal,
       model: openModel,
       ...(resolved?.preset.systemPrompt ? { systemPrompt: resolved.preset.systemPrompt } : {}),
       ...(typeof body.sessionId === 'string' && body.sessionId ? { sessionId: body.sessionId } : {}),
@@ -214,7 +220,7 @@ export class FacadeController {
 
     if (resolved) {
       await this.audit?.record({
-        actor: this.derivePrincipal(),
+        actor: principal,
         scope: 'user',
         action: 'preset.apply',
         resourceType: 'session',

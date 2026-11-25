@@ -207,11 +207,10 @@ describe('FacadeController 断连中止（I-12）', () => {
     expect(res.ended).toBe(true);
   });
 
-  it('BLK-2：body.user 被忽略，句柄/审计 principal 为服务端派生的 key:<hash12>', async () => {
-    const crypto = await import('node:crypto');
+  it('主体派生：body.user 优先 → user:<id> 进入句柄主体', async () => {
     class CapturingAdapter extends MockEngineAdapter {
       opened: string[] = [];
-      async openSession(request: { userId: string }) {
+      override async openSession(request: { userId: string }) {
         this.opened.push(request.userId);
         return super.openSession(request);
       }
@@ -224,8 +223,26 @@ describe('FacadeController 断连中止（I-12）', () => {
 
     await controller.chatCompletions(req, res);
 
+    expect(adapter.opened).toEqual(['user:forged-u-123']);
+  });
+
+  it('主体派生：无 body.user → 回落服务端派生的 key:<hash12>（既有 bearer key 场景不变）', async () => {
+    const crypto = await import('node:crypto');
+    class CapturingAdapter extends MockEngineAdapter {
+      opened: string[] = [];
+      override async openSession(request: { userId: string }) {
+        this.opened.push(request.userId);
+        return super.openSession(request);
+      }
+    }
+    const adapter = new CapturingAdapter({ tokens: ['好'], withToolCall: false });
+    const { controller } = makeController(adapter);
+    const req = makeReq(BODY, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    await controller.chatCompletions(req, res);
+
     const expectedHash = crypto.createHash('sha256').update(API_KEY).digest('hex').slice(0, 12);
-    expect(adapter.opened).not.toContain('forged-u-123');
     expect(adapter.opened).toEqual([`key:${expectedHash}`]);
   });
 });

@@ -13,6 +13,7 @@ import type { Scope } from '../fourlib/fourlib.types.js';
 import { synthesizePatch } from '../mcp/patch-synth.js';
 import { MCP_BIND_STORE } from '../mcp/mcp.module.js';
 import type { SessionBindRecord, SessionBindStore } from '../mcp/bind.js';
+import { principalsMatch } from './principal.js';
 
 /** 会话级预设档案：open 时从请求 metadata 落库（进程内，跟随句柄生命周期）。 */
 interface SessionProfile {
@@ -56,8 +57,8 @@ export class SessionService {
   private readonly handles = new Map<string, SessionHandle>();
   /** 会话级预设档案（进程内；close 时摘除）。 */
   private readonly profiles = new Map<string, SessionProfile>();
-  /** conversation_id → sessionId 映射（门户会话关联；close 时摘除）。 */
-  private readonly conversationIndex = new Map<string, string>();
+  /** conversation_id → { sessionId, principal } 映射（门户会话关联；归属主体校验，close 时摘除）。 */
+  private readonly conversationIndex = new Map<string, { sessionId: string; principal: string }>();
 
   constructor(
     @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
@@ -125,17 +126,22 @@ export class SessionService {
         : typeof request.labels?.conversationId === 'string'
           ? request.labels.conversationId.trim()
           : undefined;
-    if (conversationId) this.conversationIndex.set(conversationId, sessionId);
+    if (conversationId) this.conversationIndex.set(conversationId, { sessionId, principal: request.userId });
   }
 
-  /** 按 conversation_id 反查会话 id；未登记返回 undefined。 */
-  getSessionByConversation(conversationId: string): string | undefined {
-    return this.conversationIndex.get(conversationId);
+  /**
+   * 按 conversation_id 反查会话 id；**仅限归属主体**：跨主体一律视为无映射，返回 undefined。
+   * `principal` 兼容裸 `<id>` 或 `user:<id>` 写法（见 `principal.ts`）。
+   */
+  getSessionByConversation(conversationId: string, principal: string): string | undefined {
+    const entry = this.conversationIndex.get(conversationId);
+    if (!entry || !principalsMatch(entry.principal, principal)) return undefined;
+    return entry.sessionId;
   }
 
-  /** 按主体列出已登记句柄（内部会话台账用；拷贝避免外部回写）。 */
+  /** 按主体列出已登记句柄（内部会话台账用；主体归一匹配，拷贝避免外部回写）。 */
   listHandlesByPrincipal(principal: string): SessionHandle[] {
-    return this.listHandles().filter((handle) => handle.userId === principal);
+    return this.listHandles().filter((handle) => principalsMatch(handle.userId, principal));
   }
 
   /** 预设工具白名单收敛绑定记录；[] 收敛为空返回 undefined，"*" 原样返回。 */
@@ -193,8 +199,8 @@ export class SessionService {
     } finally {
       this.handles.delete(sessionId);
       this.profiles.delete(sessionId);
-      for (const [conversationId, sid] of this.conversationIndex) {
-        if (sid === sessionId) this.conversationIndex.delete(conversationId);
+      for (const [conversationId, entry] of this.conversationIndex) {
+        if (entry.sessionId === sessionId) this.conversationIndex.delete(conversationId);
       }
     }
   }
