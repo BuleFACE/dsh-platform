@@ -336,6 +336,7 @@ $env:DIRECT_APIKEY      = '<模型 API 密钥>'                # 对应 ${DIRECT
 - 覆盖面（落地后需逐区域核对「全局统一，不允许聊天区变了管理页还是旧色」）：聊天区 / 消息气泡、侧栏、`/dsh-admin` 四页、`/dsh/plugins`、登录 / 注册 / 2FA / OAuth、空态 / 加载态、代码块 / 行内代码、表格、按钮 / hover。完整区域 → token 角色 → 组件矩阵见 `portal-theme.md` §4。
 - 落地状态：**首轮（b4）hex 色板未写入运行产物**——`default.ts`/`dark.ts` 源码改动不编译进只读 dist，worktree 禁止安装 / `build:packages`，当时界面仍是基线灰 / 青色板；后由 `2a88794e9`（品牌色板落地 + 包产物在 worktree 内重建）把 `data-provider`/`api` 产物在 worktree 内重建后，两套五角色 token 才真正进入运行产物并实测命中锁定表（light/dark `matchesLocked:true`）。`273d6da64` 随后修补 1 处 McpPage 会话 ID 按钮文字误用主绿的对比度问题。主题模式（light/dark/system/两套高对比）服务端持久化已落地：`GET/PUT /api/dsh/preferences`，原生 Mongo 集合 `dsh_user_preferences`；偏好 PUT→GET→重登 GET 往返一致，非法模式 400；服务端是跨浏览器 / 换设备的持久化来源，localStorage 仍作离线缓存。证据：`portal-theme.md` §2、§5；`acceptance.md` §2.7；`evidence-palette-boot.json`、`evidence-theme-probe.json`、`evidence-preferences-roundtrip.json`、`evidence-f-contrast.json`。
 - 包产物重建隔离口径：只摘接 worktree 内 Junction 与复制基线 dist，未写主树；根 `node_modules` 与自链接构建期间切指 worktree 包目录，验完还原主树目标（指纹前后一致）。证据：`acceptance.md` §3.1。
+- **主题偏好同步幂等，禁止依赖 mutation 对象**：`client/src/Providers/DeploymentTheme.tsx` 的 `PreferencesThemeSync` 以 `lastSentRef` 记住上次已提交的 `themeMode`、`mutateRef` 持有稳定 `mutate` 引用，`useEffect` 依赖只留 `[theme, enabled]`（`useMutation()` 每次渲染返回新对象，整个对象入依赖会让 effect 每渲染必跑，`mutate → 状态更新 → 重渲染 → 再 mutate` 成环，同值被反复 PUT）。首帧 seed 值不回写；PUT 失败只 `console.warn` 一次、保持本地主题、不自动重试。回归口径：空闲 10s `PUT /api/dsh/preferences` = 0，设置内切一次主题恰好 1 次 PUT，刷新后主题保持。同类写法排查见 `_probe/ui-correction/portal-side.md` §10.3。
 
 ### 7.3 Logo 资产清单（9 个文件）
 
