@@ -1,0 +1,30 @@
+# 23 批 · platform-core x64 镜像（多阶段 / node:24-bookworm-slim / 非 root / 配置全 env）
+# 构建上下文＝主仓根快照；镜像内不含凭据、.tmp、冻结目录与 git 元数据（见根 .dockerignore）。
+FROM node:24-bookworm-slim AS build
+WORKDIR /repo
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/platform-core/package.json packages/platform-core/
+RUN npm install -g pnpm@9 \
+ && pnpm install --frozen-lockfile --filter @dsh/platform-core...
+COPY packages/shared packages/shared
+COPY packages/platform-core packages/platform-core
+RUN pnpm --filter @dsh/shared... run build \
+ && pnpm --filter @dsh/platform-core run build \
+ && pnpm --filter @dsh/platform-core deploy --prod /out
+
+FROM node:24-bookworm-slim AS runtime
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build --chown=node:node /out ./
+COPY --chown=node:node deploy/docker/ensure-nats-stream.mjs ./ensure-nats-stream.mjs
+# 配置目录＝仓库根 config/ 中**仅 yaml 骨架**（base+local overlay；loader 默认按仓库层级解析，容器内层级不同，故显式 DSH_CONFIG_DIR）
+# 安全修复(23批)：config/*.env 侧车文件含本地真实凭据（untracked），严禁进镜像 → 只拷 yaml，值全走 env/Secret
+COPY --chown=node:node config/base.yaml config/local.yaml /app-config/
+ENV DSH_CONFIG_DIR=/app-config
+# 运行期可写目录（.archive-store 等默认落在 cwd=/app），非 root 需预先授权整个 /app
+RUN mkdir -p /app/.archive-store && chown -R node:node /app
+USER node
+EXPOSE 3100
+# 所有运行配置经 DSH__* 环境变量注入（见 deploy/k8s/23-available-set.yaml）；镜像不含任何凭据
+CMD ["node", "dist/main.js"]

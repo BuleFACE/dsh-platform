@@ -1,0 +1,216 @@
+# 23 批 · k3s「可用集」清单：portal + platform-core(mock) + nats(JetStream,PVC) + mongo(PVC)
+# 纪律：Secret 仅占位值（CHANGE_ME_*），真实值部署期经 kubectl create secret 覆盖或组织方另行注入；
+#       严禁真实模型凭据；platform-core 固定 mock 适配器。
+# 拓扑评估（22G 剩余磁盘）：mongo/nats 走 k3s local-path PVC 各 1-2Gi，不复用 VM 宿主机进程，隔离且可回收。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dsh23
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dsh-tokens
+  namespace: dsh23
+type: Opaque
+stringData:
+  INTERNAL_TOKEN: "CHANGE_ME_INTERNAL_TOKEN"   # 占位；部署期 kubectl -n dsh23 create secret generic dsh-tokens --from-literal=... 覆盖
+  C7_TOKEN: "CHANGE_ME_C7_TOKEN"
+  ADMIN_TOKEN: "CHANGE_ME_ADMIN_TOKEN"
+---
+# LibreChat 鉴权密钥（登录/JWT/加密必需）；git 内仅占位，部署期用 VM 上 openssl rand-hex 生成后 kubectl create secret 覆盖
+apiVersion: v1
+kind: Secret
+metadata:
+  name: portal-auth
+  namespace: dsh23
+type: Opaque
+stringData:
+  JWT_SECRET: "CHANGE_ME_JWT_SECRET"
+  JWT_REFRESH_SECRET: "CHANGE_ME_JWT_REFRESH_SECRET"
+  CREDS_KEY: "CHANGE_ME_CREDS_KEY_32B"
+  CREDS_IV: "CHANGE_ME_CREDS_IV_16B"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nats-data
+  namespace: dsh23
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongo-data
+  namespace: dsh23
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nats
+  namespace: dsh23
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: nats }
+  template:
+    metadata:
+      labels: { app: nats }
+    spec:
+      containers:
+        - name: nats
+          image: nats:2.10-alpine
+          args: ["-js", "-sd", "/data", "-p", "4222"]
+          ports: [{ containerPort: 4222 }]
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: nats-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nats
+  namespace: dsh23
+spec:
+  selector: { app: nats }
+  ports: [{ port: 4222, targetPort: 4222 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mongo
+  namespace: dsh23
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: mongo }
+  template:
+    metadata:
+      labels: { app: mongo }
+    spec:
+      containers:
+        - name: mongo
+          image: mongo:7
+          ports: [{ containerPort: 27017 }]
+          volumeMounts: [{ name: data, mountPath: /data/db }]
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: mongo-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo
+  namespace: dsh23
+spec:
+  selector: { app: mongo }
+  ports: [{ port: 27017, targetPort: 27017 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: platform-core
+  namespace: dsh23
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: platform-core }
+  template:
+    metadata:
+      labels: { app: platform-core }
+    spec:
+      initContainers:
+        - name: ensure-nats-stream
+          image: 192.168.66.10:30002/myapps/platform-core:23-20261201c
+          command: ["node", "/app/ensure-nats-stream.mjs"]
+          env:
+            - { name: NATS_URL, value: "nats://nats:4222" }
+      containers:
+        - name: platform-core
+          image: 192.168.66.10:30002/myapps/platform-core:23-20261201c
+          ports: [{ containerPort: 3100 }]
+          env:
+            - { name: DSH_ENV, value: "local" }
+            - { name: DSH__SERVER__PORT, value: "3100" }
+            - { name: DSH__ENGINE__ADAPTER, value: "mock" }
+            - { name: DSH__STORAGE__MONGO__URI, value: "mongodb://mongo:27017/dsh" }
+            - { name: DSH__C7__ENABLED, value: "true" }
+            - { name: DSH__C7__NATS__URL, value: "nats://nats:4222" }
+            - { name: DSH__C7__ORGID, value: "org-23" }
+            - name: DSH__ARCHIVE__INTERNALTOKEN
+              valueFrom: { secretKeyRef: { name: dsh-tokens, key: INTERNAL_TOKEN } }
+            - name: DSH__C7__INTERNAL_TOKEN
+              valueFrom: { secretKeyRef: { name: dsh-tokens, key: C7_TOKEN } }
+            - name: DSH__AUDIT__ADMINTOKEN
+              valueFrom: { secretKeyRef: { name: dsh-tokens, key: ADMIN_TOKEN } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-core
+  namespace: dsh23
+spec:
+  selector: { app: platform-core }
+  ports: [{ port: 3100, targetPort: 3100 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: portal
+  namespace: dsh23
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: portal }
+  template:
+    metadata:
+      labels: { app: portal }
+    spec:
+      containers:
+        - name: portal
+          image: 192.168.66.10:30002/myapps/portal:23-20261201c
+          ports: [{ containerPort: 3080 }]
+          env:
+            - { name: HOST, value: "0.0.0.0" }
+            - { name: PORT, value: "3080" }
+            - { name: NODE_ENV, value: "production" }
+            - { name: MONGO_URI, value: "mongodb://mongo:27017/librechat" }
+            - { name: DSH_PLATFORM_BASEURL, value: "http://platform-core:3100" }
+            - name: DSH_PLATFORM_INTERNAL_TOKEN
+              valueFrom: { secretKeyRef: { name: dsh-tokens, key: INTERNAL_TOKEN } }
+            - name: DSH_C7_INTERNAL_TOKEN
+              valueFrom: { secretKeyRef: { name: dsh-tokens, key: C7_TOKEN } }
+            - name: DSH_PLATFORM_ADMIN_TOKEN
+              valueFrom: { secretKeyRef: { name: dsh-tokens, key: ADMIN_TOKEN } }
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: portal-auth, key: JWT_SECRET } }
+            - name: JWT_REFRESH_SECRET
+              valueFrom: { secretKeyRef: { name: portal-auth, key: JWT_REFRESH_SECRET } }
+            - name: CREDS_KEY
+              valueFrom: { secretKeyRef: { name: portal-auth, key: CREDS_KEY } }
+            - name: CREDS_IV
+              valueFrom: { secretKeyRef: { name: portal-auth, key: CREDS_IV } }
+            - { name: ALLOW_EMAIL_LOGIN, value: "true" }
+            - { name: ALLOW_REGISTRATION, value: "true" }
+            - { name: NO_INDEX, value: "true" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: portal
+  namespace: dsh23
+spec:
+  type: NodePort
+  selector: { app: portal }
+  # 30080 已被 VM 既有 dsh-registry/market-site 占用（32d，组织方资产，不动）→ 可用集改用 30180
+  ports: [{ port: 3080, targetPort: 3080, nodePort: 30180 }]

@@ -1,0 +1,43 @@
+# 23 批 · Gitee Go 流水线草案（公网云端构建集群形态，组织方 2026-12-01 拍板）
+# 状态：草案（DRAFT）。未开通服务、未注册 agent、未向 gitee 写入；开通与首次触发排在门2（推送清单）审批之后。
+# 落位：审批通过后由组织方/授权人放置为仓库 `.workflow/dsh-build.yml`（Gitee Go 约定目录），本文件仅为 deploy/ 下草案。
+# 形态要点：
+#   1) 使用 Gitee Go 公网云端构建集群（不装 VM 私有构建机/agent）。
+#   2) 云端构建机不可达局域网 30002 → 不做流水线自动部署；产物为「镜像 tar 制品」，手动下载→VM docker load→kubectl apply（见同目录 runbook）。
+#   3) 镜像层纪律：多阶段构建、非 root、无凭据/占位令牌/.tmp/冻结目录内容；构建上下文由仓库 .dockerignore 保障（已排除 .env/.tmp/冻结目录/logs）。
+#   4) 语法基线：Gitee Go 公开文档的 workflow/steps 结构；开通后首次运行前需在控制台校验步骤类型与制品上传语法（下方以通用 shell + 制品上传步骤表达，保守可迁移）。
+version: "1.0"
+name: dsh-image-build
+displayName: DSH 三组件镜像构建（手动交付形态）
+triggers:
+  # 首期仅手动触发；门2 审批与开通完成后再议 push 触发
+  manual: true
+stages:
+  - name: build-images
+    displayName: 构建并导出镜像
+    steps:
+      - name: docker-build
+        type: shell
+        with:
+          # 云端构建集群默认带 docker；三镜像顺序构建（tag 用流水线内置变量，开通后按控制台实际变量名校正）
+          script: |
+            set -eu
+            TAG=${CI_COMMIT_SHORT_SHA:-manual}-$(date +%Y%m%d)
+            docker build -f deploy/docker/platform-core.Dockerfile  -t dsh/platform-core:$TAG  .
+            docker build -f deploy/docker/engine-bridge.Dockerfile  -t dsh/dsh-engine-bridge:$TAG .
+            docker build -f deploy/docker/portal.Dockerfile         -t dsh/portal:$TAG .
+            # 镜像层敏感自检（公网制品纪律）：.env 必须不存在
+            docker run --rm --entrypoint sh dsh/portal:$TAG -c 'ls -a /app | grep -x .env && exit 1 || echo ENV_CLEAN'
+            mkdir -p out
+            docker save dsh/platform-core:$TAG dsh/dsh-engine-bridge:$TAG dsh/portal:$TAG | gzip > out/dsh-images-$TAG.tar.gz
+            echo "ARTIFACT=out/dsh-images-$TAG.tar.gz"
+      - name: upload-artifact
+        # Gitee Go 制品上传步骤（步骤类型名以开通后控制台模板为准；语义＝上传 out/ 下 tar.gz 为流水线制品）
+        type: artifact-upload
+        with:
+          path: out/dsh-images-*.tar.gz
+          name: dsh-images
+# 备选路径（若组织方改选公网镜像仓库直推）：
+#   在 Gitee Go 控制台配置加密环境变量 REGISTRY_USER/REGISTRY_TOKEN（严禁写入本文件），
+#   docker tag + docker login + docker push <公网仓库>/dsh/<name>:$TAG；
+#   注意：公网仓库＝镜像对公众可见，推送前必须通过上方 ENV_CLEAN 自检与报告中的镜像层敏感内容自检结论。

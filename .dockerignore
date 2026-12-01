@@ -1,7 +1,32 @@
-node_modules
-dist
+# 23 批 · 镜像构建上下文排除清单（主仓根快照）
 .git
+.tmp
+.tmp-build-electron
+_snapshot-20261130
+.src-probe
 _probe
-packages/portal/librechat
 out
+delivery
+离线交付-ARM64-20261128
+交付-生产ARM64镜像
+_tmp_ops
+_superseded
+_fe_parts
+_fe_parts_v2
+nprobe.tmp
+**/node_modules
+**/dist
+**/coverage
+.tmp/scaffold-progress-20261201
+packages/portal/librechat/node_modules
+packages/portal/librechat/client/dist
+packages/portal/librechat/api/coverage
 *.log
+logs
+# 23 批安全修复：任何 .env（含 librechat 真实凭据）严禁进入镜像构建上下文
+**/.env
+**/.env.*
+packages/portal/librechat/.env
+# 安全修复（23 批）：config 侧车 env 文件含本地真实凭据（ark 模型密钥、审计 admin token），严禁进入任何镜像层
+config/*.env
+config/*.local.env
