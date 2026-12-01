@@ -22,6 +22,8 @@ COPY --chown=node:node deploy/docker/ensure-nats-stream.mjs ./ensure-nats-stream
 # 安全修复(23批)：config/*.env 侧车文件含本地真实凭据（untracked），严禁进镜像 → 只拷 yaml，值全走 env/Secret
 COPY --chown=node:node config/base.yaml config/local.yaml /app-config/
 ENV DSH_CONFIG_DIR=/app-config
+# 24 批裁决：ENV_CLEAN 断言烤进构建期（侧车凭据 env 若入层即构建失败）
+RUN test ! -e /app-config/admin.local.env && test ! -e /app-config/engine.local.env && test ! -e /app/.env && echo ENV_CLEAN_BAKED
 # 运行期可写目录（.archive-store 等默认落在 cwd=/app），非 root 需预先授权整个 /app
 RUN mkdir -p /app/.archive-store && chown -R node:node /app
 USER node

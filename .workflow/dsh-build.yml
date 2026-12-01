@@ -1,57 +1,59 @@
-# 24 批 · Gitee Go 正式流水线（公网云端构建集群＋手动下载部署形态）
-# 2026-12-02 插单修复：控制台「自定义创建」报 'ObjectNode' asString() 不可 coercible → 按官方控制台生成形态降级重写：
-#   依据① Gitee 官方博客推荐配置（console 代码视图生成）：stages 元素键为 name（stage-xxxx）、含 executor: []、
-#         steps 元素含 notify: [] 与 strategy: {retry: '0'}；
-#   依据② help.gitee.com/gitee-go/plugin/ci-build：build@nodejs 字段 nodeVersion 仅支持 8.16.2/10.17.0/12.16.1/14.16.0/15.12.0，
-#         artifacts 为「列表 of {name, path: 列表}」；
-#   依据③ help.gitee.com/gitee-go/pipeline/scheduling：stage 的 strategy=naturally/fast、trigger=auto/manual。
-# 降级披露：相对 bde65cd 版——stage 键 stage:→name:；nodeVersion 20.19.0→14.16.0（官方支持列表）；补 executor/notify/step strategy；
-#   其余（commands 内 docker build/save、ENV_CLEAN 断言、artifacts 暂存、publish@general_artifacts）保留。
-# 根因定位（控制台 asString 报错的确切字段）：commands 第 3 条 `docker version || echo "WARN: …"` 含「冒号+空格」，
-#   YAML 平面标量规则将其解析为单键映射（ObjectNode, 1 property），控制台按字符串读取即抛 asString coercible 错；已加单引号修复。
-# 镜像层纪律：多阶段、非 root、无凭据/占位令牌/.tmp/冻结目录内容；构建上下文由仓库 .dockerignore 保障。
+# 24 批 · Gitee Go 正式流水线 v3（组织方 2026-12-02 裁决：切 build@docker 插件路径）
+# 首跑实证（组织方转达）：云端构建机 ubuntu:plugin-24 无 docker（docker: command not found），Node 14.16.0 正常，
+#   TAG 插值正确 → yml 解析已无问题；故按预案改 build@docker（官方插件，字段名核对自 help.gitee.com 镜像构建插件页与 ci-build 页同构示例）。
+# 凭据纪律：registry/username/password 一律 ${DOCKER_*} 引用控制台加密环境变量；yml 内零凭据。
+# 镜像形态：单仓库多 tag（repository 由控制台变量 DOCKER_REPOSITORY 指定；imageName 为组件名；imageTag 用构建号）。
+# ENV_CLEAN 已烤进三个 Dockerfile 构建期（RUN test ! -e …，失败即构建失败），公网镜像不可能带 .env。
+# 备选探测结论：云端 shell 步骤 apt 装 docker 并起 daemon 不予采用——首跑日志实证无 docker，官方未承诺 shell 步骤可装/起 daemon；
+#   build@docker 为官方支持的镜像构建路径。
 version: '1.0'
 name: dsh-image-build
-displayName: DSH 三组件镜像构建（手动交付形态）
+displayName: DSH 三组件镜像构建（build@docker 公网仓库形态）
 stages:
   - name: stage-build-images
-    displayName: 构建并导出镜像 tar 制品
+    displayName: 构建并推送三组件镜像
     strategy: naturally
     trigger: manual
     executor: []
     steps:
-      - step: build@nodejs
-        name: build_and_save_images
-        displayName: docker build 三组件并 save 为 tar.gz
-        nodeVersion: '14.16.0'
-        commands:
-          - set -eu
-          - 'TAG=$(echo "${GITEE_COMMIT}" | cut -c1-8)-${GITEE_PIPELINE_BUILD_NUMBER}'
-          - 'docker version || echo "WARN: builder 无 docker daemon（首跑验证点）"'
-          - docker build -f deploy/docker/platform-core.Dockerfile  -t dsh/platform-core:$TAG .
-          - docker build -f deploy/docker/engine-bridge.Dockerfile  -t dsh/dsh-engine-bridge:$TAG .
-          - docker build -f deploy/docker/portal.Dockerfile         -t dsh/portal:$TAG .
-          - docker run --rm --entrypoint sh dsh/portal:$TAG -c 'ls -a /app | grep -x .env && exit 1 || echo ENV_CLEAN'
-          - mkdir -p out
-          - docker save dsh/platform-core:$TAG dsh/dsh-engine-bridge:$TAG dsh/portal:$TAG | gzip > out/dsh-images-$TAG.tar.gz
-          - ls -la out/
-        artifacts:
-          - name: DSH_IMAGES
-            path:
-              - ./out
+      - step: build@docker
+        name: build_platform_core
+        displayName: platform-core 镜像
+        dockerfilePath: ./deploy/docker/platform-core.Dockerfile
+        imageName: platform-core
+        imageTag: v${GITEE_PIPELINE_BUILD_NUMBER}
+        registry: ${DOCKER_REGISTRY}
+        repository: ${DOCKER_REPOSITORY}
+        username: ${DOCKER_USERNAME}
+        password: ${DOCKER_PASSWORD}
         notify: []
         strategy:
           retry: '0'
-      - step: publish@general_artifacts
-        name: publish_dsh_images
-        displayName: 上传镜像 tar 制品
-        dependArtifact: DSH_IMAGES
-        artifactRepository: default
-        artifactName: dsh-images
+      - step: build@docker
+        name: build_engine_bridge
+        displayName: engine-bridge 镜像
+        dockerfilePath: ./deploy/docker/engine-bridge.Dockerfile
+        imageName: engine-bridge
+        imageTag: v${GITEE_PIPELINE_BUILD_NUMBER}
+        registry: ${DOCKER_REGISTRY}
+        repository: ${DOCKER_REPOSITORY}
+        username: ${DOCKER_USERNAME}
+        password: ${DOCKER_PASSWORD}
         notify: []
         strategy:
           retry: '0'
-# 备选路径（若首跑证实云端构建机无 docker daemon，或组织方改选公网仓库直推）：
-#   将 build_and_save_images 替换为三个 build@docker 步骤（help.gitee.com/gitee-go/plugin/image-build-and-deployment），
-#   凭据仅在控制台加密环境变量注入，严禁写入本文件；公网仓库＝镜像公开可见，推送前必须过 ENV_CLEAN 与 23 批镜像层自检结论。
-# 手动交付：制品下载→VM docker load→tag→push 30002→kubectl apply，见 deploy/pipeline/手动交付三步-runbook.md。
+      - step: build@docker
+        name: build_portal
+        displayName: portal 镜像
+        dockerfilePath: ./deploy/docker/portal.Dockerfile
+        imageName: portal
+        imageTag: v${GITEE_PIPELINE_BUILD_NUMBER}
+        registry: ${DOCKER_REGISTRY}
+        repository: ${DOCKER_REPOSITORY}
+        username: ${DOCKER_USERNAME}
+        password: ${DOCKER_PASSWORD}
+        notify: []
+        strategy:
+          retry: '0'
+# 手动交付（沿用既定形态）：公网仓库拉/下载镜像 → VM docker load → tag → push 30002 → kubectl apply，
+# 见 deploy/pipeline/手动交付三步-runbook.md；公网可见性纪律见 23 批报告「镜像层敏感内容自检结论」。

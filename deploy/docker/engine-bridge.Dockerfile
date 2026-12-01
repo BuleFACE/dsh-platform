@@ -20,5 +20,7 @@ WORKDIR /app
 COPY --from=build --chown=node:node /out ./
 COPY --chown=node:node runtime/dsh ./runtime/dsh
 USER node
+# 24 批裁决：ENV_CLEAN 断言烤进构建期
+RUN test ! -e /app/.env && echo ENV_CLEAN_BAKED
 EXPOSE 8100
 CMD ["node", "dist/main.js"]

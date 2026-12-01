@@ -29,6 +29,8 @@ COPY --from=build --chown=node:node /repo/librechat.yaml ./librechat.yaml
 # 修复（23 批第四轮）：WORKDIR /app 为 root 属主，winston daily-rotate 启动即 mkdir /app/logs → EACCES 崩溃；
 # 预建可写目录并整体 chown（logs=winston，images=LibreChat 本地文件输出缺省路径）
 RUN mkdir -p /app/logs /app/images && chown -R node:node /app
+# 24 批裁决：ENV_CLEAN 断言烤进构建期（.env 若入层即构建失败）
+RUN test ! -e /app/.env && test ! -e /app/config/.env && echo ENV_CLEAN_BAKED
 USER node
 EXPOSE 3080
 # 运行配置全 env：PORT/HOST/DSH_PLATFORM_BASEURL/DSH_PLATFORM_INTERNAL_TOKEN/DSH_C7_INTERNAL_TOKEN/DSH_PLATFORM_ADMIN_TOKEN/MONGO_URI 等
