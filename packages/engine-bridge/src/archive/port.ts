@@ -11,6 +11,8 @@
 export interface HookArtifactResult {
   ref: string;
   deduplicated: boolean;
+  /** 对端/本地计算的 sha256（hex），供 Pod 生命周期内本地去重。 */
+  checksum?: string;
 }
 
 export interface HookRestoreResult {
@@ -24,7 +26,7 @@ export interface ArchiveHook {
   archive(sessionId: string): Promise<void>;
   /** 恢复会话工作区（供分配链路调用）。 */
   restore(sessionId: string, generation?: number): Promise<HookRestoreResult>;
-  /** 上传 out/ 产物；内容去重由对端存储负责。 */
+  /** 上传会话工作区产物；内容去重由对端存储与桥内 checksum 集合共同负责。 */
   uploadArtifact(sessionId: string, relPath: string, data: Buffer): Promise<HookArtifactResult | null>;
 }
 

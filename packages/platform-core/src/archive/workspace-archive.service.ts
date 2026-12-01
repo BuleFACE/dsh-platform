@@ -57,8 +57,10 @@ interface CollectedFile {
  * - 本服务不直接对外暴露 HTTP；端点见 archive.controller.ts，桥侧异步钩子见 engine-bridge。
  */
 export class WorkspaceArchiveService {
-  private readonly options: Required<Omit<ArchiveServiceOptions, 'clock' | 'logger' | 'manifestSecret'>> &
-    Pick<ArchiveServiceOptions, 'clock' | 'logger' | 'manifestSecret'>;
+  private readonly options: Required<
+    Omit<ArchiveServiceOptions, 'clock' | 'logger' | 'manifestSecret' | 'sessionAliasResolver'>
+  > &
+    Pick<ArchiveServiceOptions, 'clock' | 'logger' | 'manifestSecret' | 'sessionAliasResolver'>;
   private readonly statuses = new Map<string, ArchiveStatus>();
   /** per-session 串行锁：archive/restore 同一 sessionId 排队执行，避免交错写工作区（IMP-11）。 */
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -74,7 +76,17 @@ export class WorkspaceArchiveService {
       clock: options.clock,
       logger: options.logger,
       manifestSecret: options.manifestSecret,
+      sessionAliasResolver: options.sessionAliasResolver,
     };
+  }
+
+  /**
+   * 归档读路径键解析：平台 sid 命中适配器 registry 时映射到桥会话 id 再读存储；
+   * 未命中回退原 sid。写路径（uploadArtifact）保持桥会话 id 原名，不改冻结口径。
+   */
+  private resolveStoreSid(sessionId: string): string {
+    const alias = this.options.sessionAliasResolver?.(sessionId);
+    return alias && alias !== '' ? alias : sessionId;
   }
 
   getStatus(sessionId: string): ArchiveStatus {
@@ -243,13 +255,13 @@ export class WorkspaceArchiveService {
   /** 读取产物字节；存储端口返回 null 时上抛 404 由端点层转译。 */
   async readArtifact(sessionId: string, checksum: string): Promise<Buffer | null> {
     this.assertSessionId(sessionId);
-    return this.options.store.readArtifact(sessionId, checksum);
+    return this.options.store.readArtifact(this.resolveStoreSid(sessionId), checksum);
   }
 
   /** 列出会话产物元数据（供门户消息挂载产物清单）。 */
   async listArtifacts(sessionId: string) {
     this.assertSessionId(sessionId);
-    return this.options.store.listArtifacts(sessionId);
+    return this.options.store.listArtifacts(this.resolveStoreSid(sessionId));
   }
 
   // ------------------------------------------------------------- generations

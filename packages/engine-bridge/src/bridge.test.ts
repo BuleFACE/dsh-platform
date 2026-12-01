@@ -49,6 +49,7 @@ async function startBridge(idleTimeoutMs = 800): Promise<BridgeHandle> {
   const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-ws-'));
   const config: BridgeConfig = {
     port: 0,
+    allowInsecureLocal: true,
     patchPath: null,
     dshCommand: [process.execPath, fakePath],
     workspaceRoot,
@@ -262,6 +263,7 @@ describe('engine-bridge', () => {
     const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-ws-purge-'));
     const config: BridgeConfig = {
       port: 0,
+      allowInsecureLocal: true,
       patchPath: null,
       dshCommand: [process.execPath, fakePath],
       workspaceRoot,

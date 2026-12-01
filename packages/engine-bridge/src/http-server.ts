@@ -2,6 +2,7 @@ import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import type { BridgeConfig, TurnRequest } from './types.js';
 import { BridgeHttpError, EngineRunner } from './runner.js';
+import { PRESET_ID_RE, PresetChannel } from './preset.js';
 import { BindError } from './mcp/bind-service.js';
 import type { SessionBindRecord } from './mcp/bind.js';
 
@@ -18,6 +19,12 @@ function assertInternalToken(req: http.IncomingMessage, config: BridgeConfig): v
     ok = a.length === b.length && timingSafeEqual(a, b);
   }
   if (!ok) throw new BridgeHttpError(401, 'UNAUTHORIZED', '无效的内部令牌');
+}
+
+/** 业务路由统一鉴权：显式 insecure-local（仅 memory 开发模式）放行，其余一律校验 X-Internal-Token。 */
+function assertBusinessAuth(req: http.IncomingMessage, config: BridgeConfig): void {
+  if ((config.internalToken ?? '') === '' && config.allowInsecureLocal === true) return;
+  assertInternalToken(req, config);
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -76,9 +83,23 @@ function bindView(record: SessionBindRecord): Record<string, unknown> {
   };
 }
 
+/** 预设通道启动状态每进程只留一行，避免测试期逐次建服务产生噪声。 */
+let presetStartupLogged = false;
+
 export function createServer(runner: EngineRunner, config: BridgeConfig): http.Server {
+  // 薄驱动预设装载通道（19 批主线一）：缺省 dormant，仅在 DSH_PRESET_ENABLED 启用时触碰引擎。
+  const presetChannel = new PresetChannel(config.preset, {
+    log: (line) => console.log(line),
+    warn: (line) => console.warn(line),
+  });
+  // turn 分叉判定交给通道（20 批主线）：不带预设的会话恒走既有 headless 路径，行为逐字不变。
+  runner.attachPresetChannel(presetChannel);
+  if (!presetStartupLogged) {
+    presetStartupLogged = true;
+    presetChannel.logStartupState();
+  }
   const server = http.createServer((req, res) => {
-    void handle(req, res, runner, config).catch((err: unknown) => {
+    void handle(req, res, runner, config, presetChannel).catch((err: unknown) => {
       if (err instanceof BridgeHttpError) {
         sendError(res, err.status, err.code, err.message);
       } else {
@@ -95,6 +116,7 @@ async function handle(
   res: http.ServerResponse,
   runner: EngineRunner,
   config: BridgeConfig,
+  presetChannel: PresetChannel,
 ): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost');
   const path = url.pathname;
@@ -104,22 +126,45 @@ async function handle(
     return;
   }
 
+  // 控制面统一边界：healthz 之外所有 /v1 业务路由都要求内部令牌；
+  // 只有显式 insecure-local（且启动期已确认 loopback + memory）才跳过。
+  if (path.startsWith('/v1/')) assertBusinessAuth(req, config);
+
   if (req.method === 'POST' && path === '/v1/sessions') {
     const body = await parseJsonBody(req, config.maxBodyBytes);
     const sessionId = asString(body.sessionId);
     const cwd = asString(body.cwd);
     const env = body.env && typeof body.env === 'object' ? (body.env as Record<string, string>) : undefined;
+    const agentPreset = asString(body.agentPreset);
     if (sessionId !== undefined && !SESSION_ID_RE.test(sessionId)) {
       throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
     }
-    const record = runner.openSession({ sessionId, cwd, env });
+    // 预设 id 会进入薄驱动子进程 argv，先按白名单拦截（注入防线）；非法一律 400，不静默降级。
+    if (agentPreset !== undefined && !PRESET_ID_RE.test(agentPreset)) {
+      throw new BridgeHttpError(400, 'INVALID_PRESET_ID', 'agentPreset 含非法字符');
+    }
+    const record = runner.openSession({ sessionId, cwd, env, agentPreset });
+    // 通道休眠时响应体与既有契约完全一致；仅在通道启用时回带装载结果（mounted/dormant/unwired/failed）。
+    if (agentPreset !== undefined && presetChannel.enabled) {
+      // 续接与否**不取 record.resumed**：runner 的 resumed 只表示「客户端带了已知 id」，
+      // 不等于引擎侧已有持久化会话；误用会让新会话走 agents.resume 而报 session not found（19 批 live 探针实测）。
+      // 由调用方显式声明，缺省按新建（agents.create）装载。
+      const presetResume = body.agentPresetResume === true || body.agentPresetResume === 'true';
+      const outcome = await presetChannel.ensure({
+        sessionId: record.sessionId,
+        presetId: agentPreset,
+        resume: presetResume,
+        cwd: record.cwd,
+      });
+      sendJson(res, 200, { sessionId: record.sessionId, cwd: record.cwd, agentPreset: outcome });
+      return;
+    }
     sendJson(res, 200, { sessionId: record.sessionId, cwd: record.cwd });
     return;
   }
 
   const bindMatch = path.match(/^\/v1\/sessions\/([A-Za-z0-9._-]+)\/bind$/);
   if (bindMatch) {
-    assertInternalToken(req, config);
     const sid = bindMatch[1] as string;
     if (!SESSION_ID_RE.test(sid)) {
       throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
@@ -174,40 +219,108 @@ async function handle(
     }
 
     const record = runner.getSession(sid) ?? runner.openSession({ sessionId: sid });
-    res.writeHead(200, {
-      'Content-Type': 'application/x-ndjson; charset=utf-8',
-      'Cache-Control': 'no-store',
-      'X-Accel-Buffering': 'no',
-    });
 
     let finished = false;
     const sink = {
       writeLine: (line: string) => {
-        if (!finished) res.write(`${line}\n`);
+        if (!finished && !res.writableEnded) res.write(`${line}\n`);
       },
       endWithError: (event: { type: string; code: string; message: string; stderr?: string }) => {
         if (finished) return;
         finished = true;
-        res.write(`${JSON.stringify(event)}\n`);
-        res.end();
+        if (!res.writableEnded) {
+          res.write(`${JSON.stringify(event)}\n`);
+          res.end();
+        }
       },
       end: () => {
         if (finished) return;
         finished = true;
-        res.end();
+        if (!res.writableEnded) res.end();
       },
     };
 
-    sink.writeLine(JSON.stringify({ type: 'bridge.session', sessionId: record.sessionId, cwd: record.cwd }));
-    runner.startTurn(sid, turn.input, sink);
-
-    // BLK-3：以响应体 close + writableEnded 判定真实断连；响应未正常写完才中止子进程。
-    res.on('close', () => {
-      if (!finished && !res.writableEnded) {
-        finished = true;
-        runner.abortSession(sid);
-      }
+    const handle = runner.startTurn(sid, turn.input, sink);
+    res.writeHead(200, {
+      'Content-Type': 'application/x-ndjson; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no',
+      'X-DSH-Run-Id': handle.runId,
+      'X-DSH-Turn-Id': handle.turnId,
     });
+    sink.writeLine(
+      JSON.stringify({
+        type: 'bridge.session',
+        sessionId: record.sessionId,
+        cwd: record.cwd,
+        runId: handle.runId,
+        turnId: handle.turnId,
+      }),
+    );
+
+    // BLK-3：HTTP 断连只分离 sink，run 继续执行；只有显式 cancel 才终止子进程。
+    const detach = () => {
+      if (finished || res.writableEnded) return;
+      finished = true;
+      runner.detachHttp(handle.runId);
+    };
+    res.on('close', detach);
+    res.on('error', detach);
+    return;
+  }
+
+  const cancelMatch = path.match(/^\/v1\/sessions\/([A-Za-z0-9._-]+)\/cancel$/);
+  if (cancelMatch) {
+    if (req.method !== 'POST') {
+      throw new BridgeHttpError(405, 'METHOD_NOT_ALLOWED', '该路径仅支持 POST');
+    }
+    const sid = cancelMatch[1] as string;
+    if (!SESSION_ID_RE.test(sid)) {
+      throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
+    }
+    const result = await runner.cancelSession(sid);
+    sendJson(res, 202, { sessionId: sid, ...result });
+    return;
+  }
+
+  const eventsMatch = path.match(/^\/v1\/sessions\/([A-Za-z0-9._-]+)\/events$/);
+  if (eventsMatch) {
+    if (req.method !== 'GET') {
+      throw new BridgeHttpError(405, 'METHOD_NOT_ALLOWED', '该路径仅支持 GET');
+    }
+    // 回放与其他业务路由共用统一 X-Internal-Token 边界（见入口 assertBusinessAuth）。
+    const sid = eventsMatch[1] as string;
+    if (!SESSION_ID_RE.test(sid)) {
+      throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
+    }
+    const rawAfter = url.searchParams.get('afterSequence');
+    let afterSequence = -1;
+    if (rawAfter !== null) {
+      const parsed = Number(rawAfter);
+      if (!Number.isSafeInteger(parsed) || parsed < -1) {
+        throw new BridgeHttpError(
+          400,
+          'INVALID_AFTER_SEQUENCE',
+          'afterSequence 必须为大于等于 -1 的安全整数',
+        );
+      }
+      afterSequence = parsed;
+    }
+    const events = await runner.replayEvents(sid, afterSequence);
+    const format = (url.searchParams.get('format') ?? '').toLowerCase();
+    const accept = typeof req.headers.accept === 'string' ? req.headers.accept : '';
+    const ndjson = format === 'ndjson' || (format === '' && accept.includes('application/x-ndjson'));
+    if (ndjson) {
+      res.writeHead(200, {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Accel-Buffering': 'no',
+      });
+      for (const event of events) res.write(`${JSON.stringify(event)}\n`);
+      res.end();
+    } else {
+      sendJson(res, 200, { sessionId: sid, afterSequence, events });
+    }
     return;
   }
 

@@ -3,6 +3,11 @@
  *
  * 设计约束（来自重构定案）：
  * 1. DSH 只作为 headless 引擎（Engine-as-a-Service），平台不依赖其 GUI/桌面端；
+ *    **口径澄清（19 批清理项 3）**：此处 headless 指 base 引擎 CLI 的一个运行 profile
+ *    （engine-bridge 追加 `--profile headless --json`，见 runner.ts buildArgv），
+ *    不是名为「headless 引擎」的独立引擎形态；该 one-shot 通道也不能承载 agent 预设会话
+ *    （rc.3 `@deepseek-ai/dsh-headless/lib/index.js:223` 对带预设的会话直接抛错），
+ *    预设装载走薄驱动 `agents.create/resume` + `agentPresets.mount`（BL-H09）。
  * 2. 平台侧只认这五类原语：session.open / session.close / stream / tool-call / event；
  * 3. 适配器实现（dsh-bridge / mock / 未来其它引擎）不泄漏引擎私有细节，句柄一律不透明；
  * 4. 所有地址、超时、模型清单来自配置，代码不含任何环境常量。

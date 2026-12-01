@@ -20,6 +20,39 @@ export interface RemoteLibGatewayConfig {
   limit: number;
 }
 
+/**
+ * C7 只读投影/AG-UI 出口配置。
+ *
+ * 默认 enabled=false；启用时必须显式注入独立 internalToken、可信 orgId 与
+ * NATS 地址，否则拒绝启动。C7 不写 NATS、不落盘，NATS JetStream 是唯一真相源。
+ */
+export interface C7Config {
+  enabled: boolean;
+  internalToken: string;
+  orgId: string;
+  nats: {
+    url: string;
+    stream: string;
+    subjectPrefix: string;
+    connectTimeoutMs: number;
+    reconnectWaitMs: number;
+    maxReconnectAttempts: number;
+    consumeMaxMessages: number;
+    catchUpTimeoutMs: number;
+  };
+  maxEventsPerSession: number;
+  maxProjectedEventsPerSession: number;
+  deltaPageSize: number;
+  maxDeltaPageSize: number;
+  heartbeatMs: number;
+  maxFrameChars: number;
+  /** 空数组表示不允许任何工具事件（fail-closed）。 */
+  allowedToolNames: string[];
+  /** 空数组表示所有工具参数省略。 */
+  allowedArgumentKeys: string[];
+  warnings: string[];
+}
+
 export interface PlatformConfig {
   app: { name: string; env: string };
   server: { host: string; port: number; basePath: string };
@@ -31,6 +64,12 @@ export interface PlatformConfig {
     schedulerUrl: string;
     schedulerToken: string;
     workspaceRoot: string;
+    /**
+     * 部署级默认 agent 预设 id（20 批预设 turn 通道）：非空时随 open 请求下推桥，
+     * 桥侧走薄驱动装载 + 预设 turn；缺省空串＝dormant，请求体与既有契约逐字一致。
+     * 会话级 `metadata.agentPreset` 优先于本值。
+     */
+    agentPresetDefault?: string;
     timeoutMs: number;
     stream: { heartbeatMs: number; idleTimeoutMs: number };
     session: { reusePolicy: string };
@@ -110,6 +149,7 @@ export interface PlatformConfig {
     allowMemoryWithoutPg: boolean;
     warnings: string[];
   };
+  c7: C7Config;
 }
 
 export class ConfigError extends Error {
@@ -163,6 +203,20 @@ function nonEmptyStringArray(raw: unknown, fallback: string[], field: string): s
     throw new ConfigError(`${field} 必须为非空字符串数组`);
   }
   return [...list];
+}
+
+/** C7 工具白名单允许空数组（= 全部拒绝）；逗号分隔字符串用于环境变量注入。 */
+function stringListAllowingEmpty(raw: unknown, fallback: string[], field: string): string[] {
+  const list =
+    typeof raw === 'string'
+      ? raw.split(',').map((x) => x.trim()).filter((x) => x !== '')
+      : Array.isArray(raw)
+        ? raw.map((x) => (typeof x === 'string' ? x.trim() : x))
+        : fallback;
+  if (list.some((x) => typeof x !== 'string' || x === '')) {
+    throw new ConfigError(`${field} 必须为字符串数组`);
+  }
+  return [...(list as string[])];
 }
 
 function isPlainObject(value: unknown): value is Plain {
@@ -521,6 +575,84 @@ function validate(cfg: Plain): PlatformConfig {
     );
   }
 
+  // ---- c7 段：只读内存投影 + AG-UI SSE 出口；默认关闭，启用时缺关键配置拒绝启动 ----
+  const c7Raw = isPlainObject(cfg.c7) ? cfg.c7 : {};
+  const c7NatsRaw = isPlainObject(lookup(c7Raw, 'nats')) ? lookup(c7Raw, 'nats') : {};
+  const c7Enabled = Boolean(lookup(c7Raw, 'enabled') ?? false);
+  const c7InternalToken = String(lookup(c7Raw, 'internalToken') ?? '');
+  const c7OrgId = String(lookup(c7Raw, 'orgId') ?? '');
+  const c7NatsUrl = String(lookup(c7NatsRaw, 'url') ?? 'nats://127.0.0.1:4222');
+  const c7Stream = String(lookup(c7NatsRaw, 'stream') ?? 'DSH_SESSIONS');
+  const c7SubjectPrefix = String(lookup(c7NatsRaw, 'subjectPrefix') ?? 'dsh.session');
+  const c7ConnectTimeoutMs = positiveInt(lookup(c7NatsRaw, 'connectTimeoutMs'), 5000, 'c7.nats.connectTimeoutMs');
+  const c7ReconnectWaitMs = positiveInt(lookup(c7NatsRaw, 'reconnectWaitMs'), 500, 'c7.nats.reconnectWaitMs');
+  const c7MaxReconnectAttempts = nonNegativeInt(
+    lookup(c7NatsRaw, 'maxReconnectAttempts'),
+    10,
+    'c7.nats.maxReconnectAttempts',
+  );
+  const c7ConsumeMaxMessages = positiveInt(lookup(c7NatsRaw, 'consumeMaxMessages'), 1000, 'c7.nats.consumeMaxMessages');
+  const c7CatchUpTimeoutMs = positiveInt(lookup(c7NatsRaw, 'catchUpTimeoutMs'), 5000, 'c7.nats.catchUpTimeoutMs');
+  const c7MaxEventsPerSession = positiveInt(
+    lookup(c7Raw, 'maxEventsPerSession'),
+    10_000,
+    'c7.maxEventsPerSession',
+  );
+  const c7MaxProjectedEventsPerSession = positiveInt(
+    lookup(c7Raw, 'maxProjectedEventsPerSession'),
+    20_000,
+    'c7.maxProjectedEventsPerSession',
+  );
+  const c7DeltaPageSize = positiveInt(lookup(c7Raw, 'deltaPageSize'), 100, 'c7.deltaPageSize');
+  const c7MaxDeltaPageSize = positiveInt(lookup(c7Raw, 'maxDeltaPageSize'), 500, 'c7.maxDeltaPageSize');
+  if (c7DeltaPageSize > c7MaxDeltaPageSize) {
+    throw new ConfigError('c7.deltaPageSize 不能大于 c7.maxDeltaPageSize');
+  }
+  const c7HeartbeatMs = nonNegativeInt(lookup(c7Raw, 'heartbeatMs'), 15_000, 'c7.heartbeatMs');
+  const c7MaxFrameChars = positiveInt(lookup(c7Raw, 'maxFrameChars'), 512 * 1024, 'c7.maxFrameChars');
+  const c7AllowedToolNames = stringListAllowingEmpty(
+    lookup(c7Raw, 'allowedToolNames'),
+    [],
+    'c7.allowedToolNames',
+  );
+  const c7AllowedArgumentKeys = stringListAllowingEmpty(
+    lookup(c7Raw, 'allowedArgumentKeys'),
+    [],
+    'c7.allowedArgumentKeys',
+  );
+  const c7Warnings: string[] = [];
+  if (c7Enabled) {
+    if (!c7InternalToken) {
+      throw new ConfigError('c7.enabled=true 但 c7.internalToken 为空；必须注入独立 C7 内部令牌');
+    }
+    if (/\s/.test(c7InternalToken)) {
+      throw new ConfigError('c7.internalToken 不能包含空白字符');
+    }
+    if (!c7OrgId) {
+      throw new ConfigError('c7.enabled=true 但 c7.orgId 为空；必须注入可信单租户映射');
+    }
+    if (!c7NatsUrl.trim()) {
+      throw new ConfigError('c7.enabled=true 但 c7.nats.url 为空');
+    }
+    if (!/^(nats|tls):\/\//.test(c7NatsUrl)) {
+      throw new ConfigError(`c7.nats.url 非法：${c7NatsUrl}（需 nats:// 或 tls://）`);
+    }
+    for (const [field, value] of [
+      ['c7.nats.stream', c7Stream],
+      ['c7.nats.subjectPrefix', c7SubjectPrefix],
+    ] as const) {
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)) {
+        throw new ConfigError(`${field} 非法：${value}`);
+      }
+    }
+    c7Warnings.push(
+      'C7 只读内存投影：NATS JetStream 为唯一真相源，进程重启后需 replay；C7 不落盘、不写回',
+    );
+    c7Warnings.push(
+      'C7 session owner 来自进程内 SessionService 句柄；无持久 session registry，重启后未重新 open 的 session 将 fail-closed 404',
+    );
+  }
+
   return {
     app: { name: String(pick(cfg.app, 'name', 'dsh-platform')), env: String(pick(cfg.app, 'env', 'base')) },
     server: {
@@ -536,6 +668,7 @@ function validate(cfg: Plain): PlatformConfig {
       schedulerUrl: String(pick(cfg.engine, 'schedulerUrl', '')),
       schedulerToken: String(pick(cfg.engine, 'schedulerToken', '')),
       workspaceRoot: String(pick(cfg.engine, 'workspaceRoot', '/workspace')),
+      agentPresetDefault: String(pick(cfg.engine, 'agentPresetDefault', '')).trim(),
       timeoutMs: Number(pick(cfg.engine, 'timeoutMs', 30000)),
       stream: {
         heartbeatMs: Number(pick(pick(cfg.engine, 'stream', {}), 'heartbeatMs', 15000)),
@@ -632,6 +765,30 @@ function validate(cfg: Plain): PlatformConfig {
       allowNoAuth,
       allowMemoryWithoutPg,
       warnings: auditWarnings,
+    },
+    c7: {
+      enabled: c7Enabled,
+      internalToken: c7InternalToken,
+      orgId: c7OrgId,
+      nats: {
+        url: c7NatsUrl,
+        stream: c7Stream,
+        subjectPrefix: c7SubjectPrefix,
+        connectTimeoutMs: c7ConnectTimeoutMs,
+        reconnectWaitMs: c7ReconnectWaitMs,
+        maxReconnectAttempts: c7MaxReconnectAttempts,
+        consumeMaxMessages: c7ConsumeMaxMessages,
+        catchUpTimeoutMs: c7CatchUpTimeoutMs,
+      },
+      maxEventsPerSession: c7MaxEventsPerSession,
+      maxProjectedEventsPerSession: c7MaxProjectedEventsPerSession,
+      deltaPageSize: c7DeltaPageSize,
+      maxDeltaPageSize: c7MaxDeltaPageSize,
+      heartbeatMs: c7HeartbeatMs,
+      maxFrameChars: c7MaxFrameChars,
+      allowedToolNames: c7AllowedToolNames,
+      allowedArgumentKeys: c7AllowedArgumentKeys,
+      warnings: c7Warnings,
     },
   };
 }

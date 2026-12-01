@@ -272,7 +272,7 @@ describe('M2.4 桥内 MCP 绑定链（真机语义本地集成）', () => {
     // 起一个挂住的 turn（hang 场景）
     const turnRes = fetch(`${bridge.base}/v1/sessions/${sid}/turns`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Internal-Token': INTERNAL },
       body: JSON.stringify({ input: '挂住一轮' }),
     });
     await new Promise((r) => setTimeout(r, 150));

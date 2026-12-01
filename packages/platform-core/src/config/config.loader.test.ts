@@ -557,3 +557,119 @@ describe('CR-018 审计 PG 非 local fail-fast 守卫', () => {
     expect(() => loadConfig({ configDir: dir, env: 'prod' })).toThrow(/audit\.pg\.enabled=true 但 url 为空/);
   });
 });
+
+describe('C7 配置：默认关闭，启用时 fail-closed', () => {
+  it('未配置 c7 时默认关闭且不产生 warnings', () => {
+    const dir = writeConfigDir({ 'base.yaml': BASE });
+    const cfg = loadConfig({ configDir: dir, env: 'base' });
+    expect(cfg.c7.enabled).toBe(false);
+    expect(cfg.c7.internalToken).toBe('');
+    expect(cfg.c7.orgId).toBe('');
+    expect(cfg.c7.nats.url).toBe('nats://127.0.0.1:4222');
+    expect(cfg.c7.nats.stream).toBe('DSH_SESSIONS');
+    expect(cfg.c7.nats.subjectPrefix).toBe('dsh.session');
+    expect(cfg.c7.allowedToolNames).toEqual([]);
+    expect(cfg.c7.warnings).toEqual([]);
+  });
+
+  it('启用时读取 token/org/nats 与逗号分隔 allowlist，并输出只读语义 warning', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': `
+app: { env: local }
+c7:
+  enabled: true
+  internalToken: "c7-secret-token"
+  orgId: org-1
+  allowedToolNames: "search, read"
+  allowedArgumentKeys: "query,path"
+  deltaPageSize: 50
+  maxDeltaPageSize: 200
+  nats:
+    url: "tls://nats.internal:4222"
+    stream: DSH_SESSIONS
+    subjectPrefix: tenant.events
+`,
+    });
+    const cfg = loadConfig({ configDir: dir, env: 'local' });
+    expect(cfg.c7.enabled).toBe(true);
+    expect(cfg.c7.internalToken).toBe('c7-secret-token');
+    expect(cfg.c7.orgId).toBe('org-1');
+    expect(cfg.c7.nats.url).toBe('tls://nats.internal:4222');
+    expect(cfg.c7.nats.subjectPrefix).toBe('tenant.events');
+    expect(cfg.c7.allowedToolNames).toEqual(['search', 'read']);
+    expect(cfg.c7.allowedArgumentKeys).toEqual(['query', 'path']);
+    expect(cfg.c7.deltaPageSize).toBe(50);
+    expect(cfg.c7.warnings.length).toBeGreaterThan(0);
+    expect(cfg.c7.warnings.join('\n')).toContain('不落盘');
+  });
+
+  it('enabled=true 但缺 internalToken 拒绝启动', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\nc7: { enabled: true, orgId: org-1 }\n',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'local' })).toThrow(/internalToken 为空/);
+  });
+
+  it('internalToken 含空白字符拒绝启动', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml':
+        'app: { env: local }\nc7: { enabled: true, internalToken: "bad token", orgId: org-1 }\n',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'local' })).toThrow(/空白字符/);
+  });
+
+  it('enabled=true 但缺 orgId 拒绝启动', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml':
+        'app: { env: local }\nc7: { enabled: true, internalToken: "c7-secret-token" }\n',
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'local' })).toThrow(/orgId 为空/);
+  });
+
+  it('enabled=true 但 nats.url 为空或协议非法拒绝启动', () => {
+    const base = 'app: { env: local }\nc7: { enabled: true, internalToken: "t", orgId: org-1, nats: { url: ';
+    const emptyDir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': `${base}"" } }\n`,
+    });
+    expect(() => loadConfig({ configDir: emptyDir, env: 'local' })).toThrow(/nats\.url 为空/);
+
+    const badDir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': `${base}"http://nats:4222" } }\n`,
+    });
+    expect(() => loadConfig({ configDir: badDir, env: 'local' })).toThrow(/url 非法/);
+  });
+
+  it('deltaPageSize 大于 maxDeltaPageSize 拒绝启动', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': `
+app: { env: local }
+c7:
+  enabled: true
+  internalToken: "c7-secret-token"
+  orgId: org-1
+  deltaPageSize: 200
+  maxDeltaPageSize: 100
+`,
+    });
+    expect(() => loadConfig({ configDir: dir, env: 'local' })).toThrow(
+      /c7\.deltaPageSize 不能大于 c7\.maxDeltaPageSize/,
+    );
+  });
+
+  it('enabled=false 时缺 token/org 不阻塞启动', () => {
+    const dir = writeConfigDir({
+      'base.yaml': BASE,
+      'local.yaml': 'app: { env: local }\nc7: { enabled: false }\n',
+    });
+    const cfg = loadConfig({ configDir: dir, env: 'local' });
+    expect(cfg.c7.enabled).toBe(false);
+    expect(cfg.c7.warnings).toEqual([]);
+  });
+});

@@ -1,0 +1,72 @@
+# 24 批 Phase 2 · 真实引擎上 k3s（dsh23 命名空间增量件；不重 apply 23 批 Secret，避免覆盖部署期注入值）
+# ark 凭据：git 仅占位；部署期 kubectl create secret 覆盖（值只从仓外 creds.env source，禁入 git/镜像/报告）。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ark-creds
+  namespace: dsh23
+type: Opaque
+stringData:
+  ARK_KEY: "CHANGE_ME_ARK_KEY"
+  ARK_UPSTREAM: "CHANGE_ME_ARK_BASEURL"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: engine-bridge
+  namespace: dsh23
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: engine-bridge }
+  template:
+    metadata:
+      labels: { app: engine-bridge }
+    spec:
+      containers:
+        - name: engine-bridge
+          image: 192.168.66.10:30002/myapps/dsh-engine-bridge:23-20261201
+          ports: [{ containerPort: 8100 }]
+          env:
+            - { name: DSH_BRIDGE_PORT, value: "8100" }
+            - { name: DSH_BRIDGE_HOST, value: "0.0.0.0" }
+            - { name: DSH_RUNTIME_DIR, value: "/app-runtime/dsh" }
+            - { name: DSH_BRIDGE_PASSTHROUGH_ENV, value: "DEEPSEEK_API_KEY,DEEPSEEK_BASE_URL" }
+            # 垫片在同 Pod sidecar，loopback 直达；DEEPSEEK_* 为闭包 provider 读取键
+            - { name: DEEPSEEK_BASE_URL, value: "http://127.0.0.1:3901" }
+            - name: DOUBAO_API_KEY
+              valueFrom: { secretKeyRef: { name: ark-creds, key: ARK_KEY } }
+            - name: DEEPSEEK_API_KEY
+              valueFrom: { secretKeyRef: { name: ark-creds, key: ARK_KEY } }
+            - name: DSH_INTERNAL_TOKEN
+              valueFrom: { secretKeyRef: { name: dsh-tokens, key: INTERNAL_TOKEN } }
+          volumeMounts:
+            - { name: dsh-runtime, mountPath: /app-runtime/dsh, readOnly: true }
+            - { name: workspace, mountPath: /workspace }
+        - name: ark-shim
+          image: node:24-bookworm-slim
+          command: ["node", "/shim/ark-messages-shim.mjs"]
+          env:
+            - { name: SHIM_PORT, value: "3901" }
+            - name: ARK_KEY
+              valueFrom: { secretKeyRef: { name: ark-creds, key: ARK_KEY } }
+            - name: ARK_UPSTREAM
+              valueFrom: { secretKeyRef: { name: ark-creds, key: ARK_UPSTREAM } }
+          volumeMounts:
+            - { name: shim-script, mountPath: /shim, readOnly: true }
+      volumes:
+        - name: dsh-runtime
+          hostPath: { path: /home/raticat/dsh23-runtime/runtime/dsh, type: Directory }
+        - name: workspace
+          emptyDir: {}
+        - name: shim-script
+          hostPath: { path: /home/raticat/dsh23-src/deploy/docker, type: Directory }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: engine-bridge
+  namespace: dsh23
+spec:
+  selector: { app: engine-bridge }
+  ports: [{ port: 8100, targetPort: 8100 }]

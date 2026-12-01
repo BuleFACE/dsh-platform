@@ -43,6 +43,9 @@ async function bootstrap(): Promise<void> {
   for (const warning of config.gateway.warnings) {
     logger.warn(`[记忆网关] ${warning}`);
   }
+  for (const warning of config.c7.warnings) {
+    logger.warn(`[C7] ${warning}`);
+  }
 }
 
 void bootstrap();

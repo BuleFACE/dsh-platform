@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
+import { ENGINE_ADAPTER, EngineModule } from '../engine/engine.module.js';
 import type { ArchiveStore } from './archive.types.js';
 import { LocalArchiveStore } from './local-archive-store.js';
 import { MinioArchiveStore } from './minio-archive-store.js';
@@ -44,6 +45,7 @@ export function assertMinioStoreBootstrap(cfg: MinioBootstrapCredentials, env: s
  * 端口（ArchiveStore）与控制器不变。
  */
 @Module({
+  imports: [EngineModule],
   controllers: [ArchiveController],
   providers: [
     {
@@ -68,8 +70,8 @@ export function assertMinioStoreBootstrap(cfg: MinioBootstrapCredentials, env: s
     },
     {
       provide: WorkspaceArchiveService,
-      inject: [ARCHIVE_STORE, PLATFORM_CONFIG],
-      useFactory: (store: ArchiveStore, config: PlatformConfig) =>
+      inject: [ARCHIVE_STORE, PLATFORM_CONFIG, ENGINE_ADAPTER],
+      useFactory: (store: ArchiveStore, config: PlatformConfig, adapter: unknown) =>
         new WorkspaceArchiveService({
           workspaceRoot: config.archive.workspaceRoot,
           stateRoot: config.archive.stateRoot,
@@ -77,6 +79,15 @@ export function assertMinioStoreBootstrap(cfg: MinioBootstrapCredentials, env: s
           maxArchiveBytes: config.archive.maxArchiveBytes,
           retainedGenerations: config.archive.retainedGenerations,
           manifestSecret: config.archive.internalToken,
+          // 平台 sid → 桥会话 id 别名解析；适配器未暴露该方法（mock 等）时回退原 sid。
+          sessionAliasResolver: (platformSid: string): string | undefined => {
+            const maybe = adapter as unknown as {
+              lookupBridgeSessionId?: (sid: string) => string | undefined;
+            };
+            return typeof maybe.lookupBridgeSessionId === 'function'
+              ? maybe.lookupBridgeSessionId(platformSid)
+              : undefined;
+          },
         }),
     },
     {

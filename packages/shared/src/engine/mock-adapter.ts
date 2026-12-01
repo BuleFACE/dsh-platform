@@ -19,7 +19,13 @@ export interface MockAdapterOptions {
   toolName?: string;
 }
 
-const DEFAULT_TOKENS = ['收到', '，', '已经', '在', 'headless', '引擎', '里', '开始', '干活', '。'];
+/**
+ * 缺省演示 token 序列。**纯 mock 文案**，与引擎运行形态无关（19 批清理项 1）：
+ * 原文案含「headless 引擎」字样，易被误读为演示经过了真实引擎进程；此处改为中性表述。
+ * headless 在本仓的真实含义是 base 引擎 CLI 的一个运行 profile（`--profile headless`，
+ * 由 engine-bridge runner 追加），详见 packages/engine-bridge/src/runner.ts。
+ */
+const DEFAULT_TOKENS = ['收到', '，', '这是', 'mock', '适配器', '返回', '的', '演示', '文本', '。'];
 
 /**
  * Mock 引擎适配器：不依赖任何外部进程，用于本地 facade 冒烟与单测。

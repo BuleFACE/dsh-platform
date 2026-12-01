@@ -13,6 +13,7 @@ import {
   type TurnRequest,
 } from '@dsh/shared';
 import type { EngineResolver } from './resolver.js';
+import { validateSessionId } from '../session/session-binding.js';
 
 export interface DshBridgePaths {
   openSession: string;
@@ -30,6 +31,11 @@ export interface DshBridgeAdapterConfig {
   paths: DshBridgePaths;
   /** 桥内部端点令牌（X-Internal-Token）；与平台 archive.internalToken 同源注入，不新造鉴权。 */
   internalToken?: string;
+  /**
+   * 部署级默认 agent 预设 id（20 批预设 turn 通道）：非空时随 open 请求下推桥。
+   * 缺省 / 空串＝dormant，open body 与既有契约逐字一致（不带 agentPreset 键）。
+   */
+  agentPresetDefault?: string;
 }
 
 interface RegistryEntry {
@@ -38,8 +44,14 @@ interface RegistryEntry {
 }
 
 function composeInput(turn: TurnRequest): string {
-  const lastUser = [...turn.messages].reverse().find((m) => m.role === 'user');
-  if (!lastUser) return '';
+  // 24 批 2-1 适配（披露）：门户 B-lite 契约 turn 体为 {text}；messages 缺失时回退 text，
+  // 保持 22 批流式链路不变（messages 存在时原逻辑优先）。
+  const messages = Array.isArray(turn.messages) ? turn.messages : [];
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+  if (!lastUser) {
+    const direct = (turn as { text?: unknown }).text;
+    return typeof direct === 'string' ? direct.trim() : '';
+  }
   if (typeof lastUser.content === 'string') return lastUser.content;
   return lastUser.content
     .map((part) => (part.type === 'text' ? part.text : ''))
@@ -74,6 +86,17 @@ export class DshBridgeAdapter implements EngineAdapter {
     private readonly config: DshBridgeAdapterConfig,
     private readonly resolver?: EngineResolver,
   ) {}
+
+  /**
+   * 平台 sid → 桥会话 id 解析（归档读路径用）。
+   *
+   * 归档产物落在桥会话 id 名下；门户/平台按平台 sid 回查产物清单/下载时，
+   * 经此映射到桥会话 id 再读 ArchiveStore。registry 未命中返回 undefined，
+   * 调用方回退原 sid 行为（保持既有 local 形态兼容）。
+   */
+  lookupBridgeSessionId(platformSid: string): string | undefined {
+    return this.registry.get(platformSid)?.bridgeSessionId;
+  }
 
   private url(base: string, path: string, id?: string): string {
     const rendered = id ? path.replace(':id', encodeURIComponent(id)) : path;
@@ -117,6 +140,18 @@ export class DshBridgeAdapter implements EngineAdapter {
     // 由桥/dsh 生成会话 id（契约 §1：sessionId 缺省则由桥生成；已知 id 走磁盘续接）。
     const resumeId = request.sessionId && request.sessionId.length > 0 ? request.sessionId : undefined;
     const sessionId = resumeId ?? `s-${Math.random().toString(36).slice(2, 10)}`;
+    // DP-2 防御纵深（序6-②）：sessionId 将作为 NATS subject 末段（dsh.session.<sessionId>）
+    // 与 PG session_binding 主键，必须是不含点号/空白/通配符的单 token。生成态 s-<base36> 恒合法；
+    // 续接态 id 来自调用方，在此显式断言，早于桥 open 与 PG upsert（session-binding.ts:130）拦截非法 id，
+    // 防止非法 subject 进入事件链。validateSessionId 为 DP-2 单一真相源，不在此重复正则。
+    const sidCheck = validateSessionId(sessionId);
+    if (!sidCheck.ok) {
+      throw new EngineError(
+        'PROTOCOL_ERROR',
+        `sessionId 非法（${sidCheck.reason}），须为不含点号的单 token：${sessionId}`,
+        false,
+      );
+    }
 
     const resolved = this.resolver
       ? await this.resolver.resolve({ sessionId, userId: request.userId, affinity: request.labels?.pool })
@@ -125,6 +160,13 @@ export class DshBridgeAdapter implements EngineAdapter {
     const metadata = request.metadata ?? {};
     // 工作区目录固定为 <workspaceRoot>/<sessionId>，不依赖调用方 metadata.cwd，防池内复用串文件
     const cwd = `${this.config.workspaceRoot}/${sessionId}`;
+    // 预设下推（20 批预设 turn 通道）：会话级 metadata.agentPreset 优先，其次部署级 agentPresetDefault；
+    // 两者皆空＝dormant，open body 不含 agentPreset 键（与既有契约逐字一致）。
+    // 刻意不传 agentPresetResume：桥侧缺省按新建装载，遇「会话已存在」由桥内 create→resume 回退续接
+    // （engine-bridge preset.ts isSessionExistsDetail 路径已覆盖），避免平台侧猜测引擎持久化状态。
+    const metaPreset = (metadata as Record<string, unknown>).agentPreset;
+    const agentPreset =
+      (typeof metaPreset === 'string' ? metaPreset.trim() : '') || (this.config.agentPresetDefault ?? '').trim();
     let body: { sessionId?: string; session_id?: string; cwd?: string };
     try {
       body = await this.requestJson<{ sessionId?: string; session_id?: string; cwd?: string }>(
@@ -135,6 +177,7 @@ export class DshBridgeAdapter implements EngineAdapter {
           ...(resumeId ? { sessionId: resumeId } : {}),
           cwd,
           ...(metadata.env ? { env: metadata.env } : {}),
+          ...(agentPreset ? { agentPreset } : {}),
         },
       );
     } catch (openError) {
@@ -223,7 +266,7 @@ export class DshBridgeAdapter implements EngineAdapter {
       // 与 streamTurn 同一套 :id 注入：路径必须落到真实 bridgeSessionId，不能残留占位符
       const res = await fetch(
         this.url(entry.engineUrl, this.config.paths.closeSession, entry.bridgeSessionId),
-        { method: 'DELETE', headers: { accept: 'application/json' }, signal: controller.signal },
+        { method: 'DELETE', headers: { accept: 'application/json', ...this.internalHeaders() }, signal: controller.signal },
       );
       if (res.status === 404) {
         // 幂等：桥内会话已被回收 / 重复关闭，按放行处理，info 留痕，不记失败
@@ -296,7 +339,7 @@ export class DshBridgeAdapter implements EngineAdapter {
         armIdleTimer();
         res = await fetch(this.url(entry.engineUrl, this.config.paths.stream, entry.bridgeSessionId), {
           method: 'POST',
-          headers: { 'content-type': 'application/json', accept: 'application/x-ndjson' },
+          headers: { 'content-type': 'application/json', accept: 'application/x-ndjson', ...this.internalHeaders() },
           // CR-012：当轮 patch 合成产物（mcp/patch-synth）随 turn 请求下传；无绑定记录时缺省，
           // 桥侧回退静态 base patch（契约 §4.3）。
           body: JSON.stringify({

@@ -1,0 +1,107 @@
+import type { CanonicalEventEnvelope, CanonicalEventInput } from './types.js';
+
+/**
+ * 黄金样例：固定时间/标识，供契约测试、文档和下游投影对齐使用。
+ * 只作为测试数据导出，不参与运行时逻辑。
+ */
+export const canonicalEventFixtures = {
+  runStarted: {
+    type: 'run.started',
+    occurredAt: '2026-11-30T00:00:00.000Z',
+    sessionId: 'session-1',
+    threadId: 'thread-1',
+    taskId: 'task-1',
+    runId: 'run-1',
+    orgId: 'org-1',
+    principal: { type: 'user', id: 'user-1' },
+    traceId: 'trace-1',
+    producer: 'test',
+    writerEpoch: 1,
+  },
+  textDelta: {
+    type: 'text.delta',
+    occurredAt: '2026-11-30T00:00:01.000Z',
+    sessionId: 'session-1',
+    runId: 'run-1',
+    turnId: '1',
+    stepId: '1',
+    orgId: 'org-1',
+    principal: { type: 'user', id: 'user-1' },
+    traceId: 'trace-1',
+    producer: 'engine',
+    writerEpoch: 1,
+    payloadInline: { messageId: 'message-1', text: 'hello' },
+  },
+  toolCall: {
+    type: 'tool.call.started',
+    occurredAt: '2026-11-30T00:00:02.000Z',
+    sessionId: 'session-1',
+    runId: 'run-1',
+    orgId: 'org-1',
+    principal: { type: 'user', id: 'user-1' },
+    traceId: 'trace-1',
+    producer: 'engine',
+    writerEpoch: 1,
+    payloadInline: { toolCallId: 'call-1', toolName: 'read_file', summary: 'read a file' },
+  },
+  approvalRequested: {
+    type: 'approval.requested',
+    occurredAt: '2026-11-30T00:00:03.000Z',
+    sessionId: 'session-1',
+    runId: 'run-1',
+    stepId: '2',
+    orgId: 'org-1',
+    principal: { type: 'user', id: 'user-1' },
+    traceId: 'trace-1',
+    causationId: 'call-1',
+    causationType: 'event',
+    producer: 'tool-gateway',
+    writerEpoch: 1,
+    payloadInline: { approvalId: 'approval-1', reason: 'high-risk tool' },
+  },
+  subagentStarted: {
+    type: 'subagent.started',
+    occurredAt: '2026-11-30T00:00:04.000Z',
+    sessionId: 'session-1',
+    runId: 'run-1',
+    subagentRunId: 'sub-run-1',
+    parentSessionId: 'session-1',
+    rootSessionId: 'session-root',
+    orgId: 'org-1',
+    principal: { type: 'user', id: 'user-1' },
+    traceId: 'trace-1',
+    producer: 'engine',
+    writerEpoch: 1,
+    payloadInline: { status: 'running', summary: 'research' },
+  },
+} as const satisfies Record<string, CanonicalEventInput>;
+
+/** 已补齐 store 字段的 golden envelope；必须能通过严格校验。 */
+export const canonicalEventGoldens = {
+  runStarted: {
+    ...canonicalEventFixtures.runStarted,
+    eventId: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
+    schemaVersion: '1.0',
+    recordedAt: '2026-11-30T00:00:00.500Z',
+    sequence: 0,
+    sourceSeq: 41,
+    sensitivity: 'internal',
+  },
+  textDelta: {
+    ...canonicalEventFixtures.textDelta,
+    eventId: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
+    schemaVersion: '1.0',
+    recordedAt: '2026-11-30T00:00:01.500Z',
+    sequence: 1,
+    sourceSeq: 42,
+    sensitivity: 'sensitive',
+  },
+  approvalRequested: {
+    ...canonicalEventFixtures.approvalRequested,
+    eventId: '01ARZ3NDEKTSV4RRFFQ69G5FAX',
+    schemaVersion: '1.0',
+    recordedAt: '2026-11-30T00:00:03.500Z',
+    sequence: 2,
+    sensitivity: 'sensitive',
+  },
+} as const satisfies Record<string, CanonicalEventEnvelope>;

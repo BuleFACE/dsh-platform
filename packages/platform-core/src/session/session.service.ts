@@ -12,6 +12,7 @@ import type { FourLibGateway } from '../gateway/ports.js';
 import { synthesizePatch } from '../mcp/patch-synth.js';
 import { MCP_BIND_STORE } from '../mcp/mcp.module.js';
 import type { SessionBindStore } from '../mcp/bind.js';
+import { SESSION_BINDING_REPO, type SessionBindingRepository, type SessionState } from './session-binding.js';
 
 /**
  * 平台侧会话服务：对适配器原语做登记、审计与幂等封装。
@@ -29,6 +30,7 @@ export class SessionService {
     @Optional() @Inject(PLATFORM_CONFIG) private readonly config?: PlatformConfig,
     @Optional() @Inject(FOURLIB_GATEWAY) private readonly gateway?: FourLibGateway,
     @Optional() @Inject(MCP_BIND_STORE) private readonly bindStore?: SessionBindStore,
+    @Optional() @Inject(SESSION_BINDING_REPO) private readonly bindings?: SessionBindingRepository,
   ) {}
 
   async open(request: SessionOpenRequest): Promise<SessionHandle> {
@@ -66,7 +68,64 @@ export class SessionService {
       status: 'success',
       payload: { model: request.model, projectId: request.projectId },
     });
+    // 序4 · DP-4：open 成功后写 PG session_binding（归属真相源，state=active）。
+    await this.writeBinding(handle.sessionId, request.userId, 'active', 'session.open');
     return handle;
+  }
+
+  /**
+   * 序4 · DP-4：写会话归属绑定（best-effort）。
+   * - 无 bindings（未配置 DSH__SESSION__PG__URL，休眠）或无可信 orgId（C7 未配 org）→ 跳过，行为同序4 前；
+   * - PG 写失败不阻断 open（会话在本进程仍可用），但落 failure 审计；此时该会话无法跨重启重建归属（降级，已审计）。
+   */
+  private async writeBinding(sessionId: string, userId: string, state: SessionState, action: string): Promise<void> {
+    if (!this.bindings) return;
+    const orgId = this.config?.c7?.orgId;
+    if (!orgId) return;
+    try {
+      await this.bindings.upsert({ sessionId, orgId, userId, state });
+    } catch (error) {
+      await this.audit.record({
+        actor: userId,
+        scope: 'user',
+        action,
+        resourceType: 'session',
+        resourceId: sessionId,
+        sessionId,
+        status: 'failure',
+        payload: {
+          stage: 'session-binding',
+          errorCode: error instanceof Error ? error.name : 'UNKNOWN',
+          errorMessage: String(error instanceof Error ? error.message : error),
+        },
+      });
+    }
+  }
+
+  /**
+   * 序4 · DP-4：会话生命周期状态迁移（best-effort）。
+   * 绑定不存在 / 已终态 / 并发冲突 → 不抛出（close 等路径须保持幂等），落 failure 审计。
+   */
+  private async transitionBinding(sessionId: string, toState: SessionState): Promise<void> {
+    if (!this.bindings) return;
+    try {
+      await this.bindings.transition(sessionId, toState);
+    } catch (error) {
+      await this.audit.record({
+        actor: 'platform',
+        scope: 'platform',
+        action: 'session.close',
+        resourceType: 'session',
+        resourceId: sessionId,
+        sessionId,
+        status: 'failure',
+        payload: {
+          stage: 'session-binding-transition',
+          toState,
+          errorMessage: String(error instanceof Error ? error.message : error),
+        },
+      });
+    }
   }
 
   async close(sessionId: string, reason = 'client-request'): Promise<void> {
@@ -97,6 +156,8 @@ export class SessionService {
         status: 'success',
         payload: { reason },
       });
+      // 序4 · DP-4：close 迁移绑定 → terminated（best-effort，失败不阻断 close 幂等语义）。
+      await this.transitionBinding(sessionId, 'terminated');
     } catch (error) {
       await this.audit.record({
         actor: 'platform',

@@ -13,6 +13,15 @@ import type { HookRestoreResult } from './archive/port.js';
 import type { BridgeMcpRuntime } from './mcp/mcp-runtime.js';
 import type { SessionBindRecord } from './mcp/bind.js';
 import { synthesizePatch } from './mcp/patch-synth.js';
+import type { PresetChannel } from './preset.js';
+import {
+  InMemoryEventStore,
+  type CanonicalEventInput,
+  type CanonicalEventLike,
+  type CanonicalEventStore,
+} from './events/store.js';
+import { RunSupervisor, RunSupervisorError, type RunState } from './run-supervisor.js';
+import { compactCanonicalPayload } from './canonical-payload.js';
 
 /** 会话句柄合法字符集：字母数字开头，可含 . _ -。 */
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -42,6 +51,48 @@ const DEFAULT_EXIT_WAIT_MS = 3_000;
 const DEFAULT_KILL_WAIT_MS = 1_000;
 /** purge 目录失败后的退避重试间隔（ms）；首轮立即尝试，随后按表重试 3 次。 */
 const PURGE_BACKOFF_MS = [100, 200, 400];
+/** 等待 canonical 终态/事件链落库的上限（ms），避免 cancel/DELETE 无限挂起。 */
+const DEFAULT_EVENT_WAIT_MS = 5_000;
+/** 与 06 §3 的默认敏感级对齐；未列出的 canonical 类型按 internal。 */
+const CANONICAL_SENSITIVITY: Readonly<Record<string, string>> = {
+  'run.error': 'sensitive',
+  'text.delta': 'sensitive',
+  'thinking.delta': 'restricted',
+  'tool.call.started': 'sensitive',
+  'tool.call.finished': 'sensitive',
+};
+
+function canonicalSensitivity(type: string, payload: unknown): string {
+  const configured = CANONICAL_SENSITIVITY[type];
+  if (configured !== undefined) return configured;
+  if (
+    type === 'run.finished' &&
+    typeof payload === 'object' &&
+    payload !== null &&
+    typeof (payload as { text?: unknown }).text === 'string' &&
+    (payload as { text: string }).text !== ''
+  ) {
+    return 'sensitive';
+  }
+  return 'internal';
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function readSourceSeq(raw: Record<string, unknown>): number | undefined {
+  const value = raw.sourceSeq ?? raw.seq;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function readStepId(raw: Record<string, unknown>): string | undefined {
+  if (typeof raw.stepId === 'string' && raw.stepId !== '') return raw.stepId;
+  if (typeof raw.step === 'number' && Number.isSafeInteger(raw.step) && raw.step >= 0) {
+    return `step-${raw.step}`;
+  }
+  return undefined;
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -62,6 +113,36 @@ interface ActiveTurn {
   stderr: string;
   /** 终态已下发（正常结束/超时/异常/中止），后续 close/error 事件不再重复下发。 */
   settled: boolean;
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly turnId: string;
+  /** HTTP sink；客户端断连后置 null，run 继续执行。 */
+  sink: TurnSink | null;
+  /** 本 turn canonical 事件的串行链，保证入 store 顺序与 stdout 顺序一致。 */
+  eventChain: Promise<void>;
+  /** 第一个 canonical 持久化错误；终态时显式上报，不静默吞掉。 */
+  eventFailure?: unknown;
+  eventFailureLogged: boolean;
+  /** 唯一终态：error > cancelled > success；首次声明后不得被后续事件改写。 */
+  terminal?: 'success' | 'error' | 'cancelled';
+  /** 是否已经排入唯一一个 terminal canonical 事件。 */
+  terminalScheduled: boolean;
+  /** 异常退出/超时的终态错误；由 run.error 或 HTTP error 行表达。 */
+  terminalFailure?: { code: string; message: string; stderr?: string };
+  /** final 行只记录完成候选；真正 run.finished 在进程退出时按终态决定。 */
+  finalText?: string;
+  cancelRequested: boolean;
+  detached: boolean;
+  finalized: boolean;
+  deltaIndex: number;
+  stepOpen: boolean;
+}
+
+/** `startTurn` 同步返回的 run/turn 标识，供 HTTP 头与后续 detach/cancel 使用。 */
+export interface TurnHandle {
+  readonly sessionId: string;
+  readonly runId: string;
+  readonly turnId: string;
 }
 
 /** 目录删除动作（可注入桩便于单测 purge 失败语义）。 */
@@ -71,19 +152,47 @@ export class EngineRunner {
   private readonly config: BridgeConfig;
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly active = new Map<string, ActiveTurn[]>();
+  /** runId -> turn，覆盖 finalize 等待 canonical 落库的窗口，供 HTTP detach 找回 sink。 */
+  private readonly turnsByRun = new Map<string, ActiveTurn>();
   private readonly archivist: BridgeArchivist | null;
   private readonly purger: Purger;
   private readonly exitWaitMs: number;
   private readonly killWaitMs: number;
+  private readonly eventWaitMs: number;
+  private readonly eventStore: CanonicalEventStore;
+  private readonly runs = new RunSupervisor();
   private mcpRuntime: BridgeMcpRuntime | null = null;
+  private presetChannel: PresetChannel | null = null;
   version = 'unknown';
 
-  constructor(config: BridgeConfig, archivist?: BridgeArchivist, purger?: Purger) {
+  constructor(
+    config: BridgeConfig,
+    archivist?: BridgeArchivist,
+    purger?: Purger,
+    eventStore?: CanonicalEventStore,
+  ) {
     this.config = config;
     this.archivist = archivist ?? null;
     this.purger = purger ?? ((cwd: string) => rmSync(cwd, { recursive: true, force: true }));
     this.exitWaitMs = config.exitWaitMs ?? DEFAULT_EXIT_WAIT_MS;
     this.killWaitMs = config.killWaitMs ?? DEFAULT_KILL_WAIT_MS;
+    this.eventWaitMs = config.eventWaitMs ?? DEFAULT_EVENT_WAIT_MS;
+    this.eventStore =
+      eventStore ??
+      new InMemoryEventStore({
+        onSubscriberError: (error, event) => {
+          console.warn(
+            `[bridge] canonical subscriber 异常 ${event.sessionId}/${event.sequence}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        },
+      });
+  }
+
+  /** 供 HTTP replay 使用；memory/nats 由 main 或构造函数装配。 */
+  getEventStore(): CanonicalEventStore {
+    return this.eventStore;
   }
 
   /** 装配 MCP 绑定链运行时（在 runner 构造后调用，端口回指 runner 的会话/忙锁状态）。 */
@@ -94,6 +203,14 @@ export class EngineRunner {
   /** 绑定链未启用时返回 null。 */
   get mcp(): BridgeMcpRuntime | null {
     return this.mcpRuntime;
+  }
+
+  /**
+   * 装配预设通道（20 批主线）：turn 分叉判定由该通道给出。
+   * 未装配（或通道休眠）时，不带预设的会话行为与既有契约逐字一致。
+   */
+  attachPresetChannel(channel: PresetChannel | null): void {
+    this.presetChannel = channel;
   }
 
   getBindRecord(sessionId: string): SessionBindRecord | undefined {
@@ -110,6 +227,7 @@ export class EngineRunner {
 
   private async detectVersion(): Promise<string> {
     return new Promise((resolve) => {
+      // dshCommand[0] 为可执行文件，slice(1) 为固定前缀参数；--version 为运行时探测参数，排在前缀之后。
       const file = this.config.dshCommand[0] ?? 'dsh';
       const pre = this.config.dshCommand.slice(1);
       let child: ChildProcess;
@@ -160,6 +278,7 @@ export class EngineRunner {
         dshSid: req.sessionId,
         resumed: true,
         env,
+        agentPreset: req.agentPreset ?? null,
         createdAt: Date.now(),
       };
       this.sessions.set(record.sessionId, record);
@@ -177,6 +296,7 @@ export class EngineRunner {
       dshSid: null,
       resumed: false,
       env,
+      agentPreset: req.agentPreset ?? null,
       createdAt: Date.now(),
     };
     this.sessions.set(sessionId, record);
@@ -199,6 +319,16 @@ export class EngineRunner {
   /** 桥内归档状态观测（idle | ok | failing）。 */
   getArchiveStatus(sessionId: string): string {
     return this.archivist?.getStatus(sessionId) ?? 'idle';
+  }
+
+  /** turn 开始、spawn 子进程之前建立工作区基线快照；失败只记日志，不阻断 turn。 */
+  private triggerBeginTurn(record: SessionRecord): void {
+    if (!this.archivist) return;
+    try {
+      this.archivist.beginTurn(record.sessionId, record.cwd);
+    } catch (error) {
+      console.warn(`[bridge] beginTurn 归档基线异常 ${record.sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   /** turn 自然结束/异常收尾后异步触发归档与产物上传；不阻塞响应，失败只记日志。 */
@@ -230,12 +360,27 @@ export class EngineRunner {
         await this.waitTurnExit(turn.child, this.killWaitMs);
       }
     }
+    // DELETE close 是显式会话终止：收尾 supervisor 与 canonical 终态，
+    // 避免被关闭的 run 永久停在 running；这不经过 cancelling 状态。
+    for (const turn of turns) {
+      // close/purge 场景不再触发 afterTurn，避免归档与目录清理并发读取。
+      this.finalizeTurn(sessionId, turn, 'cancelled', undefined, false);
+    }
+    const settled = await Promise.all(turns.map((turn) => this.waitForCanonical(turn)));
+    for (const turn of turns) this.turnsByRun.delete(turn.runId);
     this.active.delete(sessionId);
     this.sessions.delete(sessionId);
     this.cleanupBind(sessionId);
 
     if (purge && record) {
       await this.purgeDirectory(record.cwd);
+    }
+    if (settled.some((value) => !value)) {
+      throw new BridgeHttpError(
+        504,
+        'EVENT_STORE_TIMEOUT',
+        `关闭会话 ${sessionId} 时等待 canonical 事件落库超时（${this.eventWaitMs}ms）`,
+      );
     }
   }
 
@@ -303,15 +448,143 @@ export class EngineRunner {
 
   /** 是否存在尚未收尾的活动 turn（BLK-9：同 session 在途并发拦截）。 */
   hasActiveTurn(sessionId: string): boolean {
-    return (this.active.get(sessionId) ?? []).some((t) => !t.settled);
+    return (this.active.get(sessionId) ?? []).some((t) => !t.settled && !t.finalized);
   }
 
-  /** 客户端断开连接时调用：终止该会话全部活动 turn。 */
+  /**
+   * HTTP 响应断连：只分离 sink，run 继续执行；绝不 cancel/kill。
+   * 返回 detach 后的 run 状态；未知 runId 返回 undefined（断连回调不应抛错）。
+   */
+  detachHttp(runId: string): RunState | undefined {
+    const turn = this.findTurnByRunId(runId);
+    if (turn !== undefined) {
+      turn.detached = true;
+      turn.sink = null;
+    }
+    try {
+      return this.runs.detachHttp(runId).state;
+    } catch (error) {
+      if (error instanceof RunSupervisorError && error.code === 'RUN_NOT_FOUND') return undefined;
+      throw error;
+    }
+  }
+
+  /** 按 runId 查询 supervisor 状态（终态可查，供诊断/测试）。 */
+  getRunState(runId: string): RunState {
+    return this.runs.getState(runId);
+  }
+
+  /** 当前 session 的 run 状态；没有活动 run 时返回 null。 */
+  getActiveRun(sessionId: string): { runId: string; turnId: string; state: RunState } | null {
+    const turn = this.activeTurnForSession(sessionId);
+    if (turn === undefined) return null;
+    return {
+      runId: turn.runId,
+      turnId: turn.turnId,
+      state: this.runs.getState(turn.runId),
+    };
+  }
+
+  /** 显式取消：只有这里会进入 cancelling 并终止引擎子进程。 */
+  async cancelSession(sessionId: string): Promise<{ runId: string; turnId: string; state: RunState }> {
+    const record = this.sessions.get(sessionId);
+    if (!record) {
+      throw new BridgeHttpError(404, 'SESSION_NOT_FOUND', `桥会话不存在: ${sessionId}`);
+    }
+    const turn = this.activeTurnForSession(sessionId);
+    if (turn === undefined) {
+      throw new BridgeHttpError(409, 'NO_ACTIVE_RUN', `会话 ${sessionId} 没有在途 run`);
+    }
+
+    // 已先出现 error 终态时，cancel 只能终止进程，不得再写 cancelled 终态。
+    if (turn.terminal !== undefined) {
+      await this.stopTurn(turn);
+      if (!turn.finalized) {
+        this.finalizeTurn(
+          sessionId,
+          turn,
+          turn.terminal === 'error' ? 'failed' : 'cancelled',
+        );
+      }
+      if (!(await this.waitForCanonical(turn))) {
+        throw new BridgeHttpError(
+          504,
+          'EVENT_STORE_TIMEOUT',
+          `取消会话 ${sessionId} 时等待 canonical 事件落库超时（${this.eventWaitMs}ms）`,
+        );
+      }
+      return {
+        runId: turn.runId,
+        turnId: turn.turnId,
+        state: this.runs.getState(turn.runId),
+      };
+    }
+
+    if (!turn.cancelRequested) {
+      turn.cancelRequested = true;
+      // 先占用终态，防止进程退出窗口里的 stdout error 行再写第二个终态。
+      turn.terminal = 'cancelled';
+      const snapshot = this.runs.cancel(turn.runId);
+      this.enqueueCanonical(turn, 'run.cancel.requested', { reason: 'explicit' });
+      await this.stopTurn(turn);
+      if (!turn.finalized) {
+        this.finalizeTurn(sessionId, turn, 'cancelled');
+      }
+      if (!(await this.waitForCanonical(turn))) {
+        throw new BridgeHttpError(
+          504,
+          'EVENT_STORE_TIMEOUT',
+          `取消会话 ${sessionId} 时等待 canonical 事件落库超时（${this.eventWaitMs}ms）`,
+        );
+      }
+      return { runId: turn.runId, turnId: turn.turnId, state: snapshot.state };
+    }
+
+    return {
+      runId: turn.runId,
+      turnId: turn.turnId,
+      state: this.runs.getState(turn.runId),
+    };
+  }
+
+  /** SIGTERM -> 有界等待退出 -> SIGKILL -> 再等一次；cancel/DELETE 共用。 */
+  private async stopTurn(turn: ActiveTurn): Promise<void> {
+    this.terminateTurn(turn);
+    await this.waitTurnExit(turn.child, this.exitWaitMs);
+    if (turn.child.exitCode === null && turn.child.signalCode === null) {
+      turn.child.kill('SIGKILL');
+      await this.waitTurnExit(turn.child, this.killWaitMs);
+    }
+  }
+
+  /**
+   * 按 session + cursor 回放 canonical 事件。
+   * 未登记但持久化了事件的 session 仍可回放（桥重启后续接）；完全没有记录时 404。
+   */
+  async replayEvents(sessionId: string, afterSequence = -1): Promise<readonly CanonicalEventLike[]> {
+    if (!SESSION_ID_RE.test(sessionId)) {
+      throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
+    }
+    const events = await this.eventStore.replay(sessionId, afterSequence);
+    if (events.length === 0 && !this.sessions.has(sessionId)) {
+      const latest = await this.eventStore.latestSequence(sessionId);
+      if (latest < 0) {
+        throw new BridgeHttpError(404, 'SESSION_NOT_FOUND', `会话不存在或没有事件: ${sessionId}`);
+      }
+    }
+    return events;
+  }
+
+  /**
+   * 强制中止该会话全部活动 turn。仅内部/关闭路径使用；HTTP 断连只 detach，不得调用。
+   * 这里同步收尾 supervisor 与 canonical 终态，避免遗留永远 running 的 run。
+   */
   abortSession(sessionId: string): void {
     const turns = this.active.get(sessionId) ?? [];
     for (const turn of turns) {
       turn.settled = true;
       this.killTurn(turn, 'CLIENT_ABORTED');
+      this.finalizeTurn(sessionId, turn, 'cancelled', undefined, false);
     }
     this.active.delete(sessionId);
   }
@@ -368,10 +641,17 @@ export class EngineRunner {
   }
 
   /**
-   * 启动一个 turn：起 dsh headless 进程，stdin 送 input，stdout 逐行原样转发 NDJSON。
+   * 启动一个 turn：起 base 引擎的 headless profile 进程（`--profile headless --json`，见 buildArgv），
+   * stdin 送 input，stdout 逐行原样转发 NDJSON。
+   *
+   * 口径澄清（19 批清理项 4）：这里的 headless 是 **base 引擎 CLI 的一个运行 profile**，不是独立引擎形态；
+   * 且该 one-shot 通道**不能承载 agent 预设会话**——rc.3 `@deepseek-ai/dsh-headless/lib/index.js:223`
+   * 对带预设的会话直接抛错。预设装载走 preset.ts 的薄驱动通道（agents.create/resume + agentPresets.mount）。
+   *
    * 首行由 HTTP 层补 bridge.session；本方法只负责引擎事件流与异常/断流处理。
+   * 返回 run/turn 标识；HTTP 断连时只 detach sink，不中止 turn。
    */
-  startTurn(sessionId: string, input: string, sink: TurnSink): void {
+  startTurn(sessionId: string, input: string, sink: TurnSink): TurnHandle {
     if (this.hasActiveTurn(sessionId)) {
       throw new BridgeHttpError(409, 'SESSION_BUSY', `会话 ${sessionId} 已有在途 turn，拒绝并发第二轮`);
     }
@@ -391,33 +671,110 @@ export class EngineRunner {
       this.sessions.set(sessionId, record);
     }
 
-    const argv = this.buildArgv(record);
-    const childEnv = buildChildEnv(record);
-    const file = this.config.dshCommand[0] ?? 'dsh';
-    const pre = this.config.dshCommand.slice(1);
+    const runId = `run_${randomUUID()}`;
+    const turnId = `turn_${randomUUID()}`;
+    this.triggerBeginTurn(record);
+
+    // turn 通道分叉（20 批主线）：带预设的会话走薄驱动 turn 客户端（每轮重启驱动 + agents.resume
+    // 冷读续跑），其余走既有 headless one-shot；两条路径的事件契约同构——驱动直接复用引擎自身的
+    // `--json` 投影（dsh-headless/lib/json-stream-*.js projectJsonRun），不是自造映射。
+    const decision =
+      this.presetChannel?.turnCommand({
+        sessionId,
+        presetId: record.agentPreset ?? '',
+        cwd: record.cwd,
+        env: buildChildEnv(record, this.config.preset?.home),
+      }) ?? { kind: 'headless' as const };
+
+    if (decision.kind === 'unavailable') {
+      // 如实报错，不静默回退 headless：headless 拒绝预设会话，回退只会得到「没有预设的会话」或引擎报错。
+      this.runs.start(runId);
+      this.appendStandalone(sessionId, runId, turnId, 'run.error', {
+        code: decision.code,
+        message: decision.message,
+      });
+      try {
+        this.runs.fail(runId);
+      } catch {
+        // run 已终止时 fail 幂等；不让清理异常覆盖真实原因。
+      }
+      queueMicrotask(() => {
+        sink.endWithError({ type: 'error', code: decision.code, message: decision.message });
+      });
+      return { sessionId, runId, turnId };
+    }
+
+    const command =
+      decision.kind === 'preset'
+        ? {
+            file: decision.command.file,
+            argv: decision.command.argv,
+            env: decision.command.env,
+          }
+        : {
+            // dshCommand[0] 为可执行文件，slice(1) 为固定前缀参数；运行时 argv 恒排在固定前缀之后。
+            file: this.config.dshCommand[0] ?? 'dsh',
+            argv: [...this.config.dshCommand.slice(1), ...this.buildArgv(record)],
+            env: buildChildEnv(record, this.config.preset?.home),
+          };
 
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawn(file, [...pre, ...argv], {
+      this.runs.start(runId);
+      child = spawn(command.file, command.argv, {
         cwd: record.cwd,
-        env: childEnv,
+        env: command.env,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (err) {
-      sink.endWithError({
-        type: 'error',
-        code: 'SPAWN_FAILED',
-        message: err instanceof Error ? err.message : String(err),
+      const message = err instanceof Error ? err.message : String(err);
+      this.appendStandalone(sessionId, runId, turnId, 'run.error', { code: 'SPAWN_FAILED', message });
+      try {
+        this.runs.fail(runId);
+      } catch {
+        // run 已终止时 fail 幂等；不让清理异常覆盖真实 spawn 错误。
+      }
+      // 延后到下一个微任务，让 HTTP 层先写完响应头与 bridge.session 首行。
+      queueMicrotask(() => {
+        sink.endWithError({
+          type: 'error',
+          code: 'SPAWN_FAILED',
+          message,
+        });
       });
-      return;
+      return { sessionId, runId, turnId };
     }
 
-    const turn: ActiveTurn = { child, timer: setTimeout(() => undefined, 0), stderr: '', settled: false };
-    turn.timer = this.armIdleTimer(turn, sink);
+    const turn: ActiveTurn = {
+      child,
+      timer: setTimeout(() => undefined, 0),
+      stderr: '',
+      settled: false,
+      sessionId,
+      runId,
+      turnId,
+      sink,
+      eventChain: Promise.resolve(),
+      eventFailureLogged: false,
+      terminalScheduled: false,
+      cancelRequested: false,
+      detached: false,
+      finalized: false,
+      deltaIndex: 0,
+      stepOpen: false,
+    };
+    turn.timer = this.armIdleTimer(turn);
 
     const turns = this.active.get(sessionId) ?? [];
     turns.push(turn);
     this.active.set(sessionId, turns);
+    this.turnsByRun.set(runId, turn);
+    this.enqueueCanonical(turn, 'run.started', {
+      resumed: record.resumed,
+      cwd: record.cwd,
+    });
+    // 24 批 3-1：用户侧文本入 canonical 事件链（C7 历史重建用户气泡的来源；思考/正文分离不受影响）
+    this.enqueueCanonical(turn, 'user.message', { text: input, turnId: turn.turnId });
 
     let buffer = '';
     child.stdout.on('data', (chunk: Buffer) => {
@@ -427,9 +784,10 @@ export class EngineRunner {
       for (const line of lines) {
         if (line.trim() === '') continue;
         this.captureSessionId(record, line);
-        sink.writeLine(line);
+        this.captureCanonical(turn, line);
+        turn.sink?.writeLine(line);
       }
-      this.resetIdleTimer(turn, sink);
+      this.resetIdleTimer(turn);
     });
 
     child.stderr.on('data', (chunk: Buffer) => {
@@ -439,37 +797,47 @@ export class EngineRunner {
     child.on('close', (code, signal) => {
       clearTimeout(turn.timer);
       this.removeActiveTurn(sessionId, turn);
+      if (turn.finalized) return;
+      if (turn.cancelRequested) {
+        this.finalizeTurn(sessionId, turn, 'cancelled');
+        return;
+      }
       if (turn.settled) return;
-      turn.settled = true;
       if (code === 0) {
-        sink.end();
+        this.finalizeTurn(sessionId, turn, 'finished');
       } else {
-        sink.endWithError({
-          type: 'error',
+        this.finalizeTurn(sessionId, turn, 'failed', {
           code: 'ABNORMAL_EXIT',
           message: `dsh 进程退出 code=${code ?? 'null'} signal=${signal ?? 'null'}`,
           stderr: turn.stderr.trim() || undefined,
         });
       }
-      this.triggerAfterTurn(record);
     });
 
     child.on('error', (err) => {
       clearTimeout(turn.timer);
       this.removeActiveTurn(sessionId, turn);
+      if (turn.finalized) return;
+      if (turn.cancelRequested) {
+        this.finalizeTurn(sessionId, turn, 'cancelled');
+        return;
+      }
       if (turn.settled) return;
-      turn.settled = true;
-      sink.endWithError({
-        type: 'error',
+      this.finalizeTurn(sessionId, turn, 'failed', {
         code: 'SPAWN_ERROR',
         message: err.message,
         stderr: turn.stderr.trim() || undefined,
       });
-      this.triggerAfterTurn(record);
     });
 
-    child.stdin.write(input);
-    child.stdin.end();
+    try {
+      child.stdin.write(input);
+      child.stdin.end();
+    } catch (err) {
+      // stdin 写入失败的根因仍由 close/error 处理器收尾；这里只记录，避免同步异常漏到 HTTP 层。
+      console.warn(`[bridge] turn stdin 写入失败 ${sessionId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return { sessionId, runId, turnId };
   }
 
   private captureSessionId(record: SessionRecord, line: string): void {
@@ -489,22 +857,441 @@ export class EngineRunner {
     }
   }
 
-  private armIdleTimer(turn: ActiveTurn, sink: TurnSink): NodeJS.Timeout {
+  /**
+   * 把引擎 NDJSON 行映射成 canonical 事件。
+   * 映射是增量式的：未知/元信息行不产生事件，但原行仍通过 legacy NDJSON 透传。
+   */
+  private captureCanonical(turn: ActiveTurn, line: string): void {
+    // 终态已声明（error/cancelled）或已请求取消后，后续 stdout 只能被 legacy 透传；
+    // 不得再追加任何 canonical 事件，尤其不能在 run.error 之后补 run.finished。
+    if (turn.finalized || turn.cancelRequested || turn.terminal !== undefined) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return;
+    const raw = parsed as Record<string, unknown>;
+    const nativeType = typeof raw.type === 'string' ? raw.type : '';
+    const sourceSeq = readSourceSeq(raw);
+    const stepId = readStepId(raw);
+    const extra = {
+      ...(stepId === undefined ? {} : { stepId }),
+      ...(sourceSeq === undefined ? {} : { sourceSeq }),
+    };
+
+    switch (nativeType) {
+      case 'thinking':
+      case 'text': {
+        const text = typeof raw.text === 'string' ? raw.text : '';
+        if (text.trim() === '') return;
+        const eventType = nativeType === 'thinking' ? 'thinking.delta' : 'text.delta';
+        this.enqueueCanonical(
+          turn,
+          eventType,
+          { index: turn.deltaIndex++, text, nativeType },
+          extra,
+        );
+        return;
+      }
+      case 'tool_call': {
+        this.enqueueCanonical(
+          turn,
+          'tool.call.started',
+          {
+            callId: typeof raw.callId === 'string' ? raw.callId : '',
+            tool: typeof raw.tool === 'string' ? raw.tool : '',
+            input: raw.input,
+          },
+          extra,
+        );
+        return;
+      }
+      case 'tool_result': {
+        this.enqueueCanonical(
+          turn,
+          'tool.call.finished',
+          {
+            callId: typeof raw.callId === 'string' ? raw.callId : '',
+            status: typeof raw.status === 'string' ? raw.status : 'unknown',
+            result: raw.result,
+          },
+          extra,
+        );
+        return;
+      }
+      case 'status': {
+        const phase = typeof raw.phase === 'string' ? raw.phase : '';
+        const stepPayload = {
+          phase,
+          ...(raw.step === undefined ? {} : { step: raw.step }),
+          ...(raw.turn === undefined ? {} : { turn: raw.turn }),
+          ...(raw.usage === undefined ? {} : { usage: raw.usage }),
+          ...(raw.reason === undefined ? {} : { reason: raw.reason }),
+        };
+        if (phase === 'step_start') {
+          turn.stepOpen = true;
+          this.enqueueCanonical(turn, 'step.started', stepPayload, extra);
+        } else if (phase === 'step_end') {
+          turn.stepOpen = false;
+          this.enqueueCanonical(turn, 'step.finished', stepPayload, extra);
+        }
+        const reason = raw.reason;
+        if (
+          typeof reason === 'object' &&
+          reason !== null &&
+          (reason as { kind?: unknown }).kind === 'error'
+        ) {
+          const error = (reason as { error?: { code?: unknown; message?: unknown } }).error;
+          this.claimErrorTerminal(turn, {
+            code: typeof error?.code === 'string' ? error.code : 'UNKNOWN',
+            message: typeof error?.message === 'string' ? error.message : '',
+          });
+        }
+        return;
+      }
+      case 'final': {
+        if (turn.stepOpen) {
+          turn.stepOpen = false;
+          this.enqueueCanonical(turn, 'step.finished', { phase: 'final' }, extra);
+        }
+        // final 只是完成候选：等进程真正退出后由 finalizeTurn 结合 error/cancel/
+        // eventFailure 决定唯一终态，避免 final 先发 success 后又被 error 覆盖。
+        turn.finalText = typeof raw.text === 'string' ? raw.text : '';
+        return;
+      }
+      case 'error': {
+        this.claimErrorTerminal(turn, {
+          code: typeof raw.code === 'string' ? raw.code : 'UNKNOWN',
+          message: typeof raw.message === 'string' ? raw.message : '',
+        });
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /** 引擎显式 error/status error：立即占用唯一 error 终态；run.error 作为唯一 terminal 事件入链。 */
+  private claimErrorTerminal(
+    turn: ActiveTurn,
+    payload: { code: string; message: string },
+  ): void {
+    if (turn.terminal !== undefined || turn.terminalScheduled) return;
+    turn.terminal = 'error';
+    turn.terminalScheduled = true;
+    turn.terminalFailure = payload;
+    this.enqueueTerminal(turn, 'run.error', payload);
+  }
+
+  private armIdleTimer(turn: ActiveTurn): NodeJS.Timeout {
     return setTimeout(() => {
-      if (turn.settled) return;
+      if (turn.settled || turn.finalized) return;
       turn.settled = true;
       this.killTurn(turn, 'IDLE_TIMEOUT');
-      sink.endWithError({
-        type: 'error',
+      this.finalizeTurn(turn.sessionId, turn, 'failed', {
         code: 'IDLE_TIMEOUT',
         message: `turn 空闲超过 ${this.config.idleTimeoutMs}ms 无输出，已终止进程`,
       });
     }, this.config.idleTimeoutMs);
   }
 
-  private resetIdleTimer(turn: ActiveTurn, sink: TurnSink): void {
+  private resetIdleTimer(turn: ActiveTurn): void {
     clearTimeout(turn.timer);
-    turn.timer = this.armIdleTimer(turn, sink);
+    turn.timer = this.armIdleTimer(turn);
+  }
+
+  private activeTurnForSession(sessionId: string): ActiveTurn | undefined {
+    return (this.active.get(sessionId) ?? []).find((turn) => !turn.settled && !turn.finalized);
+  }
+
+  private findTurnByRunId(runId: string): ActiveTurn | undefined {
+    return this.turnsByRun.get(runId);
+  }
+
+  private finalizeTurn(
+    sessionId: string,
+    turn: ActiveTurn,
+    outcome: 'finished' | 'failed' | 'cancelled',
+    failure?: { code: string; message: string; stderr?: string },
+    runAfterTurn = true,
+  ): void {
+    if (turn.finalized) return;
+    turn.finalized = true;
+    turn.settled = true;
+    clearTimeout(turn.timer);
+    this.removeActiveTurn(sessionId, turn);
+
+    // 终态优先级：已有 error/cancelled 不被退出码改写；新终态按 error > cancelled > success。
+    if (turn.terminal === undefined) {
+      turn.terminal =
+        failure !== undefined || outcome === 'failed'
+          ? 'error'
+          : outcome === 'cancelled'
+            ? 'cancelled'
+            : 'success';
+    }
+    if (failure !== undefined) turn.terminalFailure = failure;
+
+    // 任一 canonical 事件已失败时，禁止 success/cancelled 终态；降级为 error。
+    if (turn.eventFailure !== undefined && turn.terminal !== 'error') {
+      turn.terminal = 'error';
+      turn.terminalFailure ??= {
+        code: 'EVENT_STORE_FAILURE',
+        message: `canonical event 持久化失败: ${errorMessage(turn.eventFailure)}`,
+      };
+    }
+
+    if (!turn.terminalScheduled) this.scheduleTerminal(turn);
+
+    const record = this.sessions.get(sessionId);
+    void turn.eventChain.then(() => {
+      // 事件持久化可能慢于客户端断连：在真正写响应前读取最新 sink，
+      // 已 detach 的 HTTP 流不得再收到终态行。
+      const sink = turn.sink;
+      const storeFailure = turn.eventFailure;
+      if (storeFailure !== undefined) {
+        try {
+          this.runs.fail(turn.runId);
+        } catch {
+          // 终态已由其它路径写入时保持幂等。
+        }
+        if (sink !== null) {
+          sink.endWithError({
+            type: 'error',
+            code: 'EVENT_STORE_FAILURE',
+            message: `canonical event 持久化失败: ${errorMessage(storeFailure)}`,
+          });
+        }
+        console.error(
+          `[bridge] canonical 事件持久化失败 ${sessionId}/${turn.runId}: ${errorMessage(storeFailure)}`,
+        );
+      } else {
+        const failed = turn.terminal === 'error';
+        try {
+          if (failed) this.runs.fail(turn.runId);
+          else this.runs.finish(turn.runId);
+        } catch (error) {
+          console.warn(`[bridge] run 终态写入异常 ${turn.runId}: ${errorMessage(error)}`);
+        }
+        if (sink !== null) {
+          if (failure !== undefined && failed) {
+            sink.endWithError({
+              type: 'error',
+              code: failure.code,
+              message: failure.message,
+              ...(failure.stderr === undefined ? {} : { stderr: failure.stderr }),
+            });
+          } else {
+            sink.end();
+          }
+        }
+      }
+      if (record !== undefined && runAfterTurn) this.triggerAfterTurn(record);
+    }).finally(() => {
+      // canonical 落库可能失败，也必须释放 run -> turn 映射与活动登记。
+      this.turnsByRun.delete(turn.runId);
+      this.removeActiveTurn(sessionId, turn);
+    });
+  }
+
+  /** 排入唯一一个 terminal canonical 事件；后续终态只更新内存状态，不重复入队。 */
+  private scheduleTerminal(turn: ActiveTurn): void {
+    if (turn.terminalScheduled || turn.terminal === undefined) return;
+    turn.terminalScheduled = true;
+
+    if (turn.terminal === 'error') {
+      const failure = turn.terminalFailure ?? {
+        code: 'RUN_ERROR',
+        message: 'run ended in error',
+      };
+      this.enqueueTerminal(
+        turn,
+        'run.error',
+        {
+          code: failure.code,
+          message: failure.message,
+          ...(failure.stderr === undefined ? {} : { stderr: failure.stderr }),
+        },
+      );
+      return;
+    }
+
+    if (turn.terminal === 'cancelled') {
+      this.enqueueTerminal(turn, 'run.finished', { outcome: 'cancelled' });
+      return;
+    }
+
+    this.enqueueTerminal(turn, 'run.finished', {
+      outcome: 'finished',
+      ...(turn.finalText === undefined ? {} : { text: turn.finalText }),
+    });
+  }
+
+  /**
+   * terminal 事件是事件链最后一环。执行时重新检查 eventFailure：此前任一步失败，
+   * 不再写 success/cancelled，而是尝试写一条 degraded run.error。
+   */
+  private enqueueTerminal(
+    turn: ActiveTurn,
+    type: 'run.error' | 'run.finished',
+    payload: Record<string, unknown>,
+  ): void {
+    const input = this.buildCanonicalEvent(turn.sessionId, turn.runId, turn.turnId, type, payload);
+    turn.eventChain = turn.eventChain.then(async () => {
+      if (type !== 'run.error' && turn.eventFailure !== undefined) {
+        turn.terminal = 'error';
+        turn.terminalFailure ??= {
+          code: 'EVENT_STORE_FAILURE',
+          message: `canonical event 持久化失败: ${errorMessage(turn.eventFailure)}`,
+        };
+        await this.appendDegradedTerminal(turn);
+        return;
+      }
+
+      try {
+        await this.eventStore.append(input);
+      } catch (error) {
+        this.recordEventFailure(turn, error);
+        if (type !== 'run.error') {
+          turn.terminal = 'error';
+          turn.terminalFailure ??= {
+            code: 'EVENT_STORE_FAILURE',
+            message: `canonical event 持久化失败: ${errorMessage(error)}`,
+          };
+          await this.appendDegradedTerminal(turn);
+        }
+      }
+    });
+  }
+
+  /** 终态写入失败后的 best-effort 降级 run.error；再失败只记录，不再产生第二个终态。 */
+  private async appendDegradedTerminal(turn: ActiveTurn): Promise<void> {
+    const failure = turn.terminalFailure ?? {
+      code: 'EVENT_STORE_FAILURE',
+      message: `canonical event 持久化失败: ${errorMessage(turn.eventFailure)}`,
+    };
+    const input = this.buildCanonicalEvent(turn.sessionId, turn.runId, turn.turnId, 'run.error', {
+      code: failure.code,
+      message: failure.message,
+      ...(failure.stderr === undefined ? {} : { stderr: failure.stderr }),
+    });
+    try {
+      await this.eventStore.append(input);
+    } catch (error) {
+      this.recordEventFailure(turn, error);
+    }
+  }
+
+  /**
+   * cancel/DELETE 等待事件链的上限。超时后显式失败 supervisor 并回报
+   * EVENT_STORE_TIMEOUT，绝不留下永远 running 的 run。
+   */
+  private async waitForCanonical(turn: ActiveTurn): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = await Promise.race<boolean>([
+      turn.eventChain.then(
+        () => false,
+        () => false,
+      ),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(true), this.eventWaitMs);
+        timer.unref();
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (!timedOut) return true;
+
+    const error = new Error(`canonical 事件等待超时（${this.eventWaitMs}ms）`);
+    this.recordEventFailure(turn, error);
+    try {
+      this.runs.fail(turn.runId);
+    } catch {
+      // 已由其它路径失败时保持幂等。
+    }
+    const sink = turn.sink;
+    if (sink !== null) {
+      sink.endWithError({
+        type: 'error',
+        code: 'EVENT_STORE_TIMEOUT',
+        message: error.message,
+      });
+    }
+    this.turnsByRun.delete(turn.runId);
+    this.removeActiveTurn(turn.sessionId, turn);
+    return false;
+  }
+
+  private enqueueCanonical(
+    turn: ActiveTurn,
+    type: string,
+    payload: Record<string, unknown>,
+    extra: { readonly stepId?: string; readonly sourceSeq?: number } = {},
+  ): void {
+    const input = this.buildCanonicalEvent(turn.sessionId, turn.runId, turn.turnId, type, payload, extra);
+    turn.eventChain = turn.eventChain.then(async () => {
+      try {
+        await this.eventStore.append(input);
+      } catch (error) {
+        this.recordEventFailure(turn, error);
+      }
+    });
+  }
+
+  private appendStandalone(
+    sessionId: string,
+    runId: string,
+    turnId: string,
+    type: string,
+    payload: Record<string, unknown>,
+  ): void {
+    const input = this.buildCanonicalEvent(sessionId, runId, turnId, type, payload);
+    void this.eventStore.append(input).catch((error: unknown) => {
+      console.error(
+        `[bridge] canonical 事件写入失败 ${sessionId}/${runId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
+  }
+
+  private buildCanonicalEvent(
+    sessionId: string,
+    runId: string,
+    turnId: string,
+    type: string,
+    payload: unknown,
+    extra: { readonly stepId?: string; readonly sourceSeq?: number } = {},
+  ): CanonicalEventInput {
+    return {
+      eventId: `evt_${randomUUID()}`,
+      sessionId,
+      runId,
+      turnId,
+      type,
+      occurredAt: new Date().toISOString(),
+      schemaVersion: '1.0',
+      producer: 'engine-bridge',
+      principal: { type: 'system', id: 'engine-bridge' },
+      sensitivity: canonicalSensitivity(type, payload),
+      traceId: runId,
+      payload: compactCanonicalPayload(type, payload),
+      ...(extra.stepId === undefined ? {} : { stepId: extra.stepId }),
+      ...(extra.sourceSeq === undefined ? {} : { sourceSeq: extra.sourceSeq }),
+    };
+  }
+
+  private recordEventFailure(turn: ActiveTurn, error: unknown): void {
+    if (turn.eventFailure === undefined) turn.eventFailure = error;
+    if (!turn.eventFailureLogged) {
+      turn.eventFailureLogged = true;
+      console.error(
+        `[bridge] canonical 事件写入失败 ${turn.runId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   private killTurn(turn: ActiveTurn, _reason: string): void {
@@ -552,8 +1339,11 @@ function sanitizeRequestEnv(env: Record<string, string> | undefined): Record<str
 }
 
 /** 组装子进程环境：父进程取运行时白名单 + 凭据透传名单（含可选扩展），请求 env 追加在后（已过敏感校验）。 */
-function buildChildEnv(record: SessionRecord): NodeJS.ProcessEnv {
+function buildChildEnv(record: SessionRecord, home?: string): NodeJS.ProcessEnv {
   const childEnv: NodeJS.ProcessEnv = {};
+  // 24 批 2-1 适配（披露）：服务端 DSH_PRESET_HOME 注入子进程 DSH_HOME，
+  // 否则子进程回落 ~/.dsh 默认 profile（模型/凭据配置丢失，实测报 model deepseek-flash does not exist）。
+  if (home && home.trim() !== '') childEnv.DSH_HOME = home.trim();
   const passthrough = new Set([...PARENT_ENV_ALLOWLIST, ...PARENT_ENV_PASSTHROUGH_KEYS]);
   for (const extra of (process.env[PASSTHROUGH_ENV_LIST] ?? '').split(',')) {
     const key = extra.trim();

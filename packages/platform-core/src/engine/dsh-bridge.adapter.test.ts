@@ -179,6 +179,26 @@ describe('DshBridgeAdapter（fake 桥，不联网）', () => {
     expect(handle.sessionId).toBeTruthy();
   });
 
+  it('DP-2 防御纵深（序6-②）：续接态 sessionId 含点号（非单 token）在 mint 处即拒，早于桥与 PG', async () => {
+    const bridge = await start('normal');
+    const adapter = makeAdapter(bridge);
+    // 含点号的 sessionId 会污染 NATS subject（dsh.session.<sessionId>）并绕过单 token 约束，
+    // 必须在 openSession 生成/续接处即拦截，且不得触达桥（无 open 请求发出）。
+    await expect(
+      adapter.openSession({ userId: 'u-1', sessionId: 'tenant.session.1' }),
+    ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR', retryable: false });
+    expect(bridge.requests.find((r) => r.path === '/v1/sessions')).toBeUndefined();
+  });
+
+  it('DP-2 防御纵深（序6-②）：通配符 sessionId 同样在 mint 处即拒，不触达桥', async () => {
+    const bridge = await start('normal');
+    const adapter = makeAdapter(bridge);
+    await expect(
+      adapter.openSession({ userId: 'u-1', sessionId: 'bad*subject' }),
+    ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR', retryable: false });
+    expect(bridge.requests.find((r) => r.path === '/v1/sessions')).toBeUndefined();
+  });
+
   it('openSession 固定透传 cwd = <workspaceRoot>/<sessionId>，忽略 metadata.cwd', async () => {
     const bridge = await start('normal');
     const adapter = new DshBridgeAdapter(
@@ -579,5 +599,103 @@ describe('DshBridgeAdapter（fake 桥，不联网）', () => {
     await collect(adapter2.streamTurn(handle2, { messages: [{ role: 'user', content: 'hi' }] }));
     const turnReq2 = second.requests.find((r) => r.path.endsWith('/turns'));
     expect(turnReq2?.body as Record<string, unknown>).not.toHaveProperty('patch');
+  });
+});
+
+describe('DshBridgeAdapter 归档别名解析（缺口 A）', () => {
+  it('openSession 后 lookupBridgeSessionId 回查平台 sid 对应的桥会话 id；未知 sid 返回 undefined', async () => {
+    const bridge = await start('normal');
+    const adapter = makeAdapter(bridge);
+    const handle = await adapter.openSession({ userId: 'u-1' });
+
+    expect(adapter.lookupBridgeSessionId(handle.sessionId)).toBe(handle.engineRef.split('#')[1]);
+    expect(adapter.lookupBridgeSessionId('no-such-sid')).toBeUndefined();
+  });
+});
+
+describe('DshBridgeAdapter 预设下推透传（20 批：dormant 缺省不传）', () => {
+  function scriptedOpen(): Promise<ScriptedBridge> {
+    return startScripted((req) =>
+      req.path === '/v1/sessions' ? { status: 200, body: { sessionId: 's-from-bridge' } } : { status: 404 },
+    );
+  }
+
+  function adapterFor(
+    bridge: ScriptedBridge,
+    over: { agentPresetDefault?: string } = {},
+  ): DshBridgeAdapter {
+    return new DshBridgeAdapter(
+      {
+        baseUrl: bridge.url,
+        timeoutMs: 2000,
+        idleTimeoutMs: 100,
+        workspaceRoot: '/workspace',
+        paths: PATHS,
+        ...over,
+      },
+      undefined,
+    );
+  }
+
+  it('dormant：未配置默认且无 metadata 时，open body 不含 agentPreset 键（既有契约逐字不变）', async () => {
+    const bridge = await scriptedOpen();
+    await adapterFor(bridge).openSession({ userId: 'u-1' });
+
+    const body = bridge.requests[0]?.body as Record<string, unknown>;
+    expect(body).not.toHaveProperty('agentPreset');
+    expect(String(body.cwd)).toMatch(/^\/workspace\/s-/);
+  });
+
+  it('部署级 agentPresetDefault 非空时随 open 下推给桥', async () => {
+    const bridge = await scriptedOpen();
+    await adapterFor(bridge, { agentPresetDefault: 'standard' }).openSession({ userId: 'u-1' });
+
+    expect(bridge.requests[0]?.body).toMatchObject({ agentPreset: 'standard' });
+  });
+
+  it('会话级 metadata.agentPreset 优先于部署级默认', async () => {
+    const bridge = await scriptedOpen();
+    await adapterFor(bridge, { agentPresetDefault: 'standard' }).openSession({
+      userId: 'u-1',
+      metadata: { agentPreset: 'coding' },
+    });
+
+    expect(bridge.requests[0]?.body).toMatchObject({ agentPreset: 'coding' });
+  });
+
+  it('空白值（空串/纯空格）一律不下推，保持 dormant 语义', async () => {
+    const bridge = await scriptedOpen();
+    await adapterFor(bridge, { agentPresetDefault: '   ' }).openSession({
+      userId: 'u-1',
+      metadata: { agentPreset: '' },
+    });
+
+    expect(bridge.requests[0]?.body as Record<string, unknown>).not.toHaveProperty('agentPreset');
+  });
+});
+
+describe('DshBridgeAdapter 内部令牌下发（20 批真链路缺陷回归）', () => {
+  it('open / turn / close 三请求均携带 x-internal-token（桥侧 fail-closed 401 回归）', async () => {
+    const bridge = await start('normal');
+    const adapter = new DshBridgeAdapter(
+      {
+        baseUrl: bridge.url,
+        timeoutMs: 2000,
+        idleTimeoutMs: 100,
+        workspaceRoot: '/workspace',
+        paths: PATHS,
+        internalToken: 'tok-20',
+      },
+      undefined,
+    );
+
+    const handle = await adapter.openSession({ userId: 'u-1' });
+    await collect(adapter.streamTurn(handle, { messages: [{ role: 'user', content: 'hi' }] }));
+    await adapter.closeSession(handle);
+
+    expect(bridge.requests.length).toBeGreaterThanOrEqual(3);
+    const tokens = bridge.requests.map((r) => r.headers['x-internal-token']);
+    expect(tokens.every((t) => t === 'tok-20')).toBe(true);
+    expect(bridge.requests.map((r) => r.method)).toEqual(['POST', 'POST', 'DELETE']);
   });
 });

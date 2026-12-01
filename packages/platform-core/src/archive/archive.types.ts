@@ -142,6 +142,12 @@ export interface ArchiveServiceOptions {
   logger?: ArchiveLogger;
   /** 清单 HMAC 密钥（部署侧 archive.internalToken）；缺省为空串，仅做载荷摘要兜底。 */
   manifestSecret?: string;
+  /**
+   * 平台 sid → 归档存储键别名解析（读路径用）。
+   * 适配器 registry 持有平台 sid ↔ 桥会话 id 双 id；归档产物落在桥会话 id 名下，
+   * 按平台 sid 回查时经此解析到桥 id。返回 undefined 时调用方回退原 sid。
+   */
+  sessionAliasResolver?: (platformSid: string) => string | undefined;
 }
 
 export interface ArchiveLogger {

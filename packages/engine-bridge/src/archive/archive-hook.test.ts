@@ -46,21 +46,31 @@ function makeConfig(workspaceRoot: string): BridgeConfig {
 }
 
 describe('BridgeArchivist 三动作编排', () => {
-  it('turn 末：触发归档并遍历 out/ 上传全部产物，work/ 不上传', async () => {
+  it('turn 末：基线后新增/修改的文件（含会话根目录 report.md）被上传，未变化文件不上传', async () => {
     const cwd = mkdtempSync(path.join(os.tmpdir(), 'bridge-arch-'));
     mkdirSync(path.join(cwd, 'out', 'sub'), { recursive: true });
-    writeFileSync(path.join(cwd, 'out', 'f1.txt'), 'one');
-    writeFileSync(path.join(cwd, 'out', 'sub', 'f2.txt'), 'two-two');
     mkdirSync(path.join(cwd, 'work'), { recursive: true });
+    // 基线前已存在的文件
+    writeFileSync(path.join(cwd, 'out', 'f1.txt'), 'one');
     writeFileSync(path.join(cwd, 'work', 'private.txt'), 'private');
 
     const hook = new StubHook();
     const archivist = new BridgeArchivist(hook);
+    archivist.beginTurn('sid-1', cwd);
+
+    // turn 内：根目录新增 report.md、out/sub 新增 f2.txt、f1.txt 被修改
+    writeFileSync(path.join(cwd, 'report.md'), 'root report');
+    writeFileSync(path.join(cwd, 'out', 'sub', 'f2.txt'), 'two-two');
+    writeFileSync(path.join(cwd, 'out', 'f1.txt'), 'one-v2');
     await archivist.afterTurn('sid-1', cwd);
 
     expect(hook.archives).toEqual(['sid-1']);
-    expect(hook.uploads.map((u) => u.relPath).sort()).toEqual(['f1.txt', path.join('sub', 'f2.txt').split(path.sep).join('/')]);
-    expect(hook.uploads.every((u) => u.relPath !== path.join('work', 'private.txt'))).toBe(true);
+    const rels = hook.uploads.map((u) => u.relPath).sort();
+    expect(rels).toContain('report.md');
+    expect(rels).toContain(path.join('out', 'f1.txt').split(path.sep).join('/'));
+    expect(rels).toContain(path.join('out', 'sub', 'f2.txt').split(path.sep).join('/'));
+    // 基线前已存在且未变化的 work/private.txt 不在 diff 内
+    expect(rels).not.toContain(path.join('work', 'private.txt').split(path.sep).join('/'));
     expect(archivist.getStatus('sid-1')).toBe('ok');
   });
 

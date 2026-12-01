@@ -37,6 +37,8 @@ export function createEngineAdapter(config: PlatformConfig, audit?: AuditService
           timeoutMs: config.engine.timeoutMs,
           idleTimeoutMs: config.engine.stream.idleTimeoutMs,
           workspaceRoot: config.engine.workspaceRoot,
+          // 预设下推（dormant 缺省空串＝不传）；非空时 open body 增 agentPreset，桥侧走薄驱动预设通道
+          agentPresetDefault: config.engine.agentPresetDefault,
           paths: config.engine.paths,
           // 桥内部端点令牌与平台 archive.internalToken 同源注入（契约 §3.1 / §3.8），不新造鉴权。
           internalToken: config.archive.internalToken,

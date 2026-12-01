@@ -1,15 +1,20 @@
-import { loadConfig } from './config.js';
+import { assertSecureBridgeConfig, loadConfig } from './config.js';
 import { EngineRunner } from './runner.js';
 import { createServer } from './http-server.js';
 import { BridgeArchivist } from './archive/bridge-archivist.js';
-import { NOOP_ARCHIVE_HOOK } from './archive/port.js';
+import { createArchiveHook } from './archive/http-archive-hook.js';
 import { createBridgeMcpRuntime } from './mcp/mcp-runtime.js';
+import { createEventStore } from './events/factory.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
-  // 段 1：归档钩子注入 no-op 实现；段 2 接平台内部端点/MinIO 时替换为真实实现。
-  const archivist = new BridgeArchivist(NOOP_ARCHIVE_HOOK);
-  const runner = new EngineRunner(config, archivist);
+  // 控制面安全校验先于任何外部连接：无令牌时拒绝启动，避免裸奔暴露业务路由。
+  assertSecureBridgeConfig(config);
+  // 事件存储先于 HTTP 服务初始化：NATS 连接/stream/KV 失败直接启动失败，不静默回落 memory。
+  const eventStore = await createEventStore(config.eventStore);
+  // 归档钩子按配置选择：已接线走 HTTP 实现；未启用/缺地址缺令牌回落 NOOP。
+  const archivist = new BridgeArchivist(createArchiveHook(config), config.archive);
+  const runner = new EngineRunner(config, archivist, undefined, eventStore.store);
   if (config.mcp) {
     runner.attachMcpRuntime(
       createBridgeMcpRuntime(config.mcp, {
@@ -18,18 +23,30 @@ async function main(): Promise<void> {
       }),
     );
   }
-  await runner.init();
+  try {
+    await runner.init();
+  } catch (error) {
+    await eventStore.close().catch(() => undefined);
+    throw error;
+  }
 
   const server = createServer(runner, config);
-  server.listen(config.port, '0.0.0.0', () => {
-    console.log(`[bridge] engine-bridge listening on 0.0.0.0:${config.port} dsh=${runner.version}`);
+  const host = config.host ?? '127.0.0.1';
+  server.listen(config.port, host, () => {
+    console.log(
+      `[bridge] engine-bridge listening on ${host}:${config.port} dsh=${runner.version} eventStore=${eventStore.kind} auth=${
+        (config.internalToken ?? '') === '' ? 'insecure-local' : 'token'
+      }`,
+    );
   });
 
   const shutdown = (signal: string) => {
     console.log(`[bridge] 收到 ${signal}，停止接收新请求并关闭会话...`);
     server.close(() => {
-      console.log('[bridge] 已退出');
-      process.exit(0);
+      void eventStore.close().finally(() => {
+        console.log('[bridge] 已退出');
+        process.exit(0);
+      });
     });
     setTimeout(() => process.exit(1), 5_000).unref();
   };
