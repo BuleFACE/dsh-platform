@@ -1,0 +1,52 @@
+# 24 批 · Gitee Go 正式流水线（公网云端构建集群＋手动下载部署形态，组织方 2026-12-01/12-02 拍板）
+# 语法基线：Gitee Go 官方结构（version/name/displayName/triggers/stages→stage→steps→step: plugin@type；
+#   产物暂存 artifacts: name/path；上传制品 publish@general_artifacts；系统变量 ${GITEE_*}）。
+# 草案偏差修正（相对 deploy/pipeline/dsh-build.gitee-go.draft.yml，如实披露）：
+#   1) stages 元素键由 name 改为 stage；steps 元素键由 type/with 改为 step: <plugin>@<type> + 平铺字段；
+#   2) 不存在的 type: shell / type: artifact-upload 改为：构建步骤用 build@nodejs 的 commands 执行 docker 命令
+#      （云端构建机是否内置 docker daemon 需开通后首跑验证；若无，改走备选 build@docker×3 直推公网仓库路径，见文末注释）；
+#      制品上传改为 artifacts 暂存 + publish@general_artifacts（dependArtifact/artifactRepository/artifactName）；
+#   3) 触发变量由 CI_COMMIT_SHORT_SHA 改为官方 ${GITEE_COMMIT}/${GITEE_PIPELINE_BUILD_NUMBER}；
+#   4) 首期不配 triggers（仅界面手动触发），阶段 trigger: manual 双保险。
+# 镜像层纪律：多阶段、非 root、无凭据/占位令牌/.tmp/冻结目录内容；构建上下文由仓库 .dockerignore 保障。
+version: '1.0'
+name: dsh-image-build
+displayName: DSH 三组件镜像构建（手动交付形态）
+
+stages:
+  - stage: build-images
+    displayName: 构建并导出镜像 tar 制品
+    strategy: fast
+    trigger: manual
+    steps:
+      - step: build@nodejs
+        name: build_and_save_images
+        displayName: docker build 三组件并 save 为 tar.gz
+        nodeVersion: 20.19.0
+        commands:
+          - set -eu
+          - TAG=${GITEE_COMMIT:0:8}-${GITEE_PIPELINE_BUILD_NUMBER}
+          - docker version || echo "WARN: builder 无 docker daemon（首跑验证点）"
+          - docker build -f deploy/docker/platform-core.Dockerfile  -t dsh/platform-core:$TAG .
+          - docker build -f deploy/docker/engine-bridge.Dockerfile  -t dsh/dsh-engine-bridge:$TAG .
+          - docker build -f deploy/docker/portal.Dockerfile         -t dsh/portal:$TAG .
+          - docker run --rm --entrypoint sh dsh/portal:$TAG -c 'ls -a /app | grep -x .env && exit 1 || echo ENV_CLEAN'
+          - mkdir -p out
+          - docker save dsh/platform-core:$TAG dsh/dsh-engine-bridge:$TAG dsh/portal:$TAG | gzip > out/dsh-images-$TAG.tar.gz
+          - ls -la out/
+        artifacts:
+          - name: DSH_IMAGES
+            path:
+              - ./out
+      - step: publish@general_artifacts
+        name: publish_dsh_images
+        displayName: 上传镜像 tar 制品
+        dependArtifact: DSH_IMAGES
+        artifactRepository: default
+        artifactName: dsh-images
+
+# 备选路径（若首跑证实云端构建机无 docker daemon，或组织方改选公网仓库直推）：
+#   将 build_and_save_images 替换为三个 build@docker 步骤（dockerfilePath/imageName/imageTag/registry/repository/
+#   username=${DOCKER_USERNAME}/password=${DOCKER_PASSWORD}），凭据仅在 Gitee Go 控制台以加密环境变量注入，严禁写入本文件；
+#   公网仓库＝镜像对公众可见，推送前必须通过 ENV_CLEAN 自检与 23 批报告「镜像层敏感内容自检结论」。
+# 手动交付：制品下载→VM docker load→tag→push 30002→kubectl apply，见 deploy/pipeline/手动交付三步-runbook.md。
