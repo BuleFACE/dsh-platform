@@ -1,14 +1,19 @@
-# 24 批 · Gitee Go 正式流水线 v3（组织方 2026-12-02 裁决：切 build@docker 插件路径）
-# 首跑实证（组织方转达）：云端构建机 ubuntu:plugin-24 无 docker（docker: command not found），Node 14.16.0 正常，
-#   TAG 插值正确 → yml 解析已无问题；故按预案改 build@docker（官方插件，字段名核对自 help.gitee.com 镜像构建插件页与 ci-build 页同构示例）。
-# 凭据纪律：registry/username/password 一律 ${DOCKER_*} 引用控制台加密环境变量；yml 内零凭据。
-# 镜像形态：单仓库多 tag（repository 由控制台变量 DOCKER_REPOSITORY 指定；imageName 为组件名；imageTag 用构建号）。
+# 24 批 · Gitee Go 正式流水线 v4（组织方 2026-12-02 裁决：阿里云 ACR 个人版三仓库形态）
+# ACR 已就位：crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com（个人版，探活 HTTP 401＝端点正常待鉴权）；
+#   命名空间 dsh-agent，需先建三个私有仓库：dsh-agent/platform-core、dsh-agent/engine-bridge、dsh-agent/portal。
+# 沿承 v3 实证：云端构建机 ubuntu:plugin-24 无 docker → 用官方 build@docker 插件；yml 解析陷阱两条已修
+#   （含「: 」的命令串必须加引号；插值只留官方变量名）。
+# 凭据纪律：registry/username/password 一律 ${DOCKER_*} 引用 Gitee 控制台加密变量；yml 内零凭据。
+#   加密变量四个：DOCKER_REGISTRY=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com、
+#   DOCKER_USERNAME=buleface、DOCKER_PASSWORD=组织方自填（ACR 固定密码）；repository 为命名空间/仓库名（非凭据，字面量）。
+# imageTag 口径（组织方指定）：${GITEE_COMMIT} 前 8 位-构建号。子串写法 '${GITEE_COMMIT:0:8}' 整体加引号防 YAML 冒号陷阱；
+#   若首跑 tag 出现字面量 ${GITEE_COMMIT:0:8}（插值器不支持子串），回退方案：改用全量 ${GITEE_COMMIT}-${GITEE_PIPELINE_BUILD_NUMBER}。
 # ENV_CLEAN 已烤进三个 Dockerfile 构建期（RUN test ! -e …，失败即构建失败），公网镜像不可能带 .env。
-# 备选探测结论：云端 shell 步骤 apt 装 docker 并起 daemon 不予采用——首跑日志实证无 docker，官方未承诺 shell 步骤可装/起 daemon；
-#   build@docker 为官方支持的镜像构建路径。
+# 首跑成功后的手动交付：VM docker login（--password-stdin，凭据只落 VM ~/.docker/config.json）→ pull 三镜像
+#   → retag → push 30002（或 k3s ctr import），见 deploy/pipeline/手动交付三步-runbook.md（含 ACR 登录取证步骤）。
 version: '1.0'
 name: dsh-image-build
-displayName: DSH 三组件镜像构建（build@docker 公网仓库形态）
+displayName: DSH 三组件镜像构建（build@docker · ACR 个人版三仓库）
 stages:
   - name: stage-build-images
     displayName: 构建并推送三组件镜像
@@ -21,9 +26,9 @@ stages:
         displayName: platform-core 镜像
         dockerfilePath: ./deploy/docker/platform-core.Dockerfile
         imageName: platform-core
-        imageTag: v${GITEE_PIPELINE_BUILD_NUMBER}
+        imageTag: '${GITEE_COMMIT:0:8}-${GITEE_PIPELINE_BUILD_NUMBER}'
         registry: ${DOCKER_REGISTRY}
-        repository: ${DOCKER_REPOSITORY}
+        repository: dsh-agent/platform-core
         username: ${DOCKER_USERNAME}
         password: ${DOCKER_PASSWORD}
         notify: []
@@ -34,9 +39,9 @@ stages:
         displayName: engine-bridge 镜像
         dockerfilePath: ./deploy/docker/engine-bridge.Dockerfile
         imageName: engine-bridge
-        imageTag: v${GITEE_PIPELINE_BUILD_NUMBER}
+        imageTag: '${GITEE_COMMIT:0:8}-${GITEE_PIPELINE_BUILD_NUMBER}'
         registry: ${DOCKER_REGISTRY}
-        repository: ${DOCKER_REPOSITORY}
+        repository: dsh-agent/engine-bridge
         username: ${DOCKER_USERNAME}
         password: ${DOCKER_PASSWORD}
         notify: []
@@ -47,13 +52,11 @@ stages:
         displayName: portal 镜像
         dockerfilePath: ./deploy/docker/portal.Dockerfile
         imageName: portal
-        imageTag: v${GITEE_PIPELINE_BUILD_NUMBER}
+        imageTag: '${GITEE_COMMIT:0:8}-${GITEE_PIPELINE_BUILD_NUMBER}'
         registry: ${DOCKER_REGISTRY}
-        repository: ${DOCKER_REPOSITORY}
+        repository: dsh-agent/portal
         username: ${DOCKER_USERNAME}
         password: ${DOCKER_PASSWORD}
         notify: []
         strategy:
           retry: '0'
-# 手动交付（沿用既定形态）：公网仓库拉/下载镜像 → VM docker load → tag → push 30002 → kubectl apply，
-# 见 deploy/pipeline/手动交付三步-runbook.md；公网可见性纪律见 23 批报告「镜像层敏感内容自检结论」。

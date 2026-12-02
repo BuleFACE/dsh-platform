@@ -58,3 +58,27 @@ curl -sS -m 8 -o /dev/null -w "PORTAL_HEALTH_HTTP=%{http_code}\n" http://192.168
 
 ## 回滚
 `kubectl -n dsh23 rollout undo deployment/<name>`（registry 保留旧 tag 即可回退）；或 `kubectl set image` 指回旧 TAG。
+
+## ACR 登录取证与拉取（24b 新增 · Gitee Go build@docker 首跑成功后执行）
+前置：① ACR 个人版已建三个私有仓库 `dsh-agent/platform-core`、`dsh-agent/engine-bridge`、`dsh-agent/portal`；② Gitee Go 控制台已配加密变量 `DOCKER_REGISTRY`（=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com）、`DOCKER_USERNAME`（=buleface）、`DOCKER_PASSWORD`（组织方自填 ACR 固定密码）；③ 流水线首跑成功并回传三镜像引用（tag 形如 `<commit前8位>-<构建号>`）。
+
+VM 侧登录（凭据只 source 自仓外 creds.env，`--password-stdin`，不落命令行/shell 历史/日志）：
+```bash
+source /path/to/creds.env   # 仓外凭据文件，含 ACR_PASSWORD；路径不写入本 runbook
+echo "$ACR_PASSWORD" | docker login --username buleface --password-stdin crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
+# 预期输出 Login Succeeded；凭据只落 VM 本机 ~/.docker/config.json
+```
+拉取 → retag → push 30002（或 k3s ctr import）：
+```bash
+ACR=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
+TAG=<commit前8位>-<构建号>
+# 注意：30002 侧历史仓库名 engine-bridge 为 dsh-engine-bridge，retag 按现网名
+for pair in "platform-core:platform-core" "engine-bridge:dsh-engine-bridge" "portal:portal"; do
+  c=${pair%%:*}; local_name=${pair##*:}
+  docker pull "$ACR/dsh-agent/$c:$TAG"
+  docker tag  "$ACR/dsh-agent/$c:$TAG" "192.168.66.10:30002/myapps/$local_name:acr-$TAG"
+  docker push "192.168.66.10:30002/myapps/$local_name:acr-$TAG"
+  # k3s 直接导入备选：docker save "$ACR/dsh-agent/$c:$TAG" | sudo k3s ctr images import -
+done
+```
+取证要求：`Login Succeeded` 行与三镜像 digest 落 `logs/`（不含任何凭据）；随后按上文 `kubectl set image` 步骤滚动并验证 30180。
