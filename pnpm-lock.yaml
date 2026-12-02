@@ -42,12 +42,6 @@ importers:
         specifier: 2.9.1
         version: 2.9.1
 
-  packages/dsh-plugin-event-seam:
-    devDependencies:
-      vitest:
-        specifier: 2.1.9
-        version: 2.1.9(@types/node@22.20.5)
-
   packages/engine-bridge:
     dependencies:
       nats:
