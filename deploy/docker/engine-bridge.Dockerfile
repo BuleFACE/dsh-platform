@@ -1,4 +1,6 @@
-# 23 批 · engine-bridge x64 镜像（多阶段 / 非 root / 内含 runtime/dsh 闭包供预设与 headless 通道）
+# 23 批 · engine-bridge x64 镜像（多阶段 / 非 root）
+# 24 批 r10：runtime/dsh 闭包不内置镜像——主仓 git 不跟踪该闭包（云端 checkout 无此目录），
+#   闭包由部署期 hostPath 挂载（见 24c 清单 deploy/k8s/24-engine-real.yaml dsh-runtime 卷）。
 # 纪律：镜像内仅占位运行配置；真实凭据一律部署期经 env/Secret 注入。
 FROM docker.m.daocloud.io/library/node:24-bookworm-slim AS build
 WORKDIR /repo
@@ -18,7 +20,6 @@ ENV NODE_ENV=production \
     DSH_RUNTIME_DIR=/app/runtime/dsh
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
-COPY --chown=node:node runtime/dsh ./runtime/dsh
 USER node
 # 24 批裁决：ENV_CLEAN 断言烤进构建期
 RUN test ! -e /app/.env && echo ENV_CLEAN_BAKED

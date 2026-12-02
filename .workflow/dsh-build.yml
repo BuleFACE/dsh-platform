@@ -45,13 +45,6 @@ stages:
         notify: []
         strategy:
           retry: '0'
-      - step: build@docker
-        name: build_portal
-        displayName: portal 镜像
-        certificate: '15928837725'
-        tag: dsh-agent/portal:v${GITEE_PIPELINE_BUILD_NUMBER}
-        dockerfile: ./deploy/docker/portal.Dockerfile
-        isCache: false
-        notify: []
-        strategy:
-          retry: '0'
+# 24 批 r10：portal 步骤暂撤——嵌套仓 packages/portal/librechat 不在主仓跟踪（git ls-files=0，云端 checkout 缺失），
+#   r9 同因失败；portal 云构建列下一迭代，候选＝librechat-dsh 仓独立流水线 or 主仓纳管嵌套源码（待组织方拍板）；
+#   当前 portal 镜像继续 VM 本地构建并推 30002（见 runbook）。本流水线云构仅 platform-core＋engine-bridge 两步骤。
