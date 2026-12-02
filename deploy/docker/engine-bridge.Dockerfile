@@ -1,6 +1,6 @@
 # 23 批 · engine-bridge x64 镜像（多阶段 / 非 root / 内含 runtime/dsh 闭包供预设与 headless 通道）
 # 纪律：镜像内仅占位运行配置；真实凭据一律部署期经 env/Secret 注入。
-FROM node:24-bookworm-slim AS build
+FROM docker.m.daocloud.io/library/node:24-bookworm-slim AS build
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
@@ -13,7 +13,7 @@ RUN pnpm --filter @dsh/shared... run build \
  && pnpm --filter @dsh/engine-bridge run build \
  && pnpm --filter @dsh/engine-bridge deploy --prod /out
 
-FROM node:24-bookworm-slim AS runtime
+FROM docker.m.daocloud.io/library/node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production \
     DSH_RUNTIME_DIR=/app/runtime/dsh
 WORKDIR /app

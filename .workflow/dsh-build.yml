@@ -1,15 +1,16 @@
-# 24 批 · Gitee Go 正式流水线 v6（组织方 2026-12-02 裁决：候选 B 旧式直填落地，r3 触发用）
-# 背景：r2 实证 v2.0.0 插件读自有参数（DOCKER_IMAGE_TAG 空报错），imageName/imageTag/dockerfilePath 未映射；
-#   组织方控制台无「凭证管理/认证」入口 → 放弃 certificate 形态（候选 A），按 2021 官方示例字段一次对齐：
-#   repository=仓库地址、username、password、tag=名:版本一体、dockerfile、isCache。
+# 24 批 · Gitee Go 正式流水线 v7（r4 修复令 2026-12-02）
+# r3 实因：① 云端 buildkit 拉 docker.io 超时（Docker Hub 被阻）→ 三 Dockerfile FROM 换
+#   docker.m.daocloud.io/library/node:24-bookworm-slim（多阶段两处均改）。
+#   披露：DaoCloud 公共镜像仅为受控窗口过渡；后续改 ACR 自存基础镜像（需解决私有仓拉取鉴权）后再回落。
+#   ② 配方变量 ${DOCKER_REGISTRY} 在插件 repository 字段不替换（{{CERTIFICATION…}} 原样进 buildctl）→
+#   repository 硬编码 ACR 地址（非敏感）；username/password 仍用通用变量（r4 若报鉴权错＝变量不生效，r5 转
+#   certificate 凭证形态，草稿已备：.tmp/scaffold-progress-20261201/drafts/dsh-build-candidates-24d.yml 候选 A）。
+# r2/r3 已证字段映射：tag→DOCKER_IMAGE_TAG、dockerfile→DOCKERFILE_PATH 正常；imageName/imageTag/dockerfilePath 已删。
 # 镜像地址组合口径：{repository}/{tag} → crpi-…aliyuncs.com/dsh-agent/<组件>:v<构建号>，三步骤 tag 互异不碰撞。
-# 凭据纪律：username/password 一律 ${DOCKER_USERNAME}/${DOCKER_PASSWORD} 引用控制台通用变量；yml 内零凭据。
-#   通用变量三个：DOCKER_REGISTRY=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com、
-#   DOCKER_USERNAME=buleface、DOCKER_PASSWORD=组织方自填（ACR 固定密码）。
+# 凭据纪律：username/password 引用通用变量 DOCKER_USERNAME/DOCKER_PASSWORD；yml 内零凭据。
 #   官方文档未承诺通用变量日志脱敏 → 首跑后按 deploy/pipeline/手动交付三步-runbook.md「首跑后密码泄漏核验」执行。
 # tag 口径：v${GITEE_PIPELINE_BUILD_NUMBER}（构建号全局唯一；子串插值在插件字段不可用，已弃）。
 # ENV_CLEAN 断言已烤进三个 Dockerfile 构建期（RUN test ! -e …，失败即构建失败），与 yml 形态无关。
-# 若 r3 仍报空参数/字段错 → r4 上 certificate 凭证形态（草稿 .tmp/scaffold-progress-20261201/drafts/dsh-build-candidates-24d.yml 候选 A）。
 version: '1.0'
 name: dsh-image-build
 displayName: DSH 三组件镜像构建（build@docker 2021 官方字段形态 · ACR 三仓库）
@@ -23,7 +24,7 @@ stages:
       - step: build@docker
         name: build_platform_core
         displayName: platform-core 镜像
-        repository: ${DOCKER_REGISTRY}
+        repository: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
         username: ${DOCKER_USERNAME}
         password: ${DOCKER_PASSWORD}
         tag: dsh-agent/platform-core:v${GITEE_PIPELINE_BUILD_NUMBER}
@@ -35,7 +36,7 @@ stages:
       - step: build@docker
         name: build_engine_bridge
         displayName: engine-bridge 镜像
-        repository: ${DOCKER_REGISTRY}
+        repository: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
         username: ${DOCKER_USERNAME}
         password: ${DOCKER_PASSWORD}
         tag: dsh-agent/engine-bridge:v${GITEE_PIPELINE_BUILD_NUMBER}
@@ -47,7 +48,7 @@ stages:
       - step: build@docker
         name: build_portal
         displayName: portal 镜像
-        repository: ${DOCKER_REGISTRY}
+        repository: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
         username: ${DOCKER_USERNAME}
         password: ${DOCKER_PASSWORD}
         tag: dsh-agent/portal:v${GITEE_PIPELINE_BUILD_NUMBER}

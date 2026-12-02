@@ -1,7 +1,7 @@
 # 23 批 · portal（LibreChat api + 已构建 client）x64 镜像
 # 多阶段：stage1 npm ci + build:packages + build:client + prune；stage2 非 root 运行 api/server/index.js。
 # B-lite 页面（/dsh-admin、/api/dsh-chat）为服务端路由，随 api 源码入镜像；不重建 React 之外的东西。
-FROM node:24-bookworm-slim AS build
+FROM docker.m.daocloud.io/library/node:24-bookworm-slim AS build
 WORKDIR /repo
 # 修复（23 批）：npm workspaces 的 ci 必须先有全部 workspace package.json → 先整树 COPY 再 npm ci
 # （.dockerignore 已排除 node_modules/dist/.env，上下文干净）
@@ -14,7 +14,7 @@ RUN npm run build:packages \
  && npm run build:client \
  && npm prune --omit=dev --no-audit --no-fund
 
-FROM node:24-bookworm-slim AS runtime
+FROM docker.m.daocloud.io/library/node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 # 修复（23 批第三轮）：COPY --from=build 的源路径以「该阶段根 /」解析，不看 WORKDIR → 必须写绝对路径 /repo/...
