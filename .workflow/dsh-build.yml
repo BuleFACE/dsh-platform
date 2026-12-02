@@ -25,6 +25,8 @@ triggers:
     branches:
       precise:
         - feat/dsh-admin-desktop
+      prefix:
+        - feat/   # 25 批常态 A：feat/ 增量分支推送均自动构建；tag 用构建号天然唯一不碰撞
 stages:
   - name: stage-build-images
     displayName: 构建并推送三组件镜像

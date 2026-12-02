@@ -99,3 +99,14 @@ done
 2. **若发现明文回显** → 立即：① ACR 控制台轮换固定密码；② 更新 Gitee 通用变量 DOCKER_PASSWORD；③ 在批次报告记录泄漏结论与时间线；④ 检查该仓库构建日志的可见范围（私有仓仅成员可见，风险相应降级但仍须轮换）。
 3. 若未回显 → 在报告记录「首跑日志未见密码明文」结论，仍建议每 90 天轮换 ACR 固定密码。
 4. 变量填写位置（组织方描述口径）：流水线编辑页 → 变量/参数配置区（可视化编辑界面「流水线级参数」处）定义 DOCKER_REGISTRY、DOCKER_USERNAME、DOCKER_PASSWORD 三个通用变量；若编辑界面出现「保密/敏感/加密」勾选项，务必勾选。yml 侧引用方式不变（${DOCKER_*}）。
+
+## 增量交付与回滚（25 批常态 B · VM 一键脚本）
+脚本：VM `/home/raticat/dsh-update.sh`（chmod 700；凭据零硬编码，source `~/.dsh-secrets/acr.env` 600 仓外文件）。
+用法：`dsh-update.sh <组件:tag>`（tag 为 ACR 云构 tag，如 `v12`；脚本自动 retag 为 30002 的 `24-gitee-<N>`）。
+流程：ACR login(--password-stdin) → pull `dsh-agent/<组件>:<tag>` → retag/push 30002 → kubectl set image → rollout status(300s) → 30180 /health 200。
+组件映射：platform-core→deployment platform-core（platform-core＋ensure-nats-stream 双容器）；engine-bridge→deployment engine-bridge（容器 engine-bridge；ark-shim 侧车不动）；portal→deployment portal（**替换线上 portal 需另排同步验证窗口，脚本可用但执行需授权**）。
+回滚：脚本失败时打印 `PREV_IMAGE` 与两条回滚命令（`kubectl -n dsh23 set image … =<PREV>` 或 `kubectl -n dsh23 rollout undo deployment/<name>`）；30002 旧 tag 保留不删，可直接 set image 指回。
+常态节奏（组织方 2026-12-02 定）：VM 常态运行；增量以 feat/ 分支推 gitee → 流水线自动构建（triggers prefix feat/）→ 镜像入 ACR → 本脚本拉取滚动 → 30180 可见。
+
+## ACR 镜像保留策略（25 批常态 C · 建议，不自行删）
+每仓保留最近 **10 个 v 标签**（platform-core/engine-bridge/portal/base-node 各自计）；更旧标签的清理须组织方书面确认后执行（或组织方自操作），我方不自行删除任何 ACR 标签；30002 侧 retag 同策略（保留最近 10 个 24-gitee-*）。清理前必查：该 tag 是否为 dsh23 现网在用或回滚候选。
