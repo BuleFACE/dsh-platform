@@ -110,3 +110,12 @@ done
 
 ## ACR 镜像保留策略（25 批常态 C · 建议，不自行删）
 每仓保留最近 **10 个 v 标签**（platform-core/engine-bridge/portal/base-node 各自计）；更旧标签的清理须组织方书面确认后执行（或组织方自操作），我方不自行删除任何 ACR 标签；30002 侧 retag 同策略（保留最近 10 个 24-gitee-*）。清理前必查：该 tag 是否为 dsh23 现网在用或回滚候选。
+
+## 历史丢失修复打样（25-3 · 2026-12-02）
+- 根因：轻量对话页 `/api/dsh-chat/` 新建会话后未把 sid 写回地址栏，刷新新建空会话。
+- 修复：嵌套仓 `api/server/routes/dshChat.js` 增加 `history.replaceState(?sid=…)`；commit `11d6f9432`（gitee/main）。
+- 正式镜像（2026-12-02 21:53 起现网）：`ACR dsh-agent/portal:v3` → `30002/myapps/portal:25-gitee-v3`（门户云构流水线 #3 首绿，19m53s）。
+- 打样镜像：`192.168.66.10:30002/myapps/portal:25-hist-20261202`（基于 `24-20261202` 增量 COPY；仅作回滚备选）。
+- 云构失败教训：嵌套仓 `.dockerignore` 的 `librechat*` 会排除已入库的 `librechat.yaml`，已在 `6a1516178` 加 `!librechat.yaml`；后续新增镜像所需文件须检查 `.dockerignore`。
+- 回滚：`kubectl -n dsh23 set image deployment/portal portal=192.168.66.10:30002/myapps/portal:25-hist-20261202` 或 `…:24-20261202`。
+- 验收实录：`logs/25-hist-refresh-verify.log`；证据 `20261202-25-hist-before-refresh-v3.png` / `-after-refresh-v3.png`。
