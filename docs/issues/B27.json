@@ -1,0 +1,78 @@
+{
+  "batch": 27,
+  "milestone": "B27",
+  "repo": "BuleFACE/dsh-platform",
+  "note": "27 批 = 26 批遗留收敛 + 流水线可运营化。白名单互斥；仅 I04 依赖 I02/I05 串行。",
+  "issues": [
+    {
+      "id": "B27-I01",
+      "title": "[B27-I01] 锁文件收敛：移除已删除 workspace 包的 importer",
+      "labels": ["batch-27", "area-infra", "size-S", "infra-owned"],
+      "depends_on": [],
+      "body": "## 目标\n`pnpm-lock.yaml` 不再引用不存在的 workspace 包，新克隆可以 `--frozen-lockfile` 安装。\n\n## 输入基线\n- `pnpm-lock.yaml` 第 45 行：`packages/dsh-plugin-event-seam:` importer 块\n- 主干 `packages/dsh-plugin-event-seam/` 未跟踪（仅存在于 `wip/desktop-local-engine` 分支）\n- 当前 `pnpm install` 靠 `--filter` 侥幸放行，报 `Lockfile is up to date` 属假绿\n\n## 白名单\n- `pnpm-lock.yaml`\n\n## 禁碰\n- 任何 `packages/**` 源码、`package.json`（若确需改版本，另开 issue）\n\n## 依赖\n无\n\n## 验收\n```bash\nrm -rf node_modules && pnpm install --frozen-lockfile; echo $?\n# 期望：0\n```\n```bash\ngit diff --stat pnpm-lock.yaml\n# 期望：只有删除行，没有新增包\n```\n\n## 回滚\n`git revert` 本提交，锁文件回到旧状态（旧状态仍可被 --filter 容忍）。\n\n## 预估\n0.2 人日\n\n## 背景\n26 批验收遗留 B7。属锁文件漂移，不影响运行，但会让任何人换装法时整仓装不上。"
+    },
+    {
+      "id": "B27-I02",
+      "title": "[B27-I02] 镜像命名口径收敛：一张映射表管三套名字",
+      "labels": ["batch-27", "area-vm", "size-S"],
+      "depends_on": [],
+      "body": "## 目标\nACR 名、内网 30002 名、k8s Deployment 名之间的对应关系集中到一张表，脚本不再各写各的 if/else。\n\n## 输入基线\n- ACR：`platform-core` / `engine-bridge` / `portal`\n- 内网 30002：`myapps/platform-core` / `myapps/dsh-engine-bridge` / `myapps/portal`\n- k8s（ns `dsh23`）：`dsh-platform-core` / `dsh-engine-bridge` / `dsh-portal-librechat`\n- `deploy/vm/dsh-sync.sh`、`deploy/vm/dsh-update.sh` 现有硬编码映射\n\n## 白名单\n- `deploy/vm/targets.env.example`\n- `deploy/vm/README.md`\n\n## 禁碰\n- `deploy/vm/dsh-sync.sh`、`deploy/vm/dsh-update.sh`（改表不改脚本；脚本接线由 B27-I04 负责）\n- `deploy/k8s/**`（**不重命名线上资源**，重命名另开 issue）\n\n## 依赖\n无\n\n## 验收\n```bash\ngrep -c '^TARGET_' deploy/vm/targets.env.example   # 期望：3 个组件各一组\ngrep -E 'ACR_REPO|LOCAL_REPO|K8S_DEPLOY|K8S_CONTAINER' deploy/vm/targets.env.example | wc -l  # 期望：12\n```\n表中不得出现 `librechat` 字样作为推荐命名；`dsh-portal-librechat` 作为现存名记录在“现状名”一列，不得作为目标名。\n\n## 回滚\n纯文档/示例改动，`git revert` 即可。\n\n## 预估\n0.3 人日\n\n## 背景\n26 批验收遗留 R5。同步器已做 `engine-bridge ↔ dsh-engine-bridge` 特例映射，但特例是脆的，接第二个环境就要再写一次。"
+    },
+    {
+      "id": "B27-I03",
+      "title": "[B27-I03] 基镜像可复现：核 node 版本、补双源兜底",
+      "labels": ["batch-27", "area-ci", "size-S"],
+      "depends_on": [],
+      "body": "## 目标\n云端构建不因基镜像单点失败而全批卡死，且能证明基镜像内 Node 满足 `engines >=24`。\n\n## 输入基线\n- `deploy/docker/platform-core.Dockerfile`、`engine-bridge.Dockerfile` 的 `FROM` 指向 ACR 私有 `base-node:24-bookworm-slim`\n- `.github/workflows/build.yml` 现有 login 步骤\n- 仓库 `package.json` engines 要求 `>=24 <25`\n\n## 白名单\n- `.github/workflows/build.yml`\n- `deploy/docker/README.md`（新建，记录基镜像来源与版本核验命令）\n\n## 禁碰\n- 两个 Dockerfile 的 `FROM` 行（换源属另一议题，本 issue 只做兜底与证明）\n- 门户仓 workflow（另仓另 issue）\n\n## 依赖\n无\n\n## 验收\n```bash\ndocker run --rm <registry>/dsh-agent/base-node:24-bookworm-slim node -v\n# 期望：v24.x\n```\n- workflow 中 login 失败时给出明确报错（不是 30 秒超时后无声失败）\n- 一次真实 run 绿，日志里能看到 `node -v` 输出\n\n## 回滚\n`git revert` 本提交，workflow 回到单源版本。\n\n## 预估\n0.4 人日\n\n## 背景\n26 批验收遗留 R3。境外 runner 这次能拉到私有基镜像，但这是单点；基镜像内实际 Node 版本从未被核验过。"
+    },
+    {
+      "id": "B27-I04",
+      "title": "[B27-I04] 发布清单机制：同步器改读 releases 清单，整体升降",
+      "labels": ["batch-27", "area-vm", "size-M"],
+      "depends_on": ["B27-I02", "B27-I05"],
+      "body": "## 目标\n同步器不再“猜谁最新”，改为读 `deploy/releases/latest.yaml`，三组件整体升级、整体回退；清单不存在时回落现有按 `created` 排序的逻辑。\n\n## 输入基线\n- `deploy/vm/dsh-sync.sh` 现有 discovery 函数（按 manifest config blob `created` 降序）\n- `deploy/vm/state.lib.sh` 现有 state.json 结构（pinned/updatedAt/lastResult/lastError/history）\n- 方案文档 `docs/方案-26批收口与27批前置-v1.md` 第三节\n- `deploy/vm/targets.env.example` 的映射表（B27-I02 产出）\n\n## 白名单\n- `deploy/releases/`（新建目录，含 `latest.yaml` 与 `batch-26.yaml`）\n- `deploy/vm/dsh-sync.sh`\n- `deploy/vm/state.lib.sh`（若需扩字段）\n\n## 禁碰\n- `deploy/vm/dsh-update.sh`、`dsh-rollback.sh`（接口不变，只换输入源）\n- `deploy/vm/targets.env.example`（B27-I02 的产物，只读使用）\n\n## 依赖\nB27-I02（映射表）、B27-I05（健康检查库）\n\n## 验收\n```bash\n# 1. 造清单后同步器按清单升级\ncat deploy/releases/latest.yaml   # batch: 27, 三组件 tag+digest\nsudo systemctl start dsh-sync.service\njournalctl -u dsh-sync.service -n 30 | grep -E 'MANIFEST|pinned'\n# 期望：日志出现 MANIFEST 来源，state.json 三组件 pinned 与清单一致\n```\n```bash\n# 2. 清单缺失时回落\nmv deploy/releases/latest.yaml /tmp/ && sudo systemctl start dsh-sync.service\njournalctl -u dsh-sync.service -n 20 | grep DISCOVERY\n# 期望：回落按 created 排序，不报错\n```\n```bash\n# 3. 整体回退到上一份清单\n# 期望：三组件 tag 同时指向 batch-26 清单记录值，state.history 留痕\n```\n\n## 回滚\n清单机制可用环境变量关闭（`DSH_SYNC_USE_MANIFEST=0` 回落旧逻辑），脚本改动 `git revert` 即恢复。\n\n## 预估\n0.5 人日\n\n## 背景\n26 批验收遗留 R4 + 方案第三节。现状三组件可能来自不同批次，回滚也只能各退一个版本，可能拼出从未验证过的组合。"
+    },
+    {
+      "id": "B27-I05",
+      "title": "[B27-I05] 健康检查库 + 失败注入用例",
+      "labels": ["batch-27", "area-vm", "size-S"],
+      "depends_on": ["B27-I02"],
+      "body": "## 目标\n三个组件各有一条可执行的健康判定；四类失败路径可复现验证，且失败不误伤线上。\n\n## 输入基线\n- `deploy/vm/dsh-sync.sh` 现有健康门（仅探 portal 30180）\n- `deploy/vm/dsh-update.sh` 现有 rollout 超时 300s\n- k8s ns `dsh23`，三组件 Deployment 名见 `deploy/vm/targets.env.example`\n\n## 白名单\n- `deploy/vm/health.lib.sh`（新建）\n- `deploy/vm/tests/`（新建：4 个注入用例脚本）\n\n## 禁碰\n- `deploy/vm/dsh-sync.sh`（接线由 B27-I04 负责）\n- `deploy/vm/dsh-update.sh`\n\n## 依赖\nB27-I02\n\n## 验收\n```bash\nbash deploy/vm/health.lib.sh platform-core; echo $?   # 期望 0\nbash deploy/vm/health.lib.sh engine-bridge; echo $?   # 期望 0\nbash deploy/vm/health.lib.sh portal; echo $?          # 期望 0\n```\n四个注入用例：坏凭据、不存在的 tag、ACR 不可达、rollout 超时。每个用例要求：`state.lastResult=failed`、Pod 未被替换、下一轮可自愈。\n\n## 回滚\n新增文件，删除即恢复。\n\n## 预估\n0.3 人日\n\n## 背景\n26 批验收遗留 R6。自动更新最大的风险不是升级失败，是失败了没人知道还继续升。"
+    },
+    {
+      "id": "B27-I06",
+      "title": "[B27-I06] 门户仓 Dockerfile 收敛到一份",
+      "labels": ["batch-27", "area-ci", "size-S"],
+      "depends_on": [],
+      "body": "## 目标\n门户仓只剩一份用于发布的 Dockerfile，构建入口不再有歧义。\n\n## 输入基线\n- 门户仓现存在三份：上游 `Dockerfile`、`Dockerfile.multi`、26 批新增的 `portal-cloud.Dockerfile`\n- 门户仓 `.github/workflows/build.yml` 当前指向 `portal-cloud.Dockerfile`\n\n## 白名单（门户仓 BuleFACE/librechat-dsh）\n- `Dockerfile`\n- `Dockerfile.multi`\n- `portal-cloud.Dockerfile`\n- `.github/workflows/build.yml`（仅改 file 指向）\n\n## 禁碰\n- 主仓任何文件\n- `client/**`、`api/**` 源码\n\n## 依赖\n无\n\n## 验收\n```bash\ngit ls-files | grep -i '^dockerfile\\|/dockerfile' \n# 期望：只剩 portal-cloud.Dockerfile\n```\n- 一次真实构建绿，ACR 出现新 tag\n\n## 回滚\n`git revert` 恢复被删的两份。\n\n## 预估\n0.2 人日\n\n## 背景\n26 批验收遗留 R5 附带项。四份 Dockerfile 并存，下次构建很容易选错。"
+    },
+    {
+      "id": "B27-I07",
+      "title": "[B27-I07] 上游 workflow 隔离核查",
+      "labels": ["batch-27", "area-ci", "size-S"],
+      "depends_on": [],
+      "body": "## 目标\n确认门户仓里从上游带过来的几十个 workflow 不会在 push 时被触发，并给出后续新增 workflow 的命名与路径约定，避免再撞车。\n\n## 输入基线\n- 门户仓 `.github/workflows/` 下约 60 个上游 workflow（`client.yml`、`merge-gate.yml`、`playwright-*.yml` 等）\n- 26 批新增 `.github/workflows/build.yml`\n- 私有仓免费额度 2000 分钟/月\n\n## 白名单\n- `docs/evidence/27-上游workflow状态.md`（新建）\n\n## 禁碰\n- 任何 workflow 文件本体（只核查、只记录；需要停用则另开 issue 并给出清单）\n\n## 依赖\n无\n\n## 验收\n- 文档列出全部上游 workflow 名、当前 disabled/enabled 状态、是否会因 `push` / `pull_request` 触发\n- 给出结论：一次 push 到 main 实际会跑几个 workflow，估算分钟数\n- 给出新增 workflow 的命名规范（例如统一前缀 `dsh-*`）\n\n## 回滚\n纯文档。\n\n## 预估\n0.2 人日\n\n## 背景\n26 批云构只验证了“我们自己那次 run 没被上游干扰”，但没有系统性确认。额度一旦被上游 workflow 吃掉，月末就没法发布。"
+    },
+    {
+      "id": "B27-I08",
+      "title": "[B27-I08] admin runtime/status 暴露三组件镜像 tag 与构建号",
+      "labels": ["batch-27", "area-be", "size-S"],
+      "depends_on": [],
+      "body": "## 目标\n`GET /api/dsh-admin/runtime/status` 返回 `imageTags`（三组件当前 tag）与 `builds`（gitSha），前端据此显示“线上跑的是哪一版”。\n\n## 输入基线\n- `packages/platform-core/src/admin/admin.controller.ts:45`（现有 runtime/status 路由）\n- 部署清单 `deploy/platform-core/04-platform-core.yaml`（镜像 tag 来源）\n- 发布清单 `deploy/releases/latest.yaml`（B27-I04 产出，可作为数据源；I04 未完成时先读 Deployment）\n\n## 白名单\n- `packages/platform-core/src/admin/admin.controller.ts`\n- `packages/platform-core/src/admin/`（新增 1 个 service 文件）\n\n## 禁碰\n- `packages/desktop/**`、`packages/scheduler/**`、`packages/shared/**`\n- 任何 k8s 清单\n\n## 依赖\n无（清单未就绪时读 Deployment 作为兜底）\n\n## 验收\n```bash\ncurl -s http://192.168.66.10:30180/api/dsh-admin/runtime/status | jq '.imageTags, .builds'\n# 期望：{\"platform-core\":\"vN\",\"engine-bridge\":\"vN\",\"portal\":\"vN\"} 与 {\"gitSha\":\"...\"}\n```\n- 单测覆盖“读取失败时返回 null 而不是 500”\n\n## 回滚\n`git revert`，接口回到只返回原有字段（新增字段为可选项，前端需容错）。\n\n## 预估\n0.5 人日\n\n## 背景\n原属 26 批，为让 26 批提前收口挪到 27 批。是“看得见的证据”的最后一环。"
+    },
+    {
+      "id": "B27-I09",
+      "title": "[B27-I09] RuntimePage 显示版本与变更说明",
+      "labels": ["batch-27", "area-fe", "size-S"],
+      "depends_on": ["B27-I08"],
+      "body": "## 目标\n管理端运行时页面显示三组件当前 tag、构建号、上次同步时间，异常时红字提示。\n\n## 输入基线\n- 门户仓 `client/src/**/RuntimePage.tsx`（先定位实际路径再改）\n- B27-I08 的接口契约：`imageTags` + `builds`\n- 管理侧 UI 规范：Arco Design（React），不引第三方组件库\n\n## 白名单（门户仓）\n- `client/src/**/RuntimePage.tsx`\n- 同目录 `.module.css` 或等价样式文件\n\n## 禁碰\n- 用户侧聊天页、LibreChat 既有组件\n- `api/**` 后端\n\n## 依赖\nB27-I08\n\n## 验收\n- 页面显示三组件 tag 与 gitSha 短号\n- 接口返回 null 时显示“未知”，不白屏\n- 附 1920 宽截图一张\n\n## 回滚\n`git revert`，页面回到无版本区块。\n\n## 预估\n0.4 人日\n\n## 背景\n26 批挪入。缺少这一块，“push 后前端自己变”只能靠命令行证明。"
+    },
+    {
+      "id": "B27-I10",
+      "title": "[B27-I10] CONTRIBUTING 与分支保护落地",
+      "labels": ["batch-27", "area-infra", "size-S", "infra-owned"],
+      "depends_on": [],
+      "body": "## 目标\n把已拍板的三条规则写进仓库，并给出 GitHub 上的具体配置步骤，让门禁不是口头约定。\n\n## 输入基线\n- `docs/开发流程-issue驱动交付-v1.md` 第 11 节（已拍板：分支保护开、PR 阶段不构建镜像、main 合并权归顶层专家组）\n- `docs/team/协作规范模板/02-任务拆分与分发.md` 第九节（issue 级拆分）\n- 现有 `.github/workflows/build.yml`\n\n## 白名单\n- `CONTRIBUTING.md`（新建）\n- `docs/分支与保护规则.md`（新建）\n\n## 禁碰\n- `.github/workflows/**`（CI 分层改动属 B27-I03）\n\n## 依赖\n无\n\n## 验收\n- `CONTRIBUTING.md` 含：分支模型（main / batch-NN / issue-NN-Ixx）、issue 八字段、PR 模板、DoR/DoD\n- `docs/分支与保护规则.md` 含：main 与 batch/* 各自的 required checks、approval 数、禁止 force push、自动删头分支，**逐条对应 GitHub 设置项名称**\n- 两份文档的命令块可直接复制执行\n\n## 回滚\n纯文档。\n\n## 预估\n0.3 人日\n\n## 背景\n27 批是 issue 驱动流程的第一个批次，规则必须在本批内落纸，否则下批仍然靠人盯。"
+    }
+  ]
+}
