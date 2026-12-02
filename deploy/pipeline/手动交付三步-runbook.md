@@ -70,10 +70,16 @@ source /path/to/creds.env   # 仓外凭据文件，含 ACR_PASSWORD；路径不�
 echo "$ACR_PASSWORD" | docker login --username buleface --password-stdin crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
 # 预期输出 Login Succeeded；凭据只落 VM 本机 ~/.docker/config.json
 ```
+查询最新 tag（r11 实测云 tag 形态为 `v<构建号>`，非 commit 前缀形态）：
+registry API 直连 basic auth 返回 401 UNAUTHORIZED（ACR 走 token 换票）：先 `curl -s -D - -o /dev/null https://$ACR/v2/`
+取 `WWW-Authenticate` 的 realm/service，再 `curl -s -u 用户:密码 "$REALM?service=$SERVICE&scope=repository:dsh-agent/<组件>:pull"` 换 bearer，
+最后 `curl -s -H "Authorization: Bearer $TOK" https://$ACR/v2/dsh-agent/<组件>/tags/list`；密码经 stdin/600 临时文件即用即删。
+（亦可用 `docker manifest inspect $ACR/dsh-agent/<组件>:v<N>` 逐号探测，凭据取自 VM docker config。）
+
 拉取 → retag → push 30002（或 k3s ctr import）：
 ```bash
 ACR=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
-TAG=<commit前8位>-<构建号>
+TAG=v<构建号>   # r11 实测形态；retag 到 30002 时建议加来源前缀，如 24-gitee-<N>
 # 注意：30002 侧历史仓库名 engine-bridge 为 dsh-engine-bridge，retag 按现网名
 for pair in "platform-core:platform-core" "engine-bridge:dsh-engine-bridge" "portal:portal"; do
   c=${pair%%:*}; local_name=${pair##*:}
@@ -83,7 +89,8 @@ for pair in "platform-core:platform-core" "engine-bridge:dsh-engine-bridge" "por
   # k3s 直接导入备选：docker save "$ACR/dsh-agent/$c:$TAG" | sudo k3s ctr images import -
 done
 ```
-取证要求：`Login Succeeded` 行与三镜像 digest 落 `logs/`（不含任何凭据）；随后按上文 `kubectl set image` 步骤滚动并验证 30180。
+取证要求：`Login Succeeded` 行与镜像 digest 落 `logs/`（不含任何凭据）；随后按上文 `kubectl set image` 步骤滚动并验证 30180。
+演练实录：`logs/24-gitee-go-delivery-drill.log`（2026-12-02 ① 收尾演练：login→tag 查询→pull/retag/push 30002→set image→rollout→30180 health→聊天页截图）。
 
 ## 首跑后密码泄漏核验（24c 插单新增 · 组织方触发首跑后立即执行）
 背景：组织方实证 Gitee Go 控制台仅有「通用变量」，无独立加密变量入口；官方文档（参数设置/高级设置/镜像构建插件页）均未承诺通用变量在构建日志中脱敏。
