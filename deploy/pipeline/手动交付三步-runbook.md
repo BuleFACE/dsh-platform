@@ -60,7 +60,9 @@ curl -sS -m 8 -o /dev/null -w "PORTAL_HEALTH_HTTP=%{http_code}\n" http://192.168
 `kubectl -n dsh23 rollout undo deployment/<name>`（registry 保留旧 tag 即可回退）；或 `kubectl set image` 指回旧 TAG。
 
 ## ACR 登录取证与拉取（24b 新增 · Gitee Go build@docker 首跑成功后执行）
-前置：① ACR 个人版已建三个私有仓库 `dsh-agent/platform-core`、`dsh-agent/engine-bridge`、`dsh-agent/portal`；② Gitee Go 控制台已配加密变量 `DOCKER_REGISTRY`（=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com）、`DOCKER_USERNAME`（=buleface）、`DOCKER_PASSWORD`（组织方自填 ACR 固定密码）；③ 流水线首跑成功并回传三镜像引用（tag 形如 `<commit前8位>-<构建号>`）。
+前置：① ACR 个人版已建三个私有仓库 `dsh-agent/platform-core`、`dsh-agent/engine-bridge`、`dsh-agent/portal`
+（r10 口径：云流水线仅构 platform-core/engine-bridge 两镜像；portal 步骤因嵌套仓源码不在主仓已撤，
+portal 镜像继续 VM 本地构建推 30002，故下述拉取循环的 portal 对跳过 ACR、直接用 30002 本地产物）；② Gitee Go 控制台已配加密变量 `DOCKER_REGISTRY`（=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com）、`DOCKER_USERNAME`（=buleface）、`DOCKER_PASSWORD`（组织方自填 ACR 固定密码）；③ 流水线首跑成功并回传三镜像引用（tag 形如 `<commit前8位>-<构建号>`）。
 
 VM 侧登录（凭据只 source 自仓外 creds.env，`--password-stdin`，不落命令行/shell 历史/日志）：
 ```bash
