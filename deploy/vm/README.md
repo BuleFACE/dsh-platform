@@ -1,0 +1,128 @@
+# 26 批 · VM 自动同步器与回滚（deploy/vm）
+
+"push 即更新"闭环的下半段：云上构建出镜像入 ACR 后，测试 VM 定时拉取、滚动更新、失败自动回滚。
+只覆盖 dsh23 三个业务 Deployment：`platform-core` / `engine-bridge` / `portal`；
+**不碰** mongo / nats / postgres / minio 等中间件，也不碰本范围外的任何 Deployment。
+
+## 1. 文件清单与安装位
+
+| 仓内文件 | VM 安装位 | 作用 |
+|---|---|---|
+| `state.lib.sh` | `~/dsh-sync/state.lib.sh` | 共享库：组件映射、state.json 读写、ACR tag 发现、目标解析 |
+| `dsh-sync.sh` | `~/dsh-sync.sh` | 同步器主脚本，timer 触发；幂等、防重入、失败不炸现场 |
+| `dsh-update.sh` | `~/dsh-update.sh` | 单组件更新（ACR pull → retag 30002 → set image → rollout → 健康检查），失败自动 undo |
+| `dsh-rollback.sh` | `~/dsh-rollback.sh` | 手工回滚：退回上一成功 tag、指定 vN、或指定 30002 镜像 |
+| `dsh-sync.service` | `/etc/systemd/system/dsh-sync.service` | oneshot 服务单元 |
+| `dsh-sync.timer` | `/etc/systemd/system/dsh-sync.timer` | 每 2 分钟触发一次 |
+
+运行目录 `~/dsh-sync/`：`state.json`（契约台账）、`previous.json`（上一成功 tag 内部台账）、
+`targets.env`（可选钉住/覆盖）、`lock`（flock 锁文件）。
+
+## 2. 组件映射（注意仓库名不对称）
+
+| state.json key | ACR 仓库 `dsh-agent/…` | 30002 仓库 `myapps/…` | Deployment | 主容器 | init 容器 |
+|---|---|---|---|---|---|
+| `platform-core` | `platform-core` | `platform-core` | `platform-core` | `platform-core` | `ensure-nats-stream` |
+| `engine-bridge` | `engine-bridge` | `dsh-engine-bridge` | `engine-bridge` | `engine-bridge` | —（`ark-shim` 侧车不动） |
+| `portal` | `portal` | `portal` | `portal` | `portal` | — |
+
+ACR 域名常量在 `state.lib.sh`：`crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com`；
+凭据取自 VM `~/.dsh-secrets/acr.env`（仅 `ACR_USERNAME` / `ACR_PASSWORD`，无 `ACR_REGISTRY` 变量）。
+
+## 3. state.json 契约（结构不许改）
+
+```json
+{
+  "pinned": {"platform-core": "v12", "engine-bridge": "v12", "portal": "v3"},
+  "updatedAt": "2026-12-02T23:59:59+08:00",
+  "lastResult": "ok|failed",
+  "lastError": "...",
+  "history": [{"tag": "v12", "at": "2026-12-02T23:59:59+08:00", "result": "ok"}]
+}
+```
+
+- `pinned`：各组件当前钉住的 tag；首次运行按现网 Deployment 镜像自动种子初始化。
+- `history`：最近 30 条事件（成功/失败）；`previous.json` 为内部台账，不在此契约内。
+- 失败 undo 后：`pinned[comp]` 回退到上一个成功 tag，`lastResult=failed`，`lastError` 记原因。
+
+## 4. 目标 tag 解析顺序
+
+1. 命令行覆盖：`dsh-sync.sh platform-core:v17 portal:v3`（演练/应急）。
+2. `~/dsh-sync/targets.env`：
+   - `platform-core=hold` —— 钉住不升级，保持现网；
+   - `platform-core=v17` —— 钉到指定 tag；
+   - 不写该行 —— 从 ACR 发现最新 `v<N>`。
+3. ACR 发现：token 换票后 `tags/list`，过滤 `^v[0-9]+$` 取最大序号。
+
+## 5. 安装 / 启用
+
+```bash
+# 1) 拷脚本（仓内 deploy/vm/ → VM）
+mkdir -p ~/dsh-sync
+# state.lib.sh → ~/dsh-sync/state.lib.sh
+# dsh-sync.sh / dsh-update.sh / dsh-rollback.sh → ~/
+chmod 700 ~/dsh-update.sh ~/dsh-rollback.sh ~/dsh-sync.sh ~/dsh-sync/state.lib.sh
+
+# 2) 装 systemd 单元（sudo）
+sudo cp deploy/vm/dsh-sync.service /etc/systemd/system/
+sudo cp deploy/vm/dsh-sync.timer   /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now dsh-sync.timer
+
+# 3) 核对
+systemctl list-timers dsh-sync.timer
+systemctl status dsh-sync.timer dsh-sync.service
+```
+
+## 6. 日常命令
+
+```bash
+# 手工跑一轮（不经过 timer）
+~/dsh-sync.sh
+
+# 看本轮完整日志
+journalctl -u dsh-sync.service -n 100 --no-pager
+journalctl -u dsh-sync.service -f
+
+# 看台账
+cat ~/dsh-sync/state.json
+
+# 手工回滚
+~/dsh-rollback.sh portal                 # 退回上一成功 tag
+~/dsh-rollback.sh portal v3              # 指定 ACR vN（走 pull 全链路）
+~/dsh-rollback.sh portal 25-hist-20261202 # 指定 30002 后缀
+~/dsh-rollback.sh portal 192.168.66.10:30002/myapps/portal:25-gitee-v3
+
+# 现网镜像核对
+kubectl -n dsh23 get deploy -o wide
+kubectl -n dsh23 get deploy platform-core -o \
+  jsonpath='{range .spec.template.spec.containers[*]}{.name}={.image}{"\n"}{end}'
+```
+
+## 7. 关键行为口径
+
+- **幂等**：`pinned` 已等于目标 tag 就跳过，不 `set image`、不重启 Pod（日志 `SKIP_IDEMPOTENT`）。
+- **防重入**：`flock -n` 锁 `~/dsh-sync/lock`；timer 抖动或手工并发时第二个实例直接退出。
+- **ACR 不可达**：网络不通 / 鉴权失败 / 仓库无 vN tag 时，该组件保持现状；不误判升级失败、不 undo、不改 state 的 `lastResult`（日志 `DISCOVERY_FAIL`）。
+- **失败回滚**：rollout 超时或 30180 `/health` 非 200 → 自动 `rollout undo`，等回滚就绪，`pinned` 回退上一成功 tag，记 `lastResult=failed`。
+- **变更前失败**：登录 / pull / push 30002 阶段失败时现场尚未改动，不 undo，只记失败。
+- **进程退出码**：同步器恒 `exit 0`；单组件失败以 `state.json.lastResult=failed` + journal 为准，避免 oneshot 单元反复失败刷屏。
+
+## 8. 排障
+
+| 现象 | 排查 |
+|---|---|
+| timer 没跑 | `systemctl list-timers` 看下次触发；`systemctl status dsh-sync.timer`；`journalctl -u dsh-sync.service` |
+| 一直 `DISCOVERY_FAIL` | VM 到 ACR 连通性（`curl -m8 -I https://crpi-…/v2/`）；`acr.env` 凭据是否失效；`docker login` 手工验证 |
+| `LOGIN_FAIL` | 同上报；凭据轮换后同步更新 `~/.dsh-secrets/acr.env`（600，勿入库） |
+| 升级后 Pod 不就绪 | `kubectl -n dsh23 describe deploy/<comp>`；`kubectl -n dsh23 logs -l <comp>`；脚本应已自动 undo，核对 `state.json` |
+| 回滚镜像找不到 | `docker images | grep <repo>`；30002 旧 tag 须仍在镜像库（镜像保留策略见 pipeline runbook） |
+| state.json 疑似损坏 | 备份后删除 `state.json`，下一轮按现网镜像重新种子初始化；`previous.json` 可一并重建 |
+
+## 9. 遗留风险
+
+- **ACR 凭据失效**：个人版固定密码轮换后未同步 `acr.env`，发现阶段全部跳过；表现为现网停留在旧 tag，不会误升级。
+- **timer 抖动**：`OnUnitActiveSec=2min` + `AccuracySec=15s`，单轮脚本耗时若超过 2 分钟，靠 flock 挡重入，第二轮顺延。
+- **rollout 超时**：300s 超时即判失败并 undo；大镜像（portal ~1.7–3.3GB）首次拉取可能逼近阈值，必要时调大 `dsh-update.sh` 内 `--timeout`。
+- **state.json 并发写**：sync / rollback / update 共用同一锁文件做互斥；跨进程极端并发下 python 原子写（tmp + rename）兜底，但多消费者同时读旧值不在本批保证范围内。
+- **未验收 tag 直上**：当前发现口径取 ACR 最新 vN；钉住/审批门由 `targets.env=hold` 或指定 tag 承担，正式验收流的审批清单门留待后续批次。

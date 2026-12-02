@@ -1,0 +1,12 @@
+[Unit]
+Description=Run DSH VM auto image sync every 2 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=2min
+AccuracySec=15s
+Persistent=false
+Unit=dsh-sync.service
+
+[Install]
+WantedBy=timers.target
