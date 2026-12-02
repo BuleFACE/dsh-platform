@@ -1,19 +1,23 @@
-# 24 批 · Gitee Go 正式流水线 v7（r4 修复令 2026-12-02）
+# 24 批 · Gitee Go 正式流水线 v8（r8 修复令 2026-12-02：certificate 引用落地）
+# 组织方已在 Gitee 凭证管理建 Docker 仓库凭证 aliyun-harbor（server=ACR 地址、账号 buleface、密码=固定密码，均只存 Gitee 凭证库）；
+#   三步骤以 certificate: aliyun-harbor 引用，删除 repository/username/password 字段
+#   （r6 日志实证 repository 被忽略、地址以 {{CERTIFICATION.${CERTIFICATE}.server}} 拼装）。
+#   风险预披露：若凭证内 server 非 crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com 或凭证类型选错，
+#   推送将报连接/鉴权错，届时凭报错再修。
+# 保留字段：tag=dsh-agent/<组件>:v${GITEE_PIPELINE_BUILD_NUMBER}、dockerfile、isCache:false、name/displayName。
 # r3 实因：① 云端 buildkit 拉 docker.io 超时（Docker Hub 被阻）→ 三 Dockerfile FROM 换
 #   docker.m.daocloud.io/library/node:24-bookworm-slim（多阶段两处均改）。
 #   披露：DaoCloud 公共镜像仅为受控窗口过渡；后续改 ACR 自存基础镜像（需解决私有仓拉取鉴权）后再回落。
-#   ② 配方变量 ${DOCKER_REGISTRY} 在插件 repository 字段不替换（{{CERTIFICATION…}} 原样进 buildctl）→
-#   repository 硬编码 ACR 地址（非敏感）；username/password 仍用通用变量（r4 若报鉴权错＝变量不生效，r5 转
-#   certificate 凭证形态，草稿已备：.tmp/scaffold-progress-20261201/drafts/dsh-build-candidates-24d.yml 候选 A）。
+#   ② 演进：r4 曾硬编码 repository → r6 实证 repository 被忽略 → r8 改 certificate 凭证引用（见上）；
+#   通用变量 DOCKER_* 在 yml 已无引用（控制台可保留备用或删除）。
 # r2/r3 已证字段映射：tag→DOCKER_IMAGE_TAG、dockerfile→DOCKERFILE_PATH 正常；imageName/imageTag/dockerfilePath 已删。
-# 镜像地址组合口径：{repository}/{tag} → crpi-…aliyuncs.com/dsh-agent/<组件>:v<构建号>，三步骤 tag 互异不碰撞。
-# 凭据纪律：username/password 引用通用变量 DOCKER_USERNAME/DOCKER_PASSWORD；yml 内零凭据。
-#   官方文档未承诺通用变量日志脱敏 → 首跑后按 deploy/pipeline/手动交付三步-runbook.md「首跑后密码泄漏核验」执行。
+# 镜像地址组合口径：{CERTIFICATION server}/{tag} → crpi-…aliyuncs.com/dsh-agent/<组件>:v<构建号>，三步骤 tag 互异不碰撞。
+# 凭据纪律：凭据仅存 Gitee 凭证库（aliyun-harbor）；yml 零凭据；首跑后仍按 runbook「首跑后密码泄漏核验」检查构建日志。
 # tag 口径：v${GITEE_PIPELINE_BUILD_NUMBER}（构建号全局唯一；子串插值在插件字段不可用，已弃）。
 # ENV_CLEAN 断言已烤进三个 Dockerfile 构建期（RUN test ! -e …，失败即构建失败），与 yml 形态无关。
 version: '1.0'
 name: dsh-image-build
-displayName: DSH 三组件镜像构建（build@docker 2021 官方字段形态 · ACR 三仓库）
+displayName: DSH 三组件镜像构建（build@docker · certificate 凭证引用形态 · ACR 三仓库）
 stages:
   - name: stage-build-images
     displayName: 构建并推送三组件镜像
@@ -24,9 +28,7 @@ stages:
       - step: build@docker
         name: build_platform_core
         displayName: platform-core 镜像
-        repository: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
-        username: ${DOCKER_USERNAME}
-        password: ${DOCKER_PASSWORD}
+        certificate: aliyun-harbor
         tag: dsh-agent/platform-core:v${GITEE_PIPELINE_BUILD_NUMBER}
         dockerfile: ./deploy/docker/platform-core.Dockerfile
         isCache: false
@@ -36,9 +38,7 @@ stages:
       - step: build@docker
         name: build_engine_bridge
         displayName: engine-bridge 镜像
-        repository: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
-        username: ${DOCKER_USERNAME}
-        password: ${DOCKER_PASSWORD}
+        certificate: aliyun-harbor
         tag: dsh-agent/engine-bridge:v${GITEE_PIPELINE_BUILD_NUMBER}
         dockerfile: ./deploy/docker/engine-bridge.Dockerfile
         isCache: false
@@ -48,9 +48,7 @@ stages:
       - step: build@docker
         name: build_portal
         displayName: portal 镜像
-        repository: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
-        username: ${DOCKER_USERNAME}
-        password: ${DOCKER_PASSWORD}
+        certificate: aliyun-harbor
         tag: dsh-agent/portal:v${GITEE_PIPELINE_BUILD_NUMBER}
         dockerfile: ./deploy/docker/portal.Dockerfile
         isCache: false
