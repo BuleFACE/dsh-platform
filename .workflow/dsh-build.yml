@@ -17,7 +17,14 @@
 # ENV_CLEAN 断言已烤进三个 Dockerfile 构建期（RUN test ! -e …，失败即构建失败），与 yml 形态无关。
 version: '1.0'
 name: dsh-image-build
-displayName: DSH 三组件镜像构建（build@docker · certificate 凭证引用形态 · ACR 三仓库）
+displayName: DSH 组件镜像构建（云构 platform-core/engine-bridge · certificate 凭证引用 · ACR）
+# r10 追加（组织方令）：推送即触发，仅精确匹配 feat/dsh-admin-desktop（官方触发事件文档 push.branches.precise 语法）；
+#   阶段内 trigger: manual 保留，若与 push 触发器冲突以 push 生效为准并观察。
+triggers:
+  push:
+    branches:
+      precise:
+        - feat/dsh-admin-desktop
 stages:
   - name: stage-build-images
     displayName: 构建并推送三组件镜像
