@@ -34,6 +34,11 @@ spec:
             - { name: DSH_BIN, value: "node" }
             - { name: DSH_BIN_ARGS, value: "/app-runtime/dsh/lib/bin.js" }
             - { name: DSH_BRIDGE_PASSTHROUGH_ENV, value: "DEEPSEEK_API_KEY,DEEPSEEK_BASE_URL" }
+            # 24b：dsh profile home（cordis.patch.yml 指向 deepseek-official + ARK 模型名，经垫片转 OpenAI 协议）；
+            # 桥侧 buildChildEnv 将 DSH_PRESET_HOME 注入子进程 DSH_HOME，缺省回落 /opt/dsh 默认 profile 会丢模型配置
+            - { name: DSH_PRESET_HOME, value: "/app-dsh-home" }
+            - { name: DSH_PRESET_PROFILE, value: "headless" }
+            - { name: DSH_PRESET_ENABLED, value: "true" }
             # 垫片在同 Pod sidecar，loopback 直达；DEEPSEEK_* 为闭包 provider 读取键
             - { name: DEEPSEEK_BASE_URL, value: "http://127.0.0.1:3901" }
             - name: DOUBAO_API_KEY
@@ -45,6 +50,8 @@ spec:
           volumeMounts:
             - { name: dsh-runtime, mountPath: /app-runtime/dsh, readOnly: true }
             - { name: workspace, mountPath: /workspace }
+            # dsh-home 需可写：dsh 在 DSH_HOME 下写 sessions/storages
+            - { name: dsh-home, mountPath: /app-dsh-home }
         - name: ark-shim
           image: node:24-bookworm-slim
           command: ["node", "/shim/ark-messages-shim.mjs"]
@@ -61,6 +68,8 @@ spec:
           hostPath: { path: /home/raticat/dsh23-runtime/runtime/dsh, type: Directory }
         - name: workspace
           emptyDir: {}
+        - name: dsh-home
+          hostPath: { path: /home/raticat/dsh23-runtime/dsh-home-24, type: Directory }
         - name: shim-script
           hostPath: { path: /home/raticat/dsh23-src/deploy/docker, type: Directory }
 ---
