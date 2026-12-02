@@ -38,6 +38,8 @@ export interface WarmpoolDeploymentSpec {
   cpuLimit: string;
   memoryLimit: string;
   secretName: string;
+  /** 桥出站归档：platform-core 内部端点基址（字面值 env，空串由桥回落 NOOP）。 */
+  archivePlatformUrl: string;
 }
 
 export interface K8sClient {

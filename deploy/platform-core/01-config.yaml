@@ -63,3 +63,14 @@ data:
   # ---- 会话/并发基线（与 config/base.yaml 对齐，生产按容量规划覆盖）----
   DSH__SCHEDULER__SESSIONPOD__MAXSESSIONSPERUSER: "4"
   DSH__SCHEDULER__SESSIONPOD__GLOBALMAXSESSIONS: "8"
+
+  # ---- C7：NATS 只读投影 → AG-UI SSE（序3 部署物料）----
+  # 默认关闭；启用口径见 deploy/overlays/c7-enabled.yaml（overlay 翻 enabled=true 并注入令牌/orgId）。
+  # enabled=true 时 config.loader 强制要求 internalToken（Secret）+ orgId 非空，否则 fail-fast。
+  DSH__C7__ENABLED: "false"
+  # 可信单租户映射（非敏感）：C7 投影的 org 上下文，启用时必填；占位由 overlay 替换。
+  DSH__C7__ORGID: "__C7_ORG_ID__"
+  # NATS JetStream 连接（与 engine-bridge 发布端同一实例）；集群内 DNS 占位由 overlay 替换。
+  DSH__C7__NATS__URL: "nats://__NATS_SERVICE__:4222"
+  DSH__C7__NATS__STREAM: "DSH_SESSIONS"
+  DSH__C7__NATS__SUBJECTPREFIX: "dsh.session"

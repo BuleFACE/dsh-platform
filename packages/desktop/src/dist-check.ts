@@ -12,6 +12,8 @@ export const REQUIRED_DIST_MODULES = [
   'config.js',
   'health.js',
   'core-manager.js',
+  'local-engine-env.js',
+  'local-engine-manager.js',
   'status-view.js',
   'wait-page.js',
   'window-options.js',

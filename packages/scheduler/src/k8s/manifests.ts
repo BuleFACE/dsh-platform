@@ -63,6 +63,23 @@ export function deploymentManifest(namespace: string, spec: WarmpoolDeploymentSp
                     secretKeyRef: { name: spec.secretName, key: 'doubaoApiKey', optional: true },
                   },
                 },
+                // 桥出站归档：platform-core 内部端点基址（配置字面值，非敏感，不进 Secret）。
+                // 为空时仍生成空值 env 项，桥侧自检缺失项后回落 NOOP，不清空清单结构。
+                { name: 'DSH_ARCHIVE_PLATFORM_URL', value: spec.archivePlatformUrl },
+                // 桥内部端点令牌 / 桥出站归档令牌：与 platform-core Secret 同值对齐（见 deploy/README §3.5/§3.6）。
+                {
+                  name: 'DSH_INTERNAL_TOKEN',
+                  valueFrom: {
+                    secretKeyRef: { name: spec.secretName, key: 'internalToken', optional: true },
+                  },
+                },
+                // 桥侧 MCP 片段验签密钥。
+                {
+                  name: 'DSH_MCP_HMAC_SECRET',
+                  valueFrom: {
+                    secretKeyRef: { name: spec.secretName, key: 'mcpHmacSecret', optional: true },
+                  },
+                },
               ],
             },
           ],

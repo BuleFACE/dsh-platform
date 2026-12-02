@@ -14,8 +14,8 @@ import { createBridgeStreamState, normalizeBridgeEvent } from './bridge-events.j
  * 或引入预设专有事件类型，本用例立即失败。
  */
 const REAL_PRESET_TURN_NDJSON = [
-  '{"type":"bridge.session","sessionId":"preset-e2e-1","cwd":"D:\\\\DoubaoRepo\\\\DSH产品化重构\\\\.tmp\\\\scaffold-progress-20261201\\\\trial\\\\preset-probe\\\\ws\\\\preset-e2e-1","runId":"run_1ed16d31-7186-49ab-ab93-2235be0bd03f","turnId":"turn_d0282258-c1c5-48cf-be47-234c700e0dc3"}',
-  '{"type":"session","sessionId":"preset-e2e-1","cwd":"D:\\\\DoubaoRepo\\\\DSH产品化重构\\\\.tmp\\\\scaffold-progress-20261201\\\\trial\\\\preset-probe\\\\ws\\\\preset-e2e-1"}',
+  '{"type":"bridge.session","sessionId":"preset-e2e-1","cwd":"D:\\\\DoubaoRepo\\\\DSH Agent\\\\.tmp\\\\scaffold-progress-20261201\\\\trial\\\\preset-probe\\\\ws\\\\preset-e2e-1","runId":"run_1ed16d31-7186-49ab-ab93-2235be0bd03f","turnId":"turn_d0282258-c1c5-48cf-be47-234c700e0dc3"}',
+  '{"type":"session","sessionId":"preset-e2e-1","cwd":"D:\\\\DoubaoRepo\\\\DSH Agent\\\\.tmp\\\\scaffold-progress-20261201\\\\trial\\\\preset-probe\\\\ws\\\\preset-e2e-1"}',
   '{"type":"status","phase":"turn_start","turn":3}',
   '{"type":"status","phase":"step_start","turn":3,"step":1}',
   '{"type":"text","text":"[preset-turn-stub] history=9 echo: \\"第三轮：中文保真校验——请原样回声这句中文，并说明你记得的历史消息数\\""}',

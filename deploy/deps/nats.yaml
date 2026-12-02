@@ -1,0 +1,106 @@
+# NATS JetStream：canonical 事件总线（DSH_SESSIONS 流）+ 会话头 KV（dsh_session_headers）。
+# 序3 部署物料补全：C7（platform-core 只读投影）与 engine-bridge（DSH_EVENT_STORE=nats 发布）共用本实例。
+#
+# 真相源与流创建口径：
+#   - DSH_SESSIONS 流由 engine-bridge 的 nats-transport 在启动时 get-or-create
+#     （packages/engine-bridge/src/events/nats-transport.ts:158-178：streams.info→404 时 streams.add，
+#      file storage + Limits retention + duplicate_window）；platform-core C7 只读 streams.info，不建流。
+#   - 因此本清单只提供「启用了 JetStream 的 NATS server + 持久存储」，不在清单内预建流；
+#     首个 bridge 实例上线即自动建流。多副本 bridge 并发建流由 nats-transport 的 404 兜底处理。
+#
+# 可选模板：内网已有共享 NATS 集群时外置，不 apply 本文件，改由 overlay 注入 NATS_URL（见 README.md）。
+# 镜像占位：__REGISTRY__/__NAMESPACE__/nats:__IMAGE_TAG__（内网 Harbor 中镜像化的官方 nats:2.10.x）。
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nats
+  namespace: dsh-deps
+  labels:
+    dsh/app: nats
+spec:
+  serviceName: nats
+  replicas: 1
+  selector:
+    matchLabels:
+      dsh/app: nats
+  template:
+    metadata:
+      labels:
+        dsh/app: nats
+    spec:
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: nats
+          image: "__REGISTRY__/__NAMESPACE__/nats:__IMAGE_TAG__"
+          imagePullPolicy: IfNotPresent
+          # 启用 JetStream（-js）+ file 存储（--store_dir）+ 监控端口（--http_port 8222，提供 /healthz）。
+          args:
+            - "-js"
+            - "--store_dir"
+            - "/data/jetstream"
+            - "--http_port"
+            - "8222"
+          ports:
+            - containerPort: 4222
+              name: client
+            - containerPort: 8222
+              name: monitor
+          volumeMounts:
+            - name: data
+              mountPath: /data/jetstream
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8222
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8222
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          dsh/app: nats
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            # JetStream file store：按事件保留窗口与吞吐规划；DSH_SESSIONS 为 Limits 保留策略。
+            storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nats
+  namespace: dsh-deps
+  labels:
+    dsh/app: nats
+spec:
+  type: ClusterIP
+  selector:
+    dsh/app: nats
+  ports:
+    - name: client
+      port: 4222
+      targetPort: 4222
+      protocol: TCP
+    - name: monitor
+      port: 8222
+      targetPort: 8222
+      protocol: TCP

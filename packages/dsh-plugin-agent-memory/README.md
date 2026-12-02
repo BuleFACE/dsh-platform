@@ -125,7 +125,7 @@ node --input-type=module -e "import { loadConfig } from './src/shared/config/ind
 
 ```powershell
 # Node 24（仓库默认）
-node D:\DoubaoRepo\DSH产品化重构\node_modules\vitest\vitest.mjs run --no-file-parallelism
+node D:\DoubaoRepo\DSHAgent\node_modules\vitest\vitest.mjs run --no-file-parallelism
 
 # 或在包内 pnpm 可用时
 pnpm test

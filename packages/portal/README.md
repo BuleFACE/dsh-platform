@@ -18,5 +18,5 @@
 
 ## 与其它包的关系
 
-- `portal` 的 custom endpoint → `platform-core` 的 `/v1`（OpenAI facade）→ `@dsh/shared` 的 `EngineAdapter` → DSH headless 引擎。
+- `portal` 的 custom endpoint → `platform-core` 的 `/v1`（OpenAI facade）→ `@dsh/shared` 的 `EngineAdapter` → DSH 执行引擎。
 - 门户自身的多用户体系（RBAC / 管理面板 / Agent 市场）由 LibreChat 原生能力承担，平台不重复实现。

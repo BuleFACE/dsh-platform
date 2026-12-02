@@ -12,6 +12,22 @@ describe('环境变量覆盖（snake_case 段名 → camelCase）', () => {
     expect(out.k8s.externalHost).toBe('10.0.0.9');
   });
 
+  it('DSH__SCHEDULER__K8S__ARCHIVEPLATFORMURL 映射到 k8s.archivePlatformUrl（SCHEDULER 前缀别名剥离）', () => {
+    const cfg = makeConfig();
+    const out = applyEnvOverrides(cfg, {
+      DSH__SCHEDULER__K8S__ARCHIVEPLATFORMURL: 'http://platform-core.dsh-platform:3100',
+    });
+    expect(out.k8s.archivePlatformUrl).toBe('http://platform-core.dsh-platform:3100');
+  });
+
+  it('DSH__K8S__ARCHIVE_PLATFORM_URL 别名同样映射到 k8s.archivePlatformUrl', () => {
+    const cfg = makeConfig();
+    const out = applyEnvOverrides(cfg, {
+      DSH__K8S__ARCHIVE_PLATFORM_URL: 'http://platform-core.dsh-platform:3100',
+    });
+    expect(out.k8s.archivePlatformUrl).toBe('http://platform-core.dsh-platform:3100');
+  });
+
   it('DSH__SESSION_POD__IDLE_TTL_SECONDS 映射到 sessionPod.idleTtlSeconds', () => {
     const cfg = makeConfig();
     const out = applyEnvOverrides(cfg, { DSH__SESSION_POD__IDLE_TTL_SECONDS: '45' });
@@ -95,6 +111,7 @@ describe('M2.5 阈值外置默认值落盘', () => {
     expect(cfg.k8s.probeConcurrency).toBe(1);
     expect(cfg.k8s.apiTimeoutMs).toBe(5000);
     expect(cfg.k8s.kubectlTimeoutMs).toBe(180_000);
+    expect(cfg.k8s.archivePlatformUrl).toBe('');
     expect(cfg.http.maxBodyBytes).toBe(1 << 20);
     expect(cfg.autoscaler.enabled).toBe(true);
     expect(cfg.autoscaler.scaleUpStep).toBe(2);

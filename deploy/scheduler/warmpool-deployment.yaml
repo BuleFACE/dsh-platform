@@ -42,29 +42,45 @@ spec:
           ports:
             - containerPort: 8100
           env:
-            # 模型提供方凭据；既有代码契约（调度器生成清单已注入，optional: true）。
+            # 模型提供方凭据；调度器生成清单已注入（optional: true）。
             - name: DOUBAO_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: dsh-engine-secret
                   key: doubaoApiKey
                   optional: true
-            # 桥内部端点令牌 / 桥侧 MCP 验签密钥；部署快照按目标基线声明。
-            # 注意：调度器代码生成的暖池清单（packages/scheduler/src/k8s/manifests.ts）当前
-            # 仅注入 DOUBAO_API_KEY；这两个 env 接线属代码后续项（见回执待办），未接线前
-            # 桥内部端点 401 / MCP 链不启用，不影响主 turn 链路。
+            # 桥出站归档：platform-core 内部端点基址（非敏感字面值，不进 Secret）。
+            # 占位 ${ARCHIVE_PLATFORM_URL}，由 scheduler-config ConfigMap / overlay 注入
+            # （形如 http://platform-core.dsh-platform:3100）；为空时桥归档钩子回落 NOOP。
+            - name: DSH_ARCHIVE_PLATFORM_URL
+              value: "${ARCHIVE_PLATFORM_URL}"
+            # 桥内部端点令牌 / 桥出站归档令牌（与 platform-core Secret archive-internal-token 同值对齐）；
+            # 调度器生成清单已注入（optional: true），对齐方案见 deploy/README.md §3.5/§3.6。
             - name: DSH_INTERNAL_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: dsh-engine-secret
                   key: internalToken
                   optional: true
+            # 桥侧 MCP 片段验签密钥（与 platform-core Secret mcp-fragment-hmac-secret 同值对齐）。
             - name: DSH_MCP_HMAC_SECRET
               valueFrom:
                 secretKeyRef:
                   name: dsh-engine-secret
                   key: mcpHmacSecret
                   optional: true
+            # ---- canonical 事件总线（序3 部署物料）：DSH_EVENT_STORE=nats 时桥经 nats.js 发布到 JetStream ----
+            # 流 DSH_SESSIONS 由桥 nats-transport get-or-create；C7（platform-core）只读消费同一 NATS_URL。
+            # DSH_EVENT_STORE=nats 时 config 强制要求 NATS_URL + DSH_INTERNAL_TOKEN（上方已注入），否则 fail-fast。
+            - name: DSH_EVENT_STORE
+              value: "nats"
+            # NATS_URL 占位由 overlay/envsubst 注入（集群内 DNS，形如 nats://nats.dsh-deps:4222）；禁止写死 IP。
+            - name: NATS_URL
+              value: "${NATS_URL}"
+            - name: DSH_NATS_STREAM
+              value: "DSH_SESSIONS"
+            - name: DSH_NATS_SUBJECT_PREFIX
+              value: "dsh.session"
           volumeMounts:
             - name: workspace
               mountPath: /workspace

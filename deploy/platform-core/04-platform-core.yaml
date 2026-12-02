@@ -128,6 +128,14 @@ spec:
                   name: platform-core-secret
                   key: gateway-param-token
                   optional: true
+            # C7 内部令牌（序3 部署物料）：仅 c7.enabled=true 时生效；optional=true 兼容 C7 关闭的部署。
+            # enabled=true 而令牌为空时由 config.loader fail-fast，不在此处强制（避免 C7-off 部署被卡）。
+            - name: DSH__C7__INTERNALTOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: c7-internal-token
+                  optional: true
           volumeMounts:
             - name: data
               mountPath: /data

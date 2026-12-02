@@ -34,6 +34,7 @@ deploy/  (base：非敏感默认 + 占位，环境中立)
 | `${HARBOR_NAMESPACE}` | 仓库项目/命名空间 | `weknora` | 镜像路径段 |
 | `${IMAGE_TAG}` | 固定版本 tag（语义化版本或构建哈希） | 现场按构建记录填写；**禁止 `latest`** | 镜像 tag 段 |
 | `__EXTERNAL_HOST__` | 调度器 allocate 返回 engineUrl 的对外可达主机/IP | 现场节点/Ingress 地址 | `scheduler-config` `DSH__K8S__EXTERNAL_HOST` |
+| `__ARCHIVE_PLATFORM_URL__` | 桥出站归档访问 platform-core 内部端点的基址 | 集群内 Service DNS，如 `http://platform-core.dsh-platform:3100` | `scheduler-config` `DSH__K8S__ARCHIVE_PLATFORM_URL`（契约别名 `DSH__SCHEDULER__K8S__ARCHIVEPLATFORMURL`） |
 | `__PORTAL_INGRESS_HOST__` | 门户对外入口主机 | 现场 Ingress/NodePort 主机 | `portal-config` `DOMAIN_CLIENT` / `DOMAIN_SERVER` |
 | `__REGISTRY__` / `__NAMESPACE__` / `__IMAGE_TAG__` | platform-core / portal / deps 镜像占位（base 既有口径） | 同上 Harbor / `weknora` / 固定 tag | 对应 Deployment 镜像字段 |
 
@@ -60,7 +61,9 @@ deploy/  (base：非敏感默认 + 占位，环境中立)
 ## 5. 待内网固化项（本轮不做代码改造）
 
 - 生产 Harbor 实际可达性、镜像拉取凭据（如 Harbor 需 pull secret）在集群内复验。
-- 引擎 Pod 桥令牌 / MCP 验签密钥的暖池 env 接线：代码侧清单生成器补 env 引用后，
-  本 overlay 随渲染生效（见回执 `fix-P1-E.md` 待办）。
+- 桥令牌 / MCP 验签密钥 / 归档基址的暖池 env 接线：代码侧清单生成器已补 env 引用
+  （`DSH_INTERNAL_TOKEN`、`DSH_MCP_HMAC_SECRET` 走 Secret，`DSH_ARCHIVE_PLATFORM_URL`
+  走 ConfigMap）；内网待办为两处 Secret 同值对齐（见 `../../README.md` §3.5/§3.6 跨命名空间
+  对齐方案）与归档钩子连通性复验。
 - 多副本选主 / 状态外置（PG）属 backlog，不在本 overlay 范围；上线拓扑口径见
   `../../README.md`「调度器上线拓扑与多副本 backlog（CR-008）」。

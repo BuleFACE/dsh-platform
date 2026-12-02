@@ -69,6 +69,9 @@ spec:
       containers:
         - name: nats
           image: nats:2.10-alpine
+          resources:
+            requests: { ephemeral-storage: 256Mi }
+            limits: { ephemeral-storage: 2Gi }
           args: ["-js", "-sd", "/data", "-p", "4222"]
           ports: [{ containerPort: 4222 }]
           volumeMounts: [{ name: data, mountPath: /data }]
@@ -101,6 +104,9 @@ spec:
       containers:
         - name: mongo
           image: mongo:7
+          resources:
+            requests: { ephemeral-storage: 256Mi }
+            limits: { ephemeral-storage: 2Gi }
           ports: [{ containerPort: 27017 }]
           volumeMounts: [{ name: data, mountPath: /data/db }]
       volumes:
@@ -132,12 +138,18 @@ spec:
       initContainers:
         - name: ensure-nats-stream
           image: 192.168.66.10:30002/myapps/platform-core:23-20261201c
+          resources:
+            requests: { ephemeral-storage: 256Mi }
+            limits: { ephemeral-storage: 2Gi }
           command: ["node", "/app/ensure-nats-stream.mjs"]
           env:
             - { name: NATS_URL, value: "nats://nats:4222" }
       containers:
         - name: platform-core
           image: 192.168.66.10:30002/myapps/platform-core:23-20261201c
+          resources:
+            requests: { ephemeral-storage: 256Mi }
+            limits: { ephemeral-storage: 2Gi }
           ports: [{ containerPort: 3100 }]
           env:
             - { name: DSH_ENV, value: "local" }
@@ -179,6 +191,9 @@ spec:
       containers:
         - name: portal
           image: 192.168.66.10:30002/myapps/portal:23-20261201c
+          resources:
+            requests: { ephemeral-storage: 256Mi }
+            limits: { ephemeral-storage: 2Gi }
           ports: [{ containerPort: 3080 }]
           env:
             - { name: HOST, value: "0.0.0.0" }

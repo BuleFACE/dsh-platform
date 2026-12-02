@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, Menu, dialog } from 'electron';
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { ShellConfig } from './config.js';
 import type { HealthzResult } from './health.js';
@@ -20,8 +21,26 @@ import type { CoreSource, ShellStatus } from './shared.js';
  * 不会带着残缺依赖进 Electron 主进程初始化。
  */
 
-const PACKAGE_DIR = path.resolve(__dirname, '..');
+/**
+ * 打包态标识（来自 app.isPackaged）。开发态恒为 false；差异只走“是否打包 + 配置”，
+ * 不设环境分支开关，不硬编码任何开发机绝对路径。
+ */
+const PACKAGED = app.isPackaged;
+/**
+ * 应用目录：打包态取 asar 内根目录（app.getAppPath()），不再从仓库上溯得 repoRoot；
+ * 开发态保持现状：__dirname 上一级（packages/desktop）。
+ */
+const PACKAGE_DIR = PACKAGED ? app.getAppPath() : path.resolve(__dirname, '..');
 const PROBE_TIMEOUT_MS = 3000;
+
+/** 用户目录解析（打包态日志/状态落这里）；getPath 异常时退到系统临时目录，不阻断致命兜底。 */
+function resolveUserDataDir(): string {
+  try {
+    return app.getPath('userData');
+  } catch {
+    return path.join(os.tmpdir(), 'DSH');
+  }
+}
 
 /**
  * 管道断开防护（必须在任何日志写入之前生效）：
@@ -38,6 +57,8 @@ const REQUIRED_DIST_MODULES = [
   'config.js',
   'health.js',
   'core-manager.js',
+  'local-engine-env.js',
+  'local-engine-manager.js',
   'status-view.js',
   'wait-page.js',
   'window-options.js',
@@ -55,6 +76,7 @@ interface InternalModules {
   probeHealthz: typeof import('./health.js').probeHealthz;
   isCoreReady: typeof import('./health.js').isCoreReady;
   CoreProcessManager: typeof import('./core-manager.js').CoreProcessManager;
+  LocalEngineManager: typeof import('./local-engine-manager.js').LocalEngineManager;
   buildStatus: typeof import('./status-view.js').buildStatus;
   waitPageUrl: typeof import('./wait-page.js').waitPageUrl;
   buildWindowOptions: typeof import('./window-options.js').buildWindowOptions;
@@ -64,10 +86,12 @@ interface InternalModules {
 }
 
 type CoreProcessManager = import('./core-manager.js').CoreProcessManager;
+type LocalEngineManager = import('./local-engine-manager.js').LocalEngineManager;
 type ShellLogger = import('./logger.js').ShellLogger;
 
-/** 早期错误日志（配置/日志模块初始化之前的崩溃先落这里） */
+/** 早期错误日志（配置/日志模块初始化之前的崩溃先落这里）。打包态落用户目录，开发态落仓库 .tmp。 */
 function earlyLogPath(): string {
+  if (PACKAGED) return path.join(resolveUserDataDir(), 'logs', 'boot-error.log');
   const repoRoot = path.resolve(PACKAGE_DIR, '..', '..');
   return path.join(repoRoot, '.tmp', 'desktop-shell', 'boot-error.log');
 }
@@ -130,16 +154,20 @@ function handleFatal(context: string, err: unknown): void {
   if (dialogEnabled && !fatalDialogShown && !isSmokeRun()) {
     fatalDialogShown = true;
     try {
+      const hint = PACKAGED
+        ? '安装包内不含开发脚本；请把日志文件提交管理员排查。如需改门户/服务地址，可在用户目录放置 desktop.local.env，或设置 DSH_DESKTOP_* 环境变量。'
+        : '若提示“编译产物不完整”，请先用 scripts\\desktop\\start-shell.ps1 启动（脚本会自动完整构建并做产物门禁）。';
       dialog.showErrorBox(
         'DSH 工作台启动失败',
-        `【${context}】${describeError(err)}\n\n日志：${earlyLogPath()}\n\n` +
-          '若提示“编译产物不完整”，请先用 scripts\\desktop\\start-shell.ps1 启动（脚本会自动完整构建并做产物门禁）。',
+        `【${context}】${describeError(err)}\n\n日志：${earlyLogPath()}\n\n${hint}`,
       );
     } catch {
       // 提示失败不阻断兜底：日志已落盘
     }
   }
-  app.exit(1);
+  // 崩溃路径同样先尽力回收本壳自管子进程（旧单 core + 本地整栈），再退出；
+  // 回收失败不阻断退出，外部实例不在托管表内、不受影响。
+  void (controller?.shutdown() ?? Promise.resolve()).finally(() => app.exit(1));
 }
 
 process.on('uncaughtException', (err) => handleFatal('未捕获异常', err));
@@ -154,6 +182,7 @@ function loadInternalModules(): InternalModules {
     probeHealthz: require('./health.js').probeHealthz,
     isCoreReady: require('./health.js').isCoreReady,
     CoreProcessManager: require('./core-manager.js').CoreProcessManager,
+    LocalEngineManager: require('./local-engine-manager.js').LocalEngineManager,
     buildStatus: require('./status-view.js').buildStatus,
     waitPageUrl: require('./wait-page.js').waitPageUrl,
     buildWindowOptions: require('./window-options.js').buildWindowOptions,
@@ -167,6 +196,7 @@ class ShellController {
   private cfg!: ShellConfig;
   private logger!: ShellLogger;
   private manager!: CoreProcessManager;
+  private localManager!: LocalEngineManager;
   private win: BrowserWindow | null = null;
   private source: CoreSource = 'unknown';
   private timer: NodeJS.Timeout | null = null;
@@ -178,10 +208,21 @@ class ShellController {
   /** 懒初始化：配置解析与日志建目录都在 whenReady 的 try 块内完成，避免 ready 前任一抛错变英文对话框。 */
   private init(): void {
     if (!modules) throw new Error('内部模块尚未加载');
-    this.cfg = modules.loadConfig({ packageDir: PACKAGE_DIR, env: process.env, argv: process.argv });
-    const logDir = path.join(this.cfg.coreSpawn.repoRoot, '.tmp', 'desktop-shell');
+    const userDataDir = resolveUserDataDir();
+    this.cfg = modules.loadConfig({
+      packageDir: PACKAGE_DIR,
+      env: process.env,
+      argv: process.argv,
+      packaged: PACKAGED,
+      userDataDir,
+    });
+    // 打包态日志落用户目录；开发态保持现状：仓库 .tmp/desktop-shell。
+    const logDir = PACKAGED
+      ? path.join(this.cfg.userDataDir, 'logs')
+      : path.join(this.cfg.coreSpawn.repoRoot, '.tmp', 'desktop-shell');
     this.logger = new modules.ShellLogger(path.join(logDir, 'shell.log'));
     this.manager = new modules.CoreProcessManager();
+    this.localManager = new modules.LocalEngineManager();
     fatalLogger = this.logger;
   }
 
@@ -243,7 +284,28 @@ class ShellController {
     const health = await this.probe();
     if (health.reachable) {
       this.source = 'external';
-      this.logger.info('core_external_detected', { coreUrl: this.cfg.coreUrl });
+      this.logger.info('core_external_detected', { coreUrl: this.probeUrl() });
+    } else if (this.cfg.localEngine.enabled) {
+      // 本地形态：bridge + platform-core 整栈由本壳自管；旧的单 coreSpawn 路径不再重复拉起。
+      const outcome = await this.localManager.ensureStarted(
+        this.cfg.localEngine,
+        this.cfg.coreSpawn.repoRoot,
+        this.cfg.coreSpawn.nodePath,
+        health.reachable,
+        this.cfg.readyTimeoutMs,
+        this.logger,
+      );
+      if (outcome.spawned) {
+        this.source = 'owned';
+        this.logger.info('local_engine_owned_spawned', {
+          bridgePid: outcome.bridgePid,
+          platformPid: outcome.platformPid,
+          reason: outcome.reason,
+        });
+      } else {
+        this.source = 'none';
+        this.logger.warn('local_engine_spawn_unavailable', { reason: outcome.reason });
+      }
     } else if (this.cfg.autoStartCore) {
       const outcome = await this.manager.ensureStarted(this.cfg.coreSpawn, health.reachable, this.logger);
       if (outcome.spawned && outcome.pid !== undefined) {
@@ -283,7 +345,7 @@ class ShellController {
           source: this.source,
           timedOut,
           autoStartCore: this.cfg.autoStartCore,
-          ownedPids: this.manager.ownedPids,
+          ownedPids: this.allOwnedPids(),
           elapsedMs: elapsed,
         },
         this.cfg.portalUrl,
@@ -323,8 +385,20 @@ class ShellController {
     if (this.cfg.smoke) this.exitSmoke(status);
   }
 
+  /** 探测目标：本地形态启用时探自管 platform-core 端口；否则沿用既有 coreUrl（外部实例口径不变）。 */
+  private probeUrl(): string {
+    return this.cfg.localEngine.enabled
+      ? `http://${this.cfg.localEngine.host}:${this.cfg.localEngine.platformPort}`
+      : this.cfg.coreUrl;
+  }
+
   private probe(): Promise<HealthzResult> {
-    return modules!.probeHealthz(this.cfg.coreUrl, this.cfg.healthPath, PROBE_TIMEOUT_MS);
+    return modules!.probeHealthz(this.probeUrl(), this.cfg.healthPath, PROBE_TIMEOUT_MS);
+  }
+
+  /** 本壳自管 PID 汇总（旧单 core + 本地整栈）；外部实例不在两个管理器表内。 */
+  private allOwnedPids(): number[] {
+    return [...this.manager.ownedPids, ...this.localManager.ownedPids];
   }
 
   private pushStatus(status: ShellStatus): void {
@@ -341,13 +415,14 @@ class ShellController {
   }
 
   private async stopCore(): Promise<void> {
-    const pids = this.manager.ownedPids;
+    const pids = this.allOwnedPids();
     if (pids.length === 0) {
       this.logger.info('stop_core_skipped', { reason: '无自管子进程；外部实例不由本壳停止' });
       return;
     }
     this.logger.info('stop_core_requested', { pids });
     await this.manager.stopOwned(this.logger);
+    await this.localManager.stopOwned(this.logger);
     this.source = 'none';
     const health = await this.probe();
     const status = modules!.buildStatus(
@@ -384,7 +459,9 @@ class ShellController {
   private exitSmoke(status: ShellStatus): void {
     this.logger.info('smoke_terminal', { phase: status.phase, ownedPids: status.ownedPids });
     setTimeout(() => {
-      void this.manager.stopOwned(this.logger).finally(() => app.exit(0));
+      void this.manager.stopOwned(this.logger)
+        .finally(() => this.localManager.stopOwned(this.logger))
+        .finally(() => app.exit(0));
     }, 800);
   }
 
@@ -397,6 +474,7 @@ class ShellController {
 
   async shutdown(): Promise<void> {
     await this.manager.stopOwned(this.logger);
+    await this.localManager.stopOwned(this.logger);
   }
 }
 

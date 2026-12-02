@@ -1,0 +1,5 @@
+- insert:
+    - id: dsh-plugin-event-seam
+      name: "@dsh/dsh-plugin-event-seam"
+      config:
+        enabled: true

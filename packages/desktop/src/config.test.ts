@@ -105,3 +105,114 @@ describe('loadConfig 三层解析', () => {
     expect(byEnv.smoke).toBe(true);
   });
 });
+
+describe('loadConfig 本地引擎段（localEngine）', () => {
+  it('默认禁用且端口/路径为非冲突兜底值；不配置时行为与现状一致', () => {
+    const dir = makePackageDir({});
+    const cfg = loadConfig({ packageDir: dir, env: {} });
+    expect(cfg.localEngine.enabled).toBe(false);
+    expect(cfg.localEngine.host).toBe('127.0.0.1');
+    expect(cfg.localEngine.bridgePort).toBe(8102);
+    expect(cfg.localEngine.platformPort).toBe(3112);
+    expect(cfg.localEngine.bridgeEntry).toBe('packages/engine-bridge/dist/main.js');
+    expect(cfg.localEngine.platformEntry).toBe('packages/platform-core/dist/main.js');
+    expect(cfg.localEngine.runtimeRoot).toBe('runtime/dsh');
+    expect(cfg.localEngine.workspaceDir).toBe('.tmp/desktop-shell/local-engine/workspace');
+    expect(cfg.localEngine.archiveDir).toBe('.tmp/desktop-shell/local-engine/archive-store');
+    expect(cfg.localEngine.logDir).toBe('.tmp/desktop-shell/local-engine');
+  });
+
+  it('三层优先级：进程 env > 本地 env 文件 > 提交默认文件', () => {
+    const dir = makePackageDir({
+      'config/desktop.default.env':
+        'DSH_DESKTOP_LOCAL_ENGINE_BRIDGE_PORT=8102\nDSH_DESKTOP_LOCAL_ENGINE_PLATFORM_PORT=3112\n',
+      'desktop.local.env': 'DSH_DESKTOP_LOCAL_ENGINE_BRIDGE_PORT=8103\nDSH_DESKTOP_LOCAL_ENGINE_PLATFORM_PORT=3113\n',
+    });
+    const fromFile = loadConfig({ packageDir: dir, env: {} });
+    expect(fromFile.localEngine.bridgePort).toBe(8103);
+    expect(fromFile.localEngine.platformPort).toBe(3113);
+    const fromEnv = loadConfig({
+      packageDir: dir,
+      env: { DSH_DESKTOP_LOCAL_ENGINE_BRIDGE_PORT: '8105', DSH_DESKTOP_LOCAL_ENGINE_PLATFORM_PORT: '3115' },
+    });
+    expect(fromEnv.localEngine.bridgePort).toBe(8105);
+    expect(fromEnv.localEngine.platformPort).toBe(3115);
+  });
+
+  it('进程环境变量可启用本地引擎并覆盖主机/令牌', () => {
+    const dir = makePackageDir({});
+    const cfg = loadConfig({
+      packageDir: dir,
+      env: {
+        DSH_DESKTOP_LOCAL_ENGINE_ENABLED: 'yes',
+        DSH_DESKTOP_LOCAL_ENGINE_HOST: '127.0.0.1',
+        DSH_DESKTOP_LOCAL_ENGINE_TOKEN: 'local-test-token',
+      },
+    });
+    expect(cfg.localEngine.enabled).toBe(true);
+    expect(cfg.localEngine.token).toBe('local-test-token');
+  });
+
+  it('非法端口回退默认值，不抛出', () => {
+    const dir = makePackageDir({});
+    const cfg = loadConfig({
+      packageDir: dir,
+      env: { DSH_DESKTOP_LOCAL_ENGINE_BRIDGE_PORT: 'abc', DSH_DESKTOP_LOCAL_ENGINE_PLATFORM_PORT: '-3' },
+    });
+    expect(cfg.localEngine.bridgePort).toBe(8102);
+    expect(cfg.localEngine.platformPort).toBe(3112);
+  });
+});
+
+describe('loadConfig 打包态（app.isPackaged）', () => {
+  it('repoRoot 退化为用户目录，自管引擎入口/启动器/Node 路径置空，强制不自拉', () => {
+    const pkgDir = makePackageDir({});
+    const userDir = makePackageDir({});
+    const cfg = loadConfig({
+      packageDir: pkgDir,
+      env: { DSH_DESKTOP_AUTO_START_CORE: '1' },
+      packaged: true,
+      userDataDir: userDir,
+    });
+    expect(cfg.packaged).toBe(true);
+    expect(cfg.userDataDir).toBe(userDir);
+    expect(cfg.coreSpawn.repoRoot).toBe(userDir);
+    expect(cfg.autoStartCore).toBe(false);
+    expect(cfg.coreSpawn.entry).toBe('');
+    expect(cfg.coreSpawn.launcherCmd).toBe('');
+    expect(cfg.coreSpawn.nodePath).toBe('');
+    expect(cfg.coreSpawn.logDir).toBe(path.join(userDir, 'logs', 'core'));
+    // 打包态本地引擎段强制禁用，入口/运行时根置空，目录退到用户目录
+    expect(cfg.localEngine.enabled).toBe(false);
+    expect(cfg.localEngine.bridgeEntry).toBe('');
+    expect(cfg.localEngine.platformEntry).toBe('');
+    expect(cfg.localEngine.nodePath).toBe('');
+    expect(cfg.localEngine.runtimeRoot).toBe('');
+    expect(cfg.localEngine.logDir).toBe(path.join(userDir, 'logs', 'local-engine'));
+  });
+
+  it('打包态本地覆盖文件从用户目录读取，默认文件仍从包目录读取', () => {
+    const pkgDir = makePackageDir({
+      'config/desktop.default.env': 'DSH_DESKTOP_PORTAL_URL=http://127.0.0.1:3080\n',
+    });
+    const userDir = makePackageDir({
+      'desktop.local.env': 'DSH_DESKTOP_CORE_URL=http://127.0.0.1:3100\n',
+    });
+    const cfg = loadConfig({ packageDir: pkgDir, env: {}, packaged: true, userDataDir: userDir });
+    expect(cfg.portalUrl).toBe('http://127.0.0.1:3080');
+    expect(cfg.coreUrl).toBe('http://127.0.0.1:3100');
+  });
+
+  it('打包态门户/服务地址仍可被进程环境变量覆盖', () => {
+    const pkgDir = makePackageDir({});
+    const userDir = makePackageDir({});
+    const cfg = loadConfig({
+      packageDir: pkgDir,
+      env: { DSH_DESKTOP_PORTAL_URL: 'http://portal.intranet:3080', DSH_DESKTOP_CORE_URL: 'http://core.intranet:3100' },
+      packaged: true,
+      userDataDir: userDir,
+    });
+    expect(cfg.portalUrl).toBe('http://portal.intranet:3080');
+    expect(cfg.coreUrl).toBe('http://core.intranet:3100');
+  });
+});

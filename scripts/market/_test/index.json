@@ -1,0 +1,50 @@
+{
+  "format": 1,
+  "title": "内网插件市场",
+  "description": "内网 DSH 插件市场索引",
+  "metadata": {
+    "categories": {
+      "工具": {
+        "title": {
+          "zh": "工具",
+          "en": "Tools"
+        }
+      }
+    },
+    "labels": {
+      "channel:functional": {
+        "title": {
+          "zh": "功能插件",
+          "en": "Functional"
+        }
+      }
+    },
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+      "title": "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+      "description": "Experimental custom plugin markets: a Discover tab that browses and installs bundles from plugin market indexes",
+      "icon": "http://192.168.66.10:30080/icons/dsh-experimental-plugin-market-bundle/icon.svg",
+      "metadata": {
+        "category": "工具",
+        "keywords": [],
+        "labels": [
+          "channel:functional"
+        ],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "0.2.1-rc.3",
+          "publishTimestamp": 1795704683,
+          "source": {
+            "type": "npm"
+          },
+          "engines": {}
+        }
+      ]
+    }
+  ]
+}

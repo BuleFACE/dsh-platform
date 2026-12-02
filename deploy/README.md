@@ -89,12 +89,32 @@ ConfigMap 覆盖、Secret 注入与部署 overlay（base + local/test/prod），
 | Secret 键 | 容器环境变量 | 用途 | 可选性 |
 |---|---|---|---|
 | `doubaoApiKey` | `DOUBAO_API_KEY` | 模型提供方凭据；patch.yml 仅以 `apiKeyEnv` 引用，key 不入镜像 | optional: true |
-| `internalToken` | `DSH_INTERNAL_TOKEN` | 桥内部端点 X-Internal-Token；与 platform-core `archive-internal-token` 同值对齐 | optional: true |
+| `internalToken` | `DSH_INTERNAL_TOKEN` | 桥内部端点 / 桥出站归档 X-Internal-Token（`DSH_ARCHIVE_INTERNAL_TOKEN` 回落本键）；与 platform-core `archive-internal-token` 同值对齐 | optional: true |
 | `mcpHmacSecret` | `DSH_MCP_HMAC_SECRET` | 桥侧 MCP 片段验签；与 platform-core `mcp-fragment-hmac-secret` 同值对齐 | optional: true |
 
-> 注：调度器代码生成的暖池清单当前仅注入 `DOUBAO_API_KEY`；桥令牌 / MCP 密钥两个 env
-> 的代码侧接线为后续项（见 `overlays/prod/README.md` 第 5 节与交付回执待办），未接线前
-> 桥内部端点 401、MCP 绑定链不启用，不影响主 turn 链路。
+> 调度器生成的暖池清单（`packages/scheduler/src/k8s/manifests.ts`）已注入上述两个令牌 env
+> 及 `DOUBAO_API_KEY`；令牌均经 `secretKeyRef` 引用，清单与镜像内不落明文。
+
+### 3.6 桥出站归档配置（非敏感，走 k8s 配置段 / ConfigMap）
+
+| 配置项 | 容器环境变量 | 来源 | 说明 |
+|---|---|---|---|
+| `k8s.archivePlatformUrl` | `DSH_ARCHIVE_PLATFORM_URL` | scheduler-config ConfigMap `DSH__K8S__ARCHIVE_PLATFORM_URL`（契约别名 `DSH__SCHEDULER__K8S__ARCHIVEPLATFORMURL`） | platform-core 内部端点基址，如 `http://platform-core.dsh-platform:3100`；非敏感，**不进 Secret**；为空时桥归档钩子回落 NOOP，不影响主 turn 链路 |
+
+**跨命名空间令牌对齐**：`dsh-engine` 命名空间的 `dsh-engine-secret.internalToken` 必须与
+`dsh-platform` 命名空间的 `platform-core-secret.archive-internal-token` 同值。两命名空间
+Secret 互不可直读，落地由部署者在两处各建一次同名键（或由运维 CI 同步）：
+
+```bash
+# 从 platform-core Secret 取值（在可访问 dsh-platform 命名空间的节点上执行）
+TOKEN=$(kubectl get secret platform-core-secret -n dsh-platform \
+  -o jsonpath='{.data.archive-internal-token}' | base64 -d)
+# 在 dsh-engine 命名空间写入同值键（已存在则先 export 再改键值）
+kubectl create secret generic dsh-engine-secret -n dsh-engine \
+  --from-literal=internalToken="$TOKEN" --dry-run=client -o yaml | kubectl apply -f -
+```
+
+不在代码里跨命名空间读 Secret，不给暖池 Pod 加跨命名空间 RBAC；令牌轮换时两处同步更新并滚动重建暖池。
 
 ## 4. 探针说明
 

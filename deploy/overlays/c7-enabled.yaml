@@ -1,0 +1,36 @@
+# C7 启用 overlay 示例（序3 部署物料）
+#
+# 用途：在 base/01-config.yaml 默认 c7.enabled=false 的基础上，按环境翻开 C7
+#       （NATS 只读投影 → AG-UI SSE 出口）。本文件为「示例/模板」，不直接 apply 到生产；
+#       用法二选一：
+#         A) kustomize：在 deploy/overlays/<env>/kustomization.yaml 的 patches 列表引用本文件
+#            （strategic merge 到 platform-core-config ConfigMap）；
+#         B) envsubst/合并：把下列 data 键合并进 platform-core-config ConfigMap。
+#
+# 前置条件：
+#   1. deploy/deps/nats.yaml 已 apply（JetStream 可用，file 存储）；
+#   2. engine-bridge 侧 DSH_EVENT_STORE=nats 且 NATS_URL 指向同一实例
+#      （见 deploy/scheduler/warmpool-deployment.yaml）——bridge 负责 get-or-create DSH_SESSIONS 流；
+#   3. platform-core-secret 注入真实 c7-internal-token（kubectl create secret / envsubst），
+#      且 04-platform-core.yaml 已以 DSH__C7__INTERNALTOKEN（optional:true）引用该键。
+#
+# 语义提醒：C7 为只读内存投影，NATS JetStream 为唯一真相源；进程重启后需 replay，不落盘、不写回。
+#           session owner 来自进程内 SessionService 句柄；无持久 session registry 时，
+#           重启后未重新 open 的 session 将 fail-closed 404（持久化真相源见序4 / 14 号报告）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: platform-core-config
+  namespace: dsh-platform
+  labels:
+    dsh/app: platform-core
+data:
+  # 翻开 C7 总开关（base/01-config 默认 false）。
+  DSH__C7__ENABLED: "true"
+  # 可信单租户 org 映射：替换为真实 orgId（启用时必填，空则 config.loader fail-fast）。
+  DSH__C7__ORGID: "REPLACE_WITH_REAL_ORG_ID"
+  # NATS JetStream 连接：替换为集群内真实 DNS（与 engine-bridge 发布端同一实例）。
+  DSH__C7__NATS__URL: "nats://nats.dsh-deps:4222"
+  DSH__C7__NATS__STREAM: "DSH_SESSIONS"
+  DSH__C7__NATS__SUBJECTPREFIX: "dsh.session"
+  # 令牌走 Secret（c7-internal-token），不在本 ConfigMap 明文。

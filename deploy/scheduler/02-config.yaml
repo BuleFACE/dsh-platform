@@ -20,6 +20,10 @@ data:
   # 对外可达主机名/IP（allocate 返回的 engineUrl 使用）；占位 __EXTERNAL_HOST__，
   # 由 test/prod overlay 注入；非 local 环境为空启动守卫拒启，禁止在清单写死地址。
   DSH__K8S__EXTERNAL_HOST: "__EXTERNAL_HOST__"
+  # 桥出站归档：platform-core 内部端点基址（占位 __ARCHIVE_PLATFORM_URL__，由 overlay 注入，
+  # 如 http://platform-core.dsh-platform:3100）；非敏感配置，走本 ConfigMap 不进 Secret。
+  # 契约别名 DSH__SCHEDULER__K8S__ARCHIVEPLATFORMURL 等价；为空时桥归档钩子回落 NOOP。
+  DSH__K8S__ARCHIVE_PLATFORM_URL: "__ARCHIVE_PLATFORM_URL__"
   DSH__K8S__STATE_PATH: /data/scheduler-state.json
   DSH__K8S__REVISION: phase1-v1
   # 引擎镜像占位：${HARBOR}/${HARBOR_NAMESPACE}/dsh-engine:${IMAGE_TAG}。

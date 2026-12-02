@@ -253,6 +253,12 @@ export class CoreProcessManager {
   }
 
   private spawnDirect(cfg: CoreSpawnConfig, logger: ShellLogger): SpawnOutcome {
+    if (cfg.entry.trim() === '') {
+      return {
+        spawned: false,
+        reason: '未配置直拉入口（打包态默认不含引擎本体），本壳不拉起本地服务',
+      };
+    }
     const entryAbs = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(cfg.repoRoot, cfg.entry);
     if (!existsSync(entryAbs)) {
       return {
@@ -353,11 +359,13 @@ export class CoreProcessManager {
       // 非 Windows 仅做存在性判断；身份匹配退化为不拦截
       return { name: 'node', commandLine: '' };
     }
+    // 绝对路径调用 PowerShell：Electron/子进程 PATH 可能不含 System32，裸名 spawn 会 ENOENT。
+    const psExe = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     return new Promise((resolve) => {
       let probe: ChildProcess;
       try {
         probe = spawn(
-          'powershell.exe',
+          psExe,
           [
             '-NoProfile',
             '-Command',

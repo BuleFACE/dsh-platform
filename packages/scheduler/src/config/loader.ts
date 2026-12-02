@@ -16,14 +16,29 @@ function isPlainObject(value: unknown): value is Plain {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** 深合并：overlay 覆盖 base，数组整体替换。 */
+/** 键名规范化：大小写不敏感，并去掉下划线/连字符，使 camelCase 与 snake_case 写法互认。 */
+function normalizeKey(key: string): string {
+  return key.toLowerCase().replace(/[_-]/g, '');
+}
+
+/** 在 base 中找与 key 规范化后同形的既有键名；找不到则原样返回 key。 */
+function canonicalKey(baseObj: Plain, key: string): string {
+  const target = normalizeKey(key);
+  for (const k of Object.keys(baseObj)) {
+    if (normalizeKey(k) === target) return k;
+  }
+  return key;
+}
+
+/** 深合并：overlay 覆盖 base，数组整体替换；键名规范化后归并。 */
 export function deepMerge<T>(base: T, overlay: unknown): T {
   if (!isPlainObject(overlay)) return base;
   if (!isPlainObject(base)) return overlay as T;
   const result: Plain = { ...base };
   for (const [key, value] of Object.entries(overlay)) {
-    const current = result[key];
-    result[key] = isPlainObject(value) && isPlainObject(current) ? deepMerge(current, value) : value;
+    const existing = canonicalKey(result, key);
+    const current = result[existing];
+    result[existing] = isPlainObject(value) && isPlainObject(current) ? deepMerge(current, value) : value;
   }
   return result as T;
 }
@@ -42,15 +57,18 @@ function toCamel(segment: string): string {
   return parts.map((p, i) => (i === 0 ? p : p.charAt(0).toUpperCase() + p.slice(1))).join('');
 }
 
-/** 环境变量覆盖：DSH__SCHEDULER__SESSION_POD__IDLE_TTL_SECONDS 层级下沉。 */
+/**
+ * 环境变量覆盖：DSH__K8S__EXTERNAL_HOST / DSH__SCHEDULER__K8S__ARCHIVEPLATFORMURL 层级下沉。
+ * 本服务配置树无顶层 `scheduler` 段；前缀 `SCHEDULER`（对应 base.yaml 的 `scheduler:` 分组）
+ * 视为别名段自动剥离。键名大小写/下划线不敏感归并，详见 deepMerge。
+ */
 export function applyEnvOverrides(config: SchedulerConfig, envVars: Record<string, string | undefined>): SchedulerConfig {
   let result: Plain = JSON.parse(JSON.stringify(config));
   for (const [name, value] of Object.entries(envVars)) {
     if (!name.startsWith('DSH__') || value === undefined) continue;
-    const path = name
-      .slice('DSH__'.length)
-      .split('__')
-      .map(toCamel);
+    let segments = name.slice('DSH__'.length).split('__').filter(Boolean);
+    if (segments[0] && segments[0].toLowerCase() === 'scheduler') segments = segments.slice(1);
+    const path = segments.map(toCamel);
     const patch: Plain = {};
     let cursor = patch;
     path.forEach((segment, idx) => {
@@ -123,6 +141,7 @@ const DEFAULTS: SchedulerConfig = {
     cpuLimit: '2',
     memoryLimit: '2Gi',
     secretName: 'dsh-engine-secret',
+    archivePlatformUrl: '',
     kubectlCmd: 'kubectl',
   },
 };
@@ -191,6 +210,7 @@ export function loadConfig(options: LoadConfigOptions): SchedulerConfig {
       probeConcurrency: Number(pick(k8s, 'probeConcurrency', DEFAULTS.k8s.probeConcurrency)),
       apiTimeoutMs: Number(pick(k8s, 'apiTimeoutMs', DEFAULTS.k8s.apiTimeoutMs)),
       kubectlTimeoutMs: Number(pick(k8s, 'kubectlTimeoutMs', DEFAULTS.k8s.kubectlTimeoutMs)),
+      archivePlatformUrl: String(pick(k8s, 'archivePlatformUrl', DEFAULTS.k8s.archivePlatformUrl)),
     } as SchedulerConfig['k8s'],
   };
 

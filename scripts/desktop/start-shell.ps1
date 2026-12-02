@@ -62,9 +62,9 @@ $null = New-Item -ItemType Directory -Force $LogDir -ErrorAction SilentlyContinu
 
 # 与 src/dist-check.ts 的 REQUIRED_DIST_MODULES 保持一致
 $RequiredModules = @(
-    'config.js', 'health.js', 'core-manager.js', 'status-view.js', 'wait-page.js',
-    'window-options.js', 'menu.js', 'logger.js', 'preload.js', 'shared.js',
-    'dist-check.js', 'main.js'
+    'config.js', 'health.js', 'core-manager.js', 'local-engine-env.js', 'local-engine-manager.js',
+    'status-view.js', 'wait-page.js', 'window-options.js', 'menu.js', 'logger.js', 'preload.js',
+    'shared.js', 'dist-check.js', 'main.js'
 )
 
 function Write-Log([string]$Message, [string]$Level = 'INFO') {

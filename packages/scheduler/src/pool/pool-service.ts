@@ -564,7 +564,7 @@ export class PoolService {
   }
 
   private async ensureDeployment(deploy: DeploymentInfo | null, desiredReplicas: number): Promise<void> {
-    const { namespace, deploymentName, image, revision, enginePort, cpuRequest, memoryRequest, cpuLimit, memoryLimit, secretName } =
+    const { namespace, deploymentName, image, revision, enginePort, cpuRequest, memoryRequest, cpuLimit, memoryLimit, secretName, archivePlatformUrl } =
       this.config.k8s;
     const spec = {
       replicas: desiredReplicas,
@@ -576,6 +576,7 @@ export class PoolService {
       cpuLimit,
       memoryLimit,
       secretName,
+      archivePlatformUrl,
     };
     if (deploy === null) {
       await this.k8s.applyDeployment(namespace, spec);

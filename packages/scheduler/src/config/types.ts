@@ -99,6 +99,12 @@ export interface K8sConfig {
   memoryLimit: string;
   /** 引擎凭据 Secret（可选，env 注入 DOUBAO_API_KEY）。 */
   secretName: string;
+  /**
+   * 桥出站归档：platform-core 内部端点基址（如 `http://platform-core.dsh-platform:3100`）。
+   * 只来自配置（yaml k8s 段 / env 覆盖），不进 Secret、代码默认空串；
+   * 为空时清单仍生成空值 `DSH_ARCHIVE_PLATFORM_URL` env 项，桥侧回落 NOOP。
+   */
+  archivePlatformUrl: string;
   /** mode=kubectl 时的命令（如 "kubectl" 或 "k3s kubectl"）。 */
   kubectlCmd: string;
 }

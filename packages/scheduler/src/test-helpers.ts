@@ -56,6 +56,7 @@ export function makeConfig(overrides: Partial<SchedulerConfig> = {}): SchedulerC
       cpuLimit: '2',
       memoryLimit: '2Gi',
       secretName: 'dsh-engine-secret',
+      archivePlatformUrl: '',
       kubectlCmd: 'kubectl',
     },
   };

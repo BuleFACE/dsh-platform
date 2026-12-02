@@ -115,6 +115,11 @@ scheduler:
     cpuLimit: "2"
     memoryLimit: 2Gi
     secretName: dsh-engine-secret
+    # 桥出站归档：platform-core 内部端点基址（形如 http://platform-core.dsh-platform:3100）。
+    # base 留空，由 test/prod overlay 或环境变量 DSH__SCHEDULER__K8S__ARCHIVEPLATFORMURL
+    # （别名 DSH__K8S__ARCHIVE_PLATFORM_URL）注入；为空时清单仍生成空值 env，桥侧回落 NOOP。
+    # 该地址非敏感，走 k8s 配置段/ConfigMap，不进 Secret；代码默认值与清单均不写死地址。
+    archivePlatformUrl: ""
 
 storage:
   mongo:
@@ -238,3 +243,30 @@ audit:
   allowNoAuth: false
   # 逃生舱：非 local 环境未配审计 PG 时是否允许以内存缓冲启动；默认 false（拒绝启动），true 仅用于内网联调并打醒目 WARN
   allowMemoryWithoutPg: false
+
+# C7：只读内存投影 + AG-UI SSE 出口（默认关闭，不改既有 REST/OpenAI/SSE 路由）
+# 启用时必须显式注入独立的 c7.internalToken、可信 c7.orgId 与 c7.nats.url；
+# C7 不写 NATS、不落盘，NATS JetStream 是唯一持久真相源。
+c7:
+  enabled: false
+  internalToken: ""
+  orgId: ""
+  nats:
+    url: nats://127.0.0.1:4222
+    stream: DSH_SESSIONS
+    subjectPrefix: dsh.session
+    connectTimeoutMs: 5000
+    reconnectWaitMs: 500
+    maxReconnectAttempts: 10
+    consumeMaxMessages: 1000
+    catchUpTimeoutMs: 5000
+  maxEventsPerSession: 10000
+  maxProjectedEventsPerSession: 20000
+  deltaPageSize: 100
+  maxDeltaPageSize: 500
+  heartbeatMs: 15000
+  maxFrameChars: 524288
+  # 空数组 = 不投影任何工具（fail-closed）；示例：["read_file", "search"]
+  allowedToolNames: []
+  # 空数组 = 工具参数全部省略；示例：["path", "query"]
+  allowedArgumentKeys: []
