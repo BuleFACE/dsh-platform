@@ -11,6 +11,7 @@ STATE_FILE="$DSH_SYNC_DIR/state.json"
 PREV_FILE="$DSH_SYNC_DIR/previous.json"
 META_FILE="$DSH_SYNC_DIR/image-meta.json"
 TARGETS_ENV="$DSH_SYNC_DIR/targets.env"
+SUPPRESS_FILE="$DSH_SYNC_DIR/suppress.json"
 LOCK_FILE="$DSH_SYNC_DIR/lock"
 NAMESPACE="${NAMESPACE:-dsh23}"
 ACR="${ACR:-crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com}"
@@ -317,6 +318,97 @@ meta.pop(c, None)
 fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix=".meta-", suffix=".tmp")
 with os.fdopen(fd, "w") as fh:
     json.dump(meta, fh, ensure_ascii=False, indent=2)
+os.replace(tmp, f)
+PY
+}
+
+# ---------- 期望态收敛（targets.env 原子改写） ----------
+# targets_set <comp> <hold|vN|''>：'' 表示移除该行；保留其余行与注释
+targets_set() {
+  local comp=$1 value=$2
+  TARGETS_ENV="$TARGETS_ENV" COMP="$comp" VALUE="$value" python3 - <<'PY'
+import os, tempfile, re
+f, comp, value = os.environ["TARGETS_ENV"], os.environ["COMP"], os.environ["VALUE"]
+lines = open(f, encoding="utf-8").read().splitlines() if os.path.exists(f) else []
+pat = re.compile(rf"^{re.escape(comp)}=")
+out, replaced = [], False
+for ln in lines:
+    if pat.match(ln):
+        replaced = True
+        if value:
+            out.append(f"{comp}={value}")
+    else:
+        out.append(ln)
+if not replaced and value:
+    out.append(f"{comp}={value}")
+os.makedirs(os.path.dirname(f), exist_ok=True)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix=".targets-", suffix=".tmp")
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    fh.write("\n".join(out) + "\n")
+os.replace(tmp, f)
+PY
+}
+
+# ---------- 回滚后短期抑制（避免 timer 与人工同分钟打架） ----------
+# suppress_set <comp> <minutes>；suppress_active 输出抑制截止 epoch（已过期/无记录输出空）
+suppress_set() {
+  local comp=$1 minutes=$2
+  SUPPRESS_FILE="$SUPPRESS_FILE" COMP="$comp" MIN="$minutes" python3 - <<'PY'
+import json, os, time, tempfile
+f, comp, mins = os.environ["SUPPRESS_FILE"], os.environ["COMP"], float(os.environ["MIN"])
+try: d = json.load(open(f))
+except Exception: d = {}
+d[comp] = int(time.time() + mins * 60)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix=".supp-", suffix=".tmp")
+with os.fdopen(fd, "w") as fh: json.dump(d, fh, indent=2)
+os.replace(tmp, f)
+PY
+}
+
+suppress_active() {
+  local comp=$1
+  SUPPRESS_FILE="$SUPPRESS_FILE" COMP="$comp" python3 - <<'PY'
+import json, os, time
+f, comp = os.environ["SUPPRESS_FILE"], os.environ["COMP"]
+try: d = json.load(open(f))
+except Exception: d = {}
+u = d.get(comp, 0)
+print(u if u and time.time() < u else "")
+PY
+}
+
+suppress_clear() {
+  local comp=$1
+  SUPPRESS_FILE="$SUPPRESS_FILE" COMP="$comp" python3 - <<'PY'
+import json, os, tempfile
+f, comp = os.environ["SUPPRESS_FILE"], os.environ["COMP"]
+try: d = json.load(open(f))
+except Exception: d = {}
+d.pop(comp, None)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix=".supp-", suffix=".tmp")
+with os.fdopen(fd, "w") as fh: json.dump(d, fh, indent=2)
+os.replace(tmp, f)
+PY
+}
+
+# ---------- state.json 回滚标记（内部扩展字段，pinned/lastResult 口径不变） ----------
+# state_mark_rollback <comp> <tag> <held|pinned>：rollback 段记录当前人工回滚保持态，history 留痕
+state_mark_rollback() {
+  local comp=$1 tag=$2 mode=$3
+  STATE_FILE="$STATE_FILE" COMP="$comp" TAG="$tag" MODE="$mode" python3 - <<'PY'
+import json, os, datetime, tempfile
+f = os.environ["STATE_FILE"]
+try: state = json.load(open(f))
+except Exception: state = {"pinned": {}, "updatedAt": "", "lastResult": "ok", "lastError": "", "history": []}
+now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+state.setdefault("rollback", {})[os.environ["COMP"]] = {
+    "mode": os.environ["MODE"], "tag": os.environ["TAG"], "at": now}
+state.setdefault("history", []).append(
+    {"tag": os.environ["TAG"], "at": now, "result": "rollback-" + os.environ["MODE"]})
+state["history"] = state["history"][-30:]
+state["updatedAt"] = now
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix=".state-", suffix=".tmp")
+with os.fdopen(fd, "w") as fh: json.dump(state, fh, ensure_ascii=False, indent=2)
 os.replace(tmp, f)
 PY
 }

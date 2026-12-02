@@ -113,7 +113,7 @@ done
 - `dsh-sync.sh` 由 `dsh-sync.timer` 每 2 分钟触发：flock 防重入 → 逐组件解析目标 tag（CLI 覆盖 > `targets.env` hold/显式 tag > ACR 按镜像构建时间发现最新）→ 防回退闸（候选 `created` 不晚于基线即跳过）→ 同 tag 跳过不重启 Pod → 新 tag 调 `dsh-update.sh`；失败自动 `rollout undo`，`pinned` 回退上一成功 tag，台账落 `~/dsh-sync/state.json`。
 - 发现口径：GitHub Actions run_number 从 1 重新计数，**编号大小 ≠ 新旧**；取 manifest → config blob 的 `created` 降序选最新，序号仅同 `created` 时 tie-break。
 - ACR 不可达 / 凭据失效时保持现状：不升级、不 undo、不误判失败。
-- `dsh-rollback.sh <comp> [tag]`：无 tag 退回上一成功 tag（或 `rollout undo`）；`vN` 走 ACR 全链路；其余按 30002 现存镜像直接回退。
+- `dsh-rollback.sh <comp> [tag]`：无 tag 退回上一成功 tag（或 `rollout undo`）；`vN` 走 ACR 全链路；其余按 30002 现存镜像直接回退。回滚成功后同步收敛期望态：默认置 `hold`、显式 `vN` 钉 `vN`，并写 10 分钟短期抑制，避免 timer 下一轮又把组件拉走。
 - 边界：只动 `platform-core` / `engine-bridge` / `portal`；mongo / nats / postgres / minio 等中间件与范围外负载一律不碰。
 
 ## ACR 镜像保留策略（25 批常态 C · 建议，不自行删）

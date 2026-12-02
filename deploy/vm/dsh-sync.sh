@@ -39,7 +39,16 @@ for comp in $COMPONENTS; do
   if [ -n "${CLI_OVERRIDE[$comp]:-}" ]; then
     target="${CLI_OVERRIDE[$comp]}"
     src=cli
-  elif [ -f "$TARGETS_ENV" ]; then
+  fi
+
+  # 回滚后短期抑制：非 CLI 触发且抑制未过期 → 本轮不自动升级（CLI 应急覆盖不受限）
+  until=$(suppress_active "$comp")
+  if [ -n "$until" ] && [ "$src" != "cli" ]; then
+    log "SUPPRESSED $comp 回滚后抑制至 $(date -Is -d "@$until")，本轮不自动升级"
+    continue
+  fi
+
+  if [ -z "$target" ] && [ -f "$TARGETS_ENV" ]; then
     v=$(sed -n "s/^${comp}=//p" "$TARGETS_ENV" | tail -n1 | tr -d ' \t\r')
     if [ -n "$v" ]; then
       if [ "$v" = "hold" ]; then
@@ -82,6 +91,7 @@ for comp in $COMPONENTS; do
       tok=$(acr_token "$ACR_REPO") && crec=$(acr_tag_created "$ACR_REPO" "$target" "$tok" 2>/dev/null) || crec=""
     fi
     meta_set "$comp" "$target" "$crec"
+    suppress_clear "$comp"
   else
     rc=$?
     log "SYNC_FAIL $comp:$target rc=$rc（已由 update.sh undo 并回退 pinned）"
