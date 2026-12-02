@@ -5,6 +5,7 @@ import type { EngineAdapter, SessionHandle } from '@dsh/shared';
 import type { PlatformConfig } from '../config/config.loader.js';
 import type { AuditService } from '../audit/audit.service.js';
 import { RuntimeAdminService } from './runtime-admin.service.js';
+import { ReleaseInfoService, extractImageTag } from './release-info.service.js';
 
 function makeConfig(overrides: { resolver: string; schedulerUrl: string }): PlatformConfig {
   return {
@@ -171,5 +172,92 @@ describe('RuntimeAdminService.forceRelease 三态（CR-021）', () => {
   it('空 sessionId → 抛 BadGatewayException', async () => {
     const h = makeHarness('static', '');
     await expect(h.service.forceRelease('   ')).rejects.toThrow();
+  });
+});
+
+function makeReleaseHarness(opts: {
+  env?: Record<string, string | undefined>;
+  files?: Record<string, string>;
+  deploymentImage?: (namespace: string, name: string) => Promise<string | null>;
+}): ReleaseInfoService {
+  const files = opts.files ?? {};
+  return new ReleaseInfoService({
+    env: opts.env ?? {},
+    readFile: (path) => (Object.prototype.hasOwnProperty.call(files, path) ? files[path]! : null),
+    deploymentImage: opts.deploymentImage ?? (async () => null),
+  });
+}
+
+describe('ReleaseInfoService 版本信息降级（B27-I08）', () => {
+  it('清单缺失、Deployment 不可达、env 为空 → imageTags/builds 均为 null，不抛 500', async () => {
+    const h = makeReleaseHarness({ deploymentImage: async () => null });
+    const info = await h.describe();
+    expect(info.imageTags).toBeNull();
+    expect(info.builds).toBeNull();
+  });
+
+  it('Deployment 读取抛错 → 降级 null，不向接口冒泡', async () => {
+    const h = makeReleaseHarness({
+      deploymentImage: async () => {
+        throw new Error('k8s 403 Forbidden');
+      },
+    });
+    await expect(h.describe()).resolves.toEqual({ imageTags: null, builds: null });
+  });
+
+  it('发布清单（flat imageTags/builds）→ 返回三组件 tag 与 gitSha', async () => {
+    const manifest = [
+      'imageTags:',
+      '  platform-core: v17',
+      '  engine-bridge: v17',
+      '  portal: v3',
+      'builds:',
+      '  gitSha: abc1234567890',
+    ].join('\n');
+    const h = makeReleaseHarness({ files: { 'deploy/releases/latest.yaml': manifest } });
+
+    const info = await h.describe();
+
+    expect(info.imageTags).toEqual({ 'platform-core': 'v17', 'engine-bridge': 'v17', portal: 'v3' });
+    expect(info.builds).toEqual({ gitSha: 'abc1234567890' });
+  });
+
+  it('清单缺失 → 兜底读 Deployment 镜像 tag；gitSha 取环境变量', async () => {
+    const images: Record<string, string> = {
+      'platform-core': '192.168.66.10:30002/myapps/platform-core:24-gitee-12',
+      'engine-bridge': '192.168.66.10:30002/myapps/dsh-engine-bridge:24c-20261202',
+      portal: '192.168.66.10:30002/myapps/portal:25-gitee-v3',
+    };
+    const h = makeReleaseHarness({
+      env: { GIT_SHA: 'deadbeef' },
+      deploymentImage: async (_namespace, name) => images[name] ?? null,
+    });
+
+    const info = await h.describe();
+
+    expect(info.imageTags).toEqual({
+      'platform-core': '24-gitee-12',
+      'engine-bridge': '24c-20261202',
+      portal: '25-gitee-v3',
+    });
+    expect(info.builds).toEqual({ gitSha: 'deadbeef' });
+  });
+
+  it('清单内容损坏 → 不抛错，回落 Deployment 来源', async () => {
+    const h = makeReleaseHarness({
+      files: { 'deploy/releases/latest.yaml': ': this is : not: valid: yaml: [' },
+      deploymentImage: async (_namespace, name) => (name === 'portal' ? 'portal:v9' : null),
+    });
+
+    const info = await h.describe();
+
+    expect(info.imageTags).toEqual({ 'platform-core': null, 'engine-bridge': null, portal: 'v9' });
+    expect(info.builds).toBeNull();
+  });
+
+  it('extractImageTag 剥离 registry/repo 与 digest，无 tag 返回 null', () => {
+    expect(extractImageTag('192.168.66.10:30002/myapps/portal:25-gitee-v3')).toBe('25-gitee-v3');
+    expect(extractImageTag('nginx:1.25@sha256:abcdef')).toBe('1.25');
+    expect(extractImageTag('myapps/no-tag')).toBeNull();
   });
 });
