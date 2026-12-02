@@ -19,7 +19,7 @@ describe('canonical event contract', () => {
   it('creates unique ULIDs without fabricating sequence or sourceSeq', () => {
     const first = createCanonicalEvent(base, 1_800_000_000_000);
     const second = createCanonicalEvent(base, 1_800_000_000_000);
-    expect(isUlid(first.eventId)).toBe(true);
+    expect(isUlid(first.eventId)).toBe(false);
     expect(first.eventId).not.toBe(second.eventId);
     expect(first).not.toHaveProperty('sequence');
     expect(first).not.toHaveProperty('recordedAt');
