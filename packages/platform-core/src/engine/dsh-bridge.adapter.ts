@@ -136,10 +136,13 @@ export class DshBridgeAdapter implements EngineAdapter {
     if (!request.userId) {
       throw new EngineError('PROTOCOL_ERROR', 'userId 必填', false);
     }
-    // 显式 sessionId = 已知磁盘会话，按续接透传给桥；缺省 = 新建，open body 不带 id，
-    // 由桥/dsh 生成会话 id（契约 §1：sessionId 缺省则由桥生成；已知 id 走磁盘续接）。
-    const resumeId = request.sessionId && request.sessionId.length > 0 ? request.sessionId : undefined;
-    const sessionId = resumeId ?? `s-${Math.random().toString(36).slice(2, 10)}`;
+    // 24 批语义：显式 sessionId 恒为平台 sid（NATS subject / C7 键 / cwd 段）；仅当调用方
+    // 明确 resume===true（已知引擎磁盘会话）才向桥 open 体透传该 id 走续接；否则 open 体不带
+    // sessionId，由桥/dsh 生成引擎会话 id，registry 维护 平台 sid→bridgeSessionId 映射
+    // （契约 §1：sessionId 缺省则由桥生成）。门户新建 chat-* 会话不得按续接下发（引擎拒收未知 sid）。
+    const requestedSid = request.sessionId && request.sessionId.length > 0 ? request.sessionId : undefined;
+    const resumeId = request.resume === true ? requestedSid : undefined;
+    const sessionId = requestedSid ?? `s-${Math.random().toString(36).slice(2, 10)}`;
     // DP-2 防御纵深（序6-②）：sessionId 将作为 NATS subject 末段（dsh.session.<sessionId>）
     // 与 PG session_binding 主键，必须是不含点号/空白/通配符的单 token。生成态 s-<base36> 恒合法；
     // 续接态 id 来自调用方，在此显式断言，早于桥 open 与 PG upsert（session-binding.ts:130）拦截非法 id，

@@ -42,6 +42,11 @@ export interface SessionOpenRequest {
   projectId?: string;
   /** 允许外部指定会话 id（幂等重放场景），不指定由引擎生成 */
   sessionId?: SessionId;
+  /**
+   * 24 批：true=显式续接已知引擎磁盘会话，此时 sessionId 才向桥 open 体透传；
+   * 缺省/false=新建，sessionId 仅作平台 sid（NATS/C7/cwd 键），桥自生引擎会话 id。
+   */
+  resume?: boolean;
   model?: string;
   systemPrompt?: string;
   /** 调度标签：warm-pool / session-pod 等 */

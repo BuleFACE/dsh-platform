@@ -25,12 +25,14 @@ spec:
     spec:
       containers:
         - name: engine-bridge
-          image: 192.168.66.10:30002/myapps/dsh-engine-bridge:23-20261201
+          image: 192.168.66.10:30002/myapps/dsh-engine-bridge:24-20261202
           ports: [{ containerPort: 8100 }]
           env:
             - { name: DSH_BRIDGE_PORT, value: "8100" }
             - { name: DSH_BRIDGE_HOST, value: "0.0.0.0" }
             - { name: DSH_RUNTIME_DIR, value: "/app-runtime/dsh" }
+            - { name: DSH_BIN, value: "node" }
+            - { name: DSH_BIN_ARGS, value: "/app-runtime/dsh/lib/bin.js" }
             - { name: DSH_BRIDGE_PASSTHROUGH_ENV, value: "DEEPSEEK_API_KEY,DEEPSEEK_BASE_URL" }
             # 垫片在同 Pod sidecar，loopback 直达；DEEPSEEK_* 为闭包 provider 读取键
             - { name: DEEPSEEK_BASE_URL, value: "http://127.0.0.1:3901" }
