@@ -25,13 +25,13 @@
 三套名字（ACR 仓库 / 内网 30002 仓库 / k8s Deployment）的对应关系以
 `targets.env.example` 映射表为准；脚本内的 if/else 特例映射由 B27-I04 接线收敛，本批不改脚本。
 
-| state.json key | ACR 仓库 | 30002 仓库 | k8s 现状名 | k8s 目标名（推荐） | 主容器 | init 容器 |
+| state.json key | ACR 仓库 | 30002 仓库 | k8s 现状名 | k8s 目标名（仅供人读，禁脚本引用） | 主容器 | init 容器 |
 |---|---|---|---|---|---|---|
-| `platform-core` | `platform-core` | `myapps/platform-core` | `dsh-platform-core` | `dsh-platform-core` | `platform-core` | `ensure-nats-stream` |
-| `engine-bridge` | `engine-bridge` | `myapps/dsh-engine-bridge` | `dsh-engine-bridge` | `dsh-engine-bridge` | `engine-bridge` | —（`ark-shim` 侧车不动） |
-| `portal` | `portal` | `myapps/portal` | `dsh-portal-librechat` | `dsh-portal` | `portal` | — |
+| `platform-core` | `platform-core` | `myapps/platform-core` | `platform-core` | `dsh-platform-core` | `platform-core` | `ensure-nats-stream` |
+| `engine-bridge` | `engine-bridge` | `myapps/dsh-engine-bridge` | `engine-bridge` | `dsh-engine-bridge` | `engine-bridge` | —（`ark-shim` 侧车不动） |
+| `portal` | `portal` | `myapps/portal` | `portal` | `dsh-portal` | `portal` | — |
 
-- **现状名 / 目标名**：现状名是现网现存的 Deployment 名；目标名是推荐命名口径（统一 `dsh-` 前缀、去掉历史遗留的 librechat 字样）。`dsh-portal-librechat` 仅作为现状名记录，不作为目标名；线上资源重命名另开 issue，本批不改动 `deploy/k8s/**`。
+- **现状名 / 目标名**：现状名是现网现存的 Deployment 名，是脚本（I04/I05/I08）唯一读取的口径；目标名是推荐命名口径（统一 `dsh-` 前缀），仅供人读，禁止任何脚本引用。线上资源重命名另开 issue，本批不改动 `deploy/k8s/**`。
 - **仓库名不对称**：`engine-bridge` 在 ACR 叫 `engine-bridge`，在 30002 叫 `myapps/dsh-engine-bridge`，勿混。
 
 ACR 域名常量在 `state.lib.sh`：`crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com`；
