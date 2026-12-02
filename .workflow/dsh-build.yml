@@ -25,6 +25,7 @@ triggers:
     branches:
       precise:
         - feat/dsh-admin-desktop
+        - feat/25-base-probe   # 25-2 实验分支：验证 buildkit 以 certificate 同源凭据拉私有基镜像；验证毕移除
 stages:
   - name: stage-build-images
     displayName: 构建并推送三组件镜像
