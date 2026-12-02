@@ -1,6 +1,6 @@
 # 24 批 · Gitee Go 正式流水线 v8（r8 修复令 2026-12-02：certificate 引用落地）
 # 组织方已在 Gitee 凭证管理建 Docker 仓库凭证 aliyun-harbor（server=ACR 地址、账号 buleface、密码=固定密码，均只存 Gitee 凭证库）；
-#   三步骤以 certificate: aliyun-harbor 引用，删除 repository/username/password 字段
+#   三步骤以 certificate: '15928837725' 引用，删除 repository/username/password 字段
 #   （r6 日志实证 repository 被忽略、地址以 {{CERTIFICATION.${CERTIFICATE}.server}} 拼装）。
 #   风险预披露：若凭证内 server 非 crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com 或凭证类型选错，
 #   推送将报连接/鉴权错，届时凭报错再修。
@@ -28,7 +28,7 @@ stages:
       - step: build@docker
         name: build_platform_core
         displayName: platform-core 镜像
-        certificate: aliyun-harbor
+        certificate: '15928837725'
         tag: dsh-agent/platform-core:v${GITEE_PIPELINE_BUILD_NUMBER}
         dockerfile: ./deploy/docker/platform-core.Dockerfile
         isCache: false
@@ -38,7 +38,7 @@ stages:
       - step: build@docker
         name: build_engine_bridge
         displayName: engine-bridge 镜像
-        certificate: aliyun-harbor
+        certificate: '15928837725'
         tag: dsh-agent/engine-bridge:v${GITEE_PIPELINE_BUILD_NUMBER}
         dockerfile: ./deploy/docker/engine-bridge.Dockerfile
         isCache: false
@@ -48,7 +48,7 @@ stages:
       - step: build@docker
         name: build_portal
         displayName: portal 镜像
-        certificate: aliyun-harbor
+        certificate: '15928837725'
         tag: dsh-agent/portal:v${GITEE_PIPELINE_BUILD_NUMBER}
         dockerfile: ./deploy/docker/portal.Dockerfile
         isCache: false
