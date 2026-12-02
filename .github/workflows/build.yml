@@ -1,0 +1,53 @@
+# 26 批 · GitHub Actions 云端 runner 构建（方案②，替代退役的 Gitee Go）
+# 触发：push 到 main 或 feat/**；同一次 run 的 platform-core / engine-bridge 共用 tag v<github.run_number>
+# 镜像：<ACR_REGISTRY>/dsh-agent/<image>:v<run_number>
+#   - platform-core  ← deploy/docker/platform-core.Dockerfile（context＝仓根）
+#   - engine-bridge  ← deploy/docker/engine-bridge.Dockerfile（context＝仓根）
+# 注意：VM 内网 registry(30002) 上 engine-bridge 名为 dsh-engine-bridge，与本 ACR 名 engine-bridge 无关。
+# 凭据：ACR_REGISTRY / ACR_USERNAME / ACR_PASSWORD 存于仓库 Actions secrets，本文件零硬编码。
+name: dsh-image-build
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ACR_NAMESPACE: dsh-agent
+
+jobs:
+  build:
+    name: build-${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: platform-core
+            dockerfile: deploy/docker/platform-core.Dockerfile
+          - image: engine-bridge
+            dockerfile: deploy/docker/engine-bridge.Dockerfile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: Build and push ${{ matrix.image }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          push: true
+          tags: ${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ matrix.image }}:v${{ github.run_number }}
