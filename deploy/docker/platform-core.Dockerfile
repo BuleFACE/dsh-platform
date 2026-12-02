@@ -1,6 +1,6 @@
 # 23 批 · platform-core x64 镜像（多阶段 / node:24-bookworm-slim / 非 root / 配置全 env）
 # 构建上下文＝主仓根快照；镜像内不含凭据、.tmp、冻结目录与 git 元数据（见根 .dockerignore）。
-FROM docker.m.daocloud.io/library/node:24-bookworm-slim AS build
+FROM crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/base-node:24-bookworm-slim AS build
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
@@ -13,7 +13,7 @@ RUN pnpm --filter @dsh/shared... run build \
  && pnpm --filter @dsh/platform-core run build \
  && pnpm --filter @dsh/platform-core deploy --prod /out
 
-FROM docker.m.daocloud.io/library/node:24-bookworm-slim AS runtime
+FROM crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/base-node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
