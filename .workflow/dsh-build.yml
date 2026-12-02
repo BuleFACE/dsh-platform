@@ -19,7 +19,7 @@ version: '1.0'
 name: dsh-image-build
 displayName: DSH 组件镜像构建（云构 platform-core/engine-bridge · certificate 凭证引用 · ACR）
 # r10 追加（组织方令）：推送即触发，仅精确匹配 feat/dsh-admin-desktop（官方触发事件文档 push.branches.precise 语法）；
-#   阶段内 trigger: manual 保留，若与 push 触发器冲突以 push 生效为准并观察。
+#   r11：阶段级 trigger 改 auto（组织方反馈推送已拉起运行但阶段仍需手点放行；官方语义 auto 自动/manual 手动）。
 triggers:
   push:
     branches:
@@ -29,7 +29,7 @@ stages:
   - name: stage-build-images
     displayName: 构建并推送三组件镜像
     strategy: naturally
-    trigger: manual
+    trigger: auto
     executor: []
     steps:
       - step: build@docker
