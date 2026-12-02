@@ -3,9 +3,16 @@
 #   命名空间 dsh-agent，需先建三个私有仓库：dsh-agent/platform-core、dsh-agent/engine-bridge、dsh-agent/portal。
 # 沿承 v3 实证：云端构建机 ubuntu:plugin-24 无 docker → 用官方 build@docker 插件；yml 解析陷阱两条已修
 #   （含「: 」的命令串必须加引号；插值只留官方变量名）。
-# 凭据纪律：registry/username/password 一律 ${DOCKER_*} 引用 Gitee 控制台加密变量；yml 内零凭据。
-#   加密变量四个：DOCKER_REGISTRY=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com、
-#   DOCKER_USERNAME=buleface、DOCKER_PASSWORD=组织方自填（ACR 固定密码）；repository 为命名空间/仓库名（非凭据，字面量）。
+# 凭据纪律：registry/username/password 一律 ${DOCKER_*} 引用 Gitee 控制台「通用变量」（组织方实证控制台无独立“加密变量”入口）；yml 内零凭据。
+#   通用变量三个（repository 已是字面量 dsh-agent/<组件>，不再需要 DOCKER_REPOSITORY）：
+#   DOCKER_REGISTRY=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com、DOCKER_USERNAME=buleface、DOCKER_PASSWORD=组织方自填（ACR 固定密码）。
+#   脱敏风险披露：官方文档（参数设置/高级设置/镜像构建插件页）均未承诺通用变量在构建日志中脱敏，也无「保密」勾选记载；
+#   故首跑后必须人工检查运行日志是否回显密码明文（步骤见 deploy/pipeline/手动交付三步-runbook.md「首跑后密码泄漏核验」），
+#   若泄漏→立即在 ACR 轮换固定密码并更新通用变量。若控制台变量编辑界面出现「保密/敏感/加密」勾选项，务必勾选。
+# 字段名风险披露：官方「镜像构建与部署」文档页示例字段为 repository(仓库地址)/username/password/tag(名:标签)/dockerfile，
+#   与本文件所用 registry/repository/imageName/imageTag/dockerfilePath 形态不一致（文档页示例为 2021 版，控制台可视化编辑器为准）。
+#   若首跑报未知字段，请组织方以可视化编辑器生成一步 build@docker 对照字段名回传，我方按官方文档形态改写：
+#   repository: ${DOCKER_REGISTRY}/dsh-agent/<组件>；tag: <组件>: '${GITEE_COMMIT:0:8}-${GITEE_PIPELINE_BUILD_NUMBER}'；dockerfile: ./deploy/docker/<组件>.Dockerfile。
 # imageTag 口径（组织方指定）：${GITEE_COMMIT} 前 8 位-构建号。子串写法 '${GITEE_COMMIT:0:8}' 整体加引号防 YAML 冒号陷阱；
 #   若首跑 tag 出现字面量 ${GITEE_COMMIT:0:8}（插值器不支持子串），回退方案：改用全量 ${GITEE_COMMIT}-${GITEE_PIPELINE_BUILD_NUMBER}。
 # ENV_CLEAN 已烤进三个 Dockerfile 构建期（RUN test ! -e …，失败即构建失败），公网镜像不可能带 .env。

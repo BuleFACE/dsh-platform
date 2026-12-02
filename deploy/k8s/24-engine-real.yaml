@@ -25,7 +25,7 @@ spec:
     spec:
       containers:
         - name: engine-bridge
-          image: 192.168.66.10:30002/myapps/dsh-engine-bridge:24-20261202
+          image: 192.168.66.10:30002/myapps/dsh-engine-bridge:24c-20261202
           ports: [{ containerPort: 8100 }]
           env:
             - { name: DSH_BRIDGE_PORT, value: "8100" }
@@ -34,6 +34,10 @@ spec:
             - { name: DSH_BIN, value: "node" }
             - { name: DSH_BIN_ARGS, value: "/app-runtime/dsh/lib/bin.js" }
             - { name: DSH_BRIDGE_PASSTHROUGH_ENV, value: "DEEPSEEK_API_KEY,DEEPSEEK_BASE_URL" }
+            # 24b：桥事件存储走 NATS（dsh.session.<平台sid>），C7 消费后 history 才能按 chat-* 重建；
+            # memory 形态仅供单桥调试，C7/history 恒空
+            - { name: DSH_EVENT_STORE, value: "nats" }
+            - { name: NATS_URL, value: "nats://nats:4222" }
             # 24b：dsh profile home（cordis.patch.yml 指向 deepseek-official + ARK 模型名，经垫片转 OpenAI 协议）；
             # 桥侧 buildChildEnv 将 DSH_PRESET_HOME 注入子进程 DSH_HOME，缺省回落 /opt/dsh 默认 profile 会丢模型配置
             - { name: DSH_PRESET_HOME, value: "/app-dsh-home" }

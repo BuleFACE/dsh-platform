@@ -272,11 +272,14 @@ export class EngineRunner {
       }
       const cwd = this.resolveCwd(req.cwd, req.sessionId);
       this.ensureDirs(cwd);
+      // 24 批 24b：客户端 sid 恒作桥侧会话/事件键（NATS subject、C7 归键）；仅显式 resume=true
+      // 才置 dshSid 走 --session-id 磁盘续接，否则引擎会话新建（dshSid 由引擎 session 事件回填，
+      // 见 845 行附近），修复门户 chat-* 新会话被引擎拒收（session does not exist; omit --session-id）。
       const record: SessionRecord = {
         sessionId: req.sessionId,
         cwd,
-        dshSid: req.sessionId,
-        resumed: true,
+        dshSid: req.resume === true ? req.sessionId : null,
+        resumed: req.resume === true,
         env,
         agentPreset: req.agentPreset ?? null,
         createdAt: Date.now(),

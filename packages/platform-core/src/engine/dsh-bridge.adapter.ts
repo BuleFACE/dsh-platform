@@ -177,7 +177,10 @@ export class DshBridgeAdapter implements EngineAdapter {
         'POST',
         this.config.paths.openSession,
         {
-          ...(resumeId ? { sessionId: resumeId } : {}),
+          // 24b：sessionId 恒传平台 sid——桥以其为会话/NATS 事件键（C7 按平台 sid 归键，历史才能按
+          // chat-* 重建）；仅显式续接（resumeId 有值）附带 resume:true，桥侧才置 dshSid 走 --session-id。
+          sessionId,
+          ...(resumeId ? { resume: true } : {}),
           cwd,
           ...(metadata.env ? { env: metadata.env } : {}),
           ...(agentPreset ? { agentPreset } : {}),

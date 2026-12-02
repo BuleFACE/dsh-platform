@@ -169,27 +169,29 @@ describe('DshBridgeAdapter（fake 桥，不联网）', () => {
     expect(turnReq?.path).toBe('/v1/sessions/s-resume/turns');
   });
 
-  it('新建会话：open body 不带 sessionId（由桥生成），续接才透传已知 id', async () => {
+  it('新建会话：open body 带平台 sid 作事件键但无 resume（引擎侧新建，由桥回填 dshSid）', async () => {
     const bridge = await start('normal');
     const adapter = makeAdapter(bridge);
     const handle = await adapter.openSession({ userId: 'u-1' });
 
     const openBody = bridge.requests.find((r) => r.path === '/v1/sessions')?.body as Record<string, unknown>;
-    expect(openBody).not.toHaveProperty('sessionId');
+    expect(openBody.sessionId).toBe(handle.sessionId);
+    expect(openBody).not.toHaveProperty('resume');
     expect(handle.sessionId).toBeTruthy();
   });
 
-  it('24 批：显式平台 sid 但无 resume（门户 chat-* 场景）→ open body 不带 sessionId，平台 sid 保留并映射桥自生 id', async () => {
+  it('24 批：显式平台 sid 但无 resume（门户 chat-* 场景）→ open body 带 sid 无 resume，映射恒等', async () => {
     const bridge = await start('normal');
     const adapter = makeAdapter(bridge);
     const handle = await adapter.openSession({ userId: 'u-1', sessionId: 'chat-24b-0001' });
 
     const openBody = bridge.requests.find((r) => r.path === '/v1/sessions')?.body as Record<string, unknown>;
-    expect(openBody).not.toHaveProperty('sessionId');
-    // 平台 sid 仍是 NATS/C7/cwd 键；桥自生 id（fake 桥缺省 s-fake）经 registry 映射
+    expect(openBody.sessionId).toBe('chat-24b-0001');
+    expect(openBody).not.toHaveProperty('resume');
+    // 平台 sid 仍是 NATS/C7/cwd 键；桥回显同 sid，registry 映射恒等
     expect(handle.sessionId).toBe('chat-24b-0001');
-    expect(adapter.lookupBridgeSessionId('chat-24b-0001')).toBe('s-fake');
-    expect(handle.engineRef.endsWith('#s-fake')).toBe(true);
+    expect(adapter.lookupBridgeSessionId('chat-24b-0001')).toBe('chat-24b-0001');
+    expect(handle.engineRef.endsWith('#chat-24b-0001')).toBe(true);
   });
 
   it('DP-2 防御纵深（序6-②）：续接态 sessionId 含点号（非单 token）在 mint 处即拒，早于桥与 PG', async () => {
@@ -292,8 +294,17 @@ describe('DshBridgeAdapter（fake 桥，不联网）', () => {
   });
 
   it('closeSession DELETE 路径注入真实 bridgeSessionId，不残留 :id 占位符', async () => {
-    const bridge = await start('normal');
-    const adapter = makeAdapter(bridge);
+    // 24b：open 体现在恒带平台 sid，fake 桥会回显同 id；为继续验证「桥侧 id≠平台 id 时按桥 id 注入」，
+    // 改用 scripted 桥返回独立 id。
+    const bridge = await startScripted((req) =>
+      req.method === 'POST' && req.path === '/v1/sessions'
+        ? { status: 200, body: { sessionId: 's-bridge-gen', cwd: '/root' } }
+        : { status: 200, body: { ok: true } },
+    );
+    const adapter = new DshBridgeAdapter(
+      { baseUrl: bridge.url, timeoutMs: 500, idleTimeoutMs: 100, workspaceRoot: '/workspace', paths: PATHS },
+      undefined,
+    );
     const handle = await adapter.openSession({ userId: 'u-1' });
 
     await adapter.closeSession(handle);
@@ -301,9 +312,9 @@ describe('DshBridgeAdapter（fake 桥，不联网）', () => {
     const deletes = bridge.requests.filter((r) => r.method === 'DELETE');
     expect(deletes).toHaveLength(1);
     // 真实桥会话 id 已落到路径，占位符 :id 不得残留
-    expect(deletes[0]?.path).toBe('/v1/sessions/s-fake');
+    expect(deletes[0]?.path).toBe('/v1/sessions/s-bridge-gen');
     expect(deletes[0]?.path).not.toContain(':id');
-    expect(handle.engineRef).toBe(`${bridge.url}#s-fake`);
+    expect(handle.engineRef).toBe(`${bridge.url}#s-bridge-gen`);
   });
 
   it('桥返回 404：closeSession 按幂等放行，不上抛、不记失败', async () => {

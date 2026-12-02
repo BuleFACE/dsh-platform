@@ -7,6 +7,11 @@
 export interface OpenSessionRequest {
   /** 已知 id 走磁盘续接；缺省由桥生成。 */
   sessionId?: string;
+  /**
+   * 24 批 24b：true=显式续接（dshSid=sessionId，headless 走 --session-id）；
+   * 缺省/false=sessionId 仅作桥侧会话/事件键，引擎会话新建（dshSid 由引擎 session 事件回填）。
+   */
+  resume?: boolean;
   /** 子进程工作目录；缺省由桥拼 `<workspaceRoot>/<sessionId>`，越出 workspaceRoot 前缀返回 400。 */
   cwd?: string;
   /** 追加到子进程环境变量的键值对（敏感值仍由调度器以 env 注入）。 */
