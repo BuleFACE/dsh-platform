@@ -26,6 +26,9 @@ env:
   PNPM_VERSION: '9.15.9'
   # CI 只做 lint / tsc 编译校验 / 单测，不需要 Electron 运行时，跳过二进制下载以控时长
   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+  # 测试运行需要可写工作区根（engine-bridge loadConfig 自检 workspaceRoot 存在且可写）；
+  # 指向 runner 临时目录，test job 内先 mkdir -p。不依赖宿主机固定路径。
+  DSH_WORKSPACE_ROOT: ${{ runner.temp }}/dsh-workspace
 
 jobs:
   lint:
@@ -120,6 +123,9 @@ jobs:
 
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
+
+      - name: Prepare writable workspace root (DSH_WORKSPACE_ROOT)
+        run: mkdir -p "$DSH_WORKSPACE_ROOT"
 
       - name: Unit tests
         run: pnpm test
