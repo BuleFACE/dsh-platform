@@ -53,8 +53,8 @@ local 环境允许空值但启动日志逐条 WARN；test 基线用占位值，�
 ## 6. 本地验收
 
 ```powershell
-cd D:\DoubaoRepo\DSH产品化重构
-$env:TEMP='D:\DoubaoRepo\DSH产品化重构\.tmp\vitest-tmp'
+cd D:\DoubaoRepo\DSHAgent
+$env:TEMP='D:\DoubaoRepo\DSHAgent\.tmp\vitest-tmp'
 & 'D:\DoubaoRepo\tools\node-v24.11.0-win-x64\node.exe' node_modules\vitest\vitest.mjs run `
   packages/platform-core/src/audit/audit.service.test.ts `
   packages/platform-core/src/config/config.loader.test.ts --root packages/platform-core

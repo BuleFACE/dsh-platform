@@ -1,0 +1,31 @@
+===== admin_repos_basic | exit_code=0 | 0.04s =====
+$ curl -s -u 'admin:Admin@2026!' -o /tmp/ar.txt -w 'http=%{http_code}\n' http://192.168.66.10:30083/api/v1/admin/repos; echo '--- body ---'; head -c 300 /tmp/ar.txt; echo
+[stdout]
+http=404
+--- body ---
+404 page not found
+
+===== admin_repos_token | exit_code=0 | 0.05s =====
+$ curl -s -H 'Authorization: token f55803ea1fc9bbf5fbfb5e40912a85756709648d' -o /tmp/ar2.txt -w 'http=%{http_code}\n' http://192.168.66.10:30083/api/v1/admin/repos; echo '--- body ---'; head -c 300 /tmp/ar2.txt; echo
+[stdout]
+http=404
+--- body ---
+404 page not found
+
+===== version_basic | exit_code=0 | 0.07s =====
+$ curl -s -u 'admin:Admin@2026!' -o /tmp/ver.txt -w 'http=%{http_code}\n' http://192.168.66.10:30083/api/v1/version; head -c 300 /tmp/ver.txt; echo
+[stdout]
+http=200
+{"version":"28.4.0"}
+
+===== config_basic | exit_code=0 | 0.04s =====
+$ curl -s -u 'admin:Admin@2026!' -o /tmp/cfg.txt -w 'http=%{http_code}\n' http://192.168.66.10:30083/api/v1/admin/config; head -c 300 /tmp/cfg.txt; echo
+[stdout]
+http=404
+404 page not found
+
+===== user_repos_token | exit_code=0 | 0.07s =====
+$ curl -s -H 'Authorization: token f55803ea1fc9bbf5fbfb5e40912a85756709648d' http://192.168.66.10:30083/api/v1/user/repos | python3 -c "import json,sys;d=json.load(sys.stdin);print([(r['full_name'],r['private'],r['empty'],r['size']) for r in d])"
+[stdout]
+[('admin/lfs-demo', True, False, 26), ('admin/lfs-demo2', True, True, 23)]
+

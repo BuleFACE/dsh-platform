@@ -1,0 +1,158 @@
+===== upload | exit_code=0 | 0s =====
+$ sftp put D:\DoubaoRepo\DSHAgent\研究记录-20261126\gitea-deploy\gitea-k3s.yaml -> /home/raticat/gitea-deploy/gitea-k3s.yaml
+
+===== apply | exit_code=0 | 0.24s =====
+$ kubectl apply -f /home/raticat/gitea-deploy/gitea-k3s.yaml 2>&1
+[stdout]
+namespace/gitea created
+secret/gitea-secret created
+service/gitea-postgres created
+statefulset.apps/gitea-postgres created
+service/gitea created
+statefulset.apps/gitea created
+
+===== sleep_10 | exit_code=0 | 10.05s =====
+$ sleep 10
+
+===== get_all | exit_code=0 | 0.14s =====
+$ kubectl get all -n gitea -o wide 2>&1
+[stdout]
+NAME                   READY   STATUS    RESTARTS   AGE   IP       NODE     NOMINATED NODE   READINESS GATES
+pod/gitea-0            0/1     Pending   0          10s   <none>   <none>   <none>           <none>
+pod/gitea-postgres-0   0/1     Pending   0          10s   <none>   <none>   raticat          <none>
+
+NAME                     TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)          AGE   SELECTOR
+service/gitea            NodePort    10.43.208.85   <none>        3000:30083/TCP   10s   app=gitea
+service/gitea-postgres   ClusterIP   10.43.175.7    <none>        5432/TCP         10s   app=gitea-postgres
+
+NAME                              READY   AGE   CONTAINERS   IMAGES
+statefulset.apps/gitea            0/1     10s   gitea        gitea/gitea:28.4.0
+statefulset.apps/gitea-postgres   0/1     10s   postgres     postgres:16-alpine
+
+===== get_pvc | exit_code=0 | 0.11s =====
+$ kubectl get pvc -n gitea 2>&1
+[stdout]
+NAME                      STATUS    VOLUME   CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+gitea-data-gitea-0        Pending                                      local-path     <unset>                 10s
+pgdata-gitea-postgres-0   Pending                                      local-path     <unset>                 10s
+
+===== get_svc | exit_code=0 | 0.11s =====
+$ kubectl get svc -n gitea 2>&1
+[stdout]
+NAME             TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)          AGE
+gitea            NodePort    10.43.208.85   <none>        3000:30083/TCP   10s
+gitea-postgres   ClusterIP   10.43.175.7    <none>        5432/TCP         10s
+
+===== wait_gitea_ready | exit_code=1 | 154.62s =====
+$ for i in $(seq 1 30); do st=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.phase}' 2>/dev/null); rd=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.containerStatuses[0].ready}' 2>/dev/null); echo "tick=$i phase=$st ready=$rd"; if [ "$rd" = "true" ]; then exit 0; fi; sleep 5; done; exit 1
+[stdout]
+tick=1 phase=Pending ready=
+tick=2 phase=Pending ready=
+tick=3 phase=Pending ready=
+tick=4 phase=Pending ready=
+tick=5 phase=Pending ready=
+tick=6 phase=Pending ready=
+tick=7 phase=Pending ready=
+tick=8 phase=Pending ready=
+tick=9 phase=Pending ready=
+tick=10 phase=Pending ready=
+tick=11 phase=Pending ready=
+tick=12 phase=Pending ready=
+tick=13 phase=Pending ready=
+tick=14 phase=Pending ready=
+tick=15 phase=Pending ready=
+tick=16 phase=Pending ready=
+tick=17 phase=Pending ready=
+tick=18 phase=Pending ready=
+tick=19 phase=Pending ready=
+tick=20 phase=Pending ready=
+tick=21 phase=Pending ready=
+tick=22 phase=Pending ready=
+tick=23 phase=Pending ready=
+tick=24 phase=Pending ready=
+tick=25 phase=Pending ready=
+tick=26 phase=Pending ready=
+tick=27 phase=Pending ready=
+tick=28 phase=Pending ready=
+tick=29 phase=Pending ready=
+tick=30 phase=Pending ready=
+
+===== pods_final | exit_code=0 | 0.11s =====
+$ kubectl get pods -n gitea -o wide 2>&1
+[stdout]
+NAME               READY   STATUS    RESTARTS   AGE     IP            NODE      NOMINATED NODE   READINESS GATES
+gitea-0            0/1     Pending   0          2m45s   <none>        <none>    <none>           <none>
+gitea-postgres-0   1/1     Running   0          2m45s   10.42.0.127   raticat   <none>           <none>
+
+===== pvc_final | exit_code=0 | 0.12s =====
+$ kubectl get pvc -n gitea 2>&1
+[stdout]
+NAME                      STATUS    VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+gitea-data-gitea-0        Pending                                                                        local-path     <unset>                 2m45s
+pgdata-gitea-postgres-0   Bound     pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0   5Gi        RWO            local-path     <unset>                 2m45s
+
+===== gitea_logs | exit_code=0 | 0.12s =====
+$ kubectl logs -n gitea -l app=gitea --tail=200 2>&1
+
+===== pg_logs | exit_code=0 | 0.12s =====
+$ kubectl logs -n gitea -l app=gitea-postgres --tail=80 2>&1
+[stdout]
+The files belonging to this database system will be owned by user "postgres".
+This user must also own the server process.
+
+The database cluster will be initialized with locale "en_US.utf8".
+The default database encoding has accordingly been set to "UTF8".
+The default text search configuration will be set to "english".
+
+Data page checksums are disabled.
+
+fixing permissions on existing directory /var/lib/postgresql/data/pgdata ... ok
+creating subdirectories ... ok
+selecting dynamic shared memory implementation ... posix
+selecting default max_connections ... 100
+selecting default shared_buffers ... 128MB
+selecting default time zone ... Asia/Shanghai
+creating configuration files ... ok
+running bootstrap script ... ok
+sh: locale: not found
+2026-11-27 18:09:07.541 CST [36] WARNING:  no usable system locales were found
+performing post-bootstrap initialization ... ok
+initdb: warning: enabling "trust" authentication for local connections
+initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+syncing data to disk ... ok
+
+
+Success. You can now start the database server using:
+
+    pg_ctl -D /var/lib/postgresql/data/pgdata -l logfile start
+
+waiting for server to start....2026-11-27 18:09:08.852 CST [42] LOG:  starting PostgreSQL 16.16 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-11-27 18:09:08.857 CST [42] LOG:  listening on Unix socket "/run/postgresql/.s.PGSQL.5432"
+2026-11-27 18:09:08.873 CST [45] LOG:  database system was shut down at 2026-11-27 18:09:08 CST
+2026-11-27 18:09:08.880 CST [42] LOG:  database system is ready to accept connections
+ done
+server started
+CREATE DATABASE
+
+
+/usr/local/bin/docker-entrypoint.sh: ignoring /docker-entrypoint-initdb.d/*
+
+waiting for server to shut down....2026-11-27 18:09:08.987 CST [42] LOG:  received fast shutdown request
+2026-11-27 18:09:08.993 CST [42] LOG:  aborting any active transactions
+2026-11-27 18:09:08.995 CST [42] LOG:  background worker "logical replication launcher" (PID 48) exited with exit code 1
+2026-11-27 18:09:08.995 CST [43] LOG:  shutting down
+2026-11-27 18:09:08.999 CST [43] LOG:  checkpoint starting: shutdown immediate
+2026-11-27 18:09:09.264 CST [43] LOG:  checkpoint complete: wrote 935 buffers (5.7%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.013 s, sync=0.234 s, total=0.269 s; sync files=301, longest=0.006 s, average=0.001 s; distance=4355 kB, estimate=4355 kB; lsn=0/1949CE0, redo lsn=0/1949CE0
+2026-11-27 18:09:09.267 CST [42] LOG:  database system is shut down
+ done
+server stopped
+
+PostgreSQL init process complete; ready for start up.
+
+2026-11-27 18:09:09.312 CST [1] LOG:  starting PostgreSQL 16.16 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+2026-11-27 18:09:09.312 CST [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-11-27 18:09:09.312 CST [1] LOG:  listening on IPv6 address "::", port 5432
+2026-11-27 18:09:09.321 CST [1] LOG:  listening on Unix socket "/run/postgresql/.s.PGSQL.5432"
+2026-11-27 18:09:09.331 CST [58] LOG:  database system was shut down at 2026-11-27 18:09:09 CST
+2026-11-27 18:09:09.338 CST [1] LOG:  database system is ready to accept connections
+

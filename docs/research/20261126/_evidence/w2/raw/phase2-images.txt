@@ -1,0 +1,32 @@
+===== mkdir_and_retag | exit_code=0 | 0.08s =====
+$ mkdir -p ~/gitea-deploy && docker tag docker.m.daocloud.io/library/postgres:16-alpine postgres:16-alpine && docker images | grep -E 'gitea/gitea|postgres.*16-alpine'
+[stdout]
+postgres                                                        16-alpine                      a3c40a6a77a9   8 days ago      295MB
+docker.m.daocloud.io/library/postgres                           16-alpine                      a3c40a6a77a9   8 days ago      295MB
+gitea/gitea                                                     latest                         5227fd00e6dd   11 days ago     191MB
+gitea/gitea                                                     28.4.0                         c64bcdead6a0   11 days ago     187MB
+
+===== docker_save | exit_code=0 | 2.22s =====
+$ docker save gitea/gitea:28.4.0 postgres:16-alpine -o ~/gitea-deploy/images.tar && ls -lh ~/gitea-deploy/images.tar
+[stdout]
+-rw------- 1 raticat raticat 455M 11月27日 18:06 /home/raticat/gitea-deploy/images.tar
+
+===== ctr_import | exit_code=0 | 5.57s =====
+$ echo pp521 | sudo -S k3s ctr images import ~/gitea-deploy/images.tar 2>&1
+[stdout]
+[sudo] raticat 的密码：time="2026-11-27T18:06:42+08:00" level=warning msg="DEPRECATION: The `configs` property of `[plugins.\"io.containerd.grpc.v1.cri\".registry]` is deprecated since containerd v1.5 and will be removed in containerd v2.4. Use `config_path` instead."
+docker.io/gitea/gitea:28.4.0            	saved	
+application/vnd.oci.image.manifest.v1+json sha256:754a2efebe6196183dd1cf939987da6affb5d346f97416240f1180ffe12738cd
+Importing	elapsed: 5.4 s	total:   0.0 B	(0.0 B/s)	
+docker.io/gitea/gitea:28.4.0            	saved	
+docker.io/library/postgres:16 alpine    	saved	
+application/vnd.oci.image.manifest.v1+json sha256:754a2efebe6196183dd1cf939987da6affb5d346f97416240f1180ffe12738cd
+application/vnd.oci.image.manifest.v1+json sha256:0f421ecf8edbf380958c9eab4a17294993733674d4905144303d24339a6cb424
+Importing	elapsed: 5.4 s	total:   0.0 B	(0.0 B/s)	
+
+===== ctr_verify | exit_code=0 | 0.36s =====
+$ echo pp521 | sudo -S k3s ctr images ls 2>&1 | grep -E 'gitea|postgres:16-alpine'
+[stdout]
+docker.io/gitea/gitea:28.4.0                                                                                                application/vnd.oci.image.manifest.v1+json                sha256:754a2efebe6196183dd1cf939987da6affb5d346f97416240f1180ffe12738cd 179.3 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/library/postgres:16-alpine                                                                                        application/vnd.oci.image.manifest.v1+json                sha256:0f421ecf8edbf380958c9eab4a17294993733674d4905144303d24339a6cb424 283.7 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+

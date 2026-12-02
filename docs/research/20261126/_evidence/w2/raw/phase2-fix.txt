@@ -1,0 +1,204 @@
+===== upload | exit_code=0 | 0s =====
+$ sftp put -> /home/raticat/gitea-deploy/gitea-k3s.yaml
+
+===== apply | exit_code=0 | 0.42s =====
+$ kubectl apply -f /home/raticat/gitea-deploy/gitea-k3s.yaml 2>&1
+[stdout]
+namespace/gitea unchanged
+secret/gitea-secret configured
+service/gitea-postgres unchanged
+statefulset.apps/gitea-postgres configured
+service/gitea unchanged
+statefulset.apps/gitea configured
+
+===== delete_pod | exit_code=0 | 0.75s =====
+$ kubectl delete pod gitea-0 -n gitea 2>&1
+[stdout]
+pod "gitea-0" deleted from gitea namespace
+
+===== wait_ready | exit_code=0 | 25.92s =====
+$ for i in $(seq 1 36); do rd=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.containerStatuses[0].ready}' 2>/dev/null); ph=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.phase}' 2>/dev/null); echo "tick=$i phase=$ph ready=$rd"; if [ "$rd" = "true" ]; then exit 0; fi; sleep 5; done; exit 1
+[stdout]
+tick=1 phase=Pending ready=false
+tick=2 phase=Running ready=false
+tick=3 phase=Running ready=false
+tick=4 phase=Running ready=false
+tick=5 phase=Running ready=false
+tick=6 phase=Running ready=true
+
+===== pods | exit_code=0 | 0.12s =====
+$ kubectl get pods -n gitea -o wide 2>&1
+[stdout]
+NAME               READY   STATUS    RESTARTS   AGE   IP            NODE      NOMINATED NODE   READINESS GATES
+gitea-0            1/1     Running   0          26s   10.42.0.131   raticat   <none>           <none>
+gitea-postgres-0   1/1     Running   0          10m   10.42.0.128   raticat   <none>           <none>
+
+===== processes | exit_code=1 | 0.11s =====
+$ kubectl exec -n gitea -l app=gitea -- sh -c 'ps aux' 2>&1
+[stdout]
+error: unknown shorthand flag: 'l' in -l
+See 'kubectl exec --help' for usage.
+
+===== app_ini | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'cat /data/gitea/conf/app.ini' 2>&1
+[stdout]
+APP_NAME = Gitea: Git with a cup of tea
+RUN_MODE = prod
+WORK_PATH = /data/gitea
+
+[repository]
+ROOT = /data/git/repositories
+DEFAULT_PRIVATE = private
+
+[repository.local]
+LOCAL_COPY_PATH = /data/gitea/tmp/local-repo
+
+[repository.upload]
+TEMP_PATH = /data/gitea/uploads
+
+[server]
+APP_DATA_PATH = /data/gitea
+DOMAIN = 192.168.66.10
+SSH_DOMAIN = localhost
+HTTP_PORT = 3000
+ROOT_URL = http://192.168.66.10:30083/
+DISABLE_SSH = true
+SSH_PORT = 22
+SSH_LISTEN_PORT = 22
+LFS_START_SERVER = false
+START_SSH_SERVER = false
+
+[database]
+PATH = /data/gitea/gitea.db
+DB_TYPE = postgres
+HOST = gitea-postgres.gitea.svc.cluster.local
+NAME = gitea
+USER = gitea
+PASSWD = Gitea@2026
+LOG_SQL = false
+
+[indexer]
+ISSUE_INDEXER_PATH = /data/gitea/indexers/issues.bleve
+
+[session]
+PROVIDER_CONFIG = /data/gitea/sessions
+
+[picture]
+AVATAR_UPLOAD_PATH = /data/gitea/avatars
+REPOSITORY_AVATAR_UPLOAD_PATH = /data/gitea/repo-avatars
+
+[attachment]
+PATH = /data/gitea/attachments
+
+[log]
+MODE = console
+LEVEL = info
+ROOT_PATH = /data/gitea/log
+
+[security]
+INSTALL_LOCK = true
+SECRET_KEY = e562da610ff3ccd1e352007d9dacd3db0bccf4bfcfc59c0ae89d790770b4ec13
+INTERNAL_TOKEN = 825680618c0a410ea20cd8d25d935c76a1eb6f9216c7f777c926c658fd7e6c56
+
+[service]
+DISABLE_REGISTRATION = true
+REQUIRE_SIGNIN_VIEW = true
+
+[lfs]
+PATH = /data/git/lfs
+
+[installation]
+INSTALL_LOCK = true
+
+[actions]
+ENABLED = false
+
+[oauth2]
+JWT_SECRET = 9lFh9vZGcF-z9TALuDvzRajIyjWLwYoGK4ixGDYZBIU
+
+===== http_login | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'wget -qO- -S http://127.0.0.1:3000/user/login 2>&1 | head -n 15'
+[stdout]
+  HTTP/1.1 200 OK
+  Cache-Control: max-age=0, private, must-revalidate
+  Content-Type: text/html; charset=utf-8
+  Set-Cookie: i_like_gitea=97bf58b9cf6c4074; Path=/; HttpOnly; SameSite=Lax
+  Set-Cookie: redirect_to=%2F; Path=/; HttpOnly; SameSite=Lax
+  Set-Cookie: gitea_incredible=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Date: Fri, 27 Nov 2026 10:22:58 GMT
+  Connection: close
+  Transfer-Encoding: chunked
+  
+<!DOCTYPE html>
+<html lang="en-US" data-theme="gitea-auto">
+<head>
+
+===== healthz | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'wget -qO- http://127.0.0.1:3000/api/healthz' 2>&1
+[stdout]
+{
+  "status": "pass",
+  "description": "Gitea: Git with a cup of tea",
+  "checks": {
+    "database:ping": [
+      {
+        "status": "pass",
+        "time": "2026-11-27T10:22:58Z"
+      }
+    ],
+    "cache:ping": [
+      {
+        "status": "pass",
+        "time": "2026-11-27T10:22:58Z"
+      }
+    ]
+  }
+}
+
+===== logs | exit_code=0 | 0.13s =====
+$ kubectl logs -n gitea gitea-0 2>&1 | head -n 120
+[stdout]
+s6-supervise openssh: warning: unable to spawn ./run (waiting 60 seconds): No such file or directory
+2026/11/27 18:22:32 cmd/web.go:273:runWeb() [I] Starting Gitea on PID: 17
+2026/11/27 18:22:32 cmd/web.go:117:showWebStartupMessage() [I] Gitea version: 28.4.0 built with go1.27.4 : bindata, timetzdata, 
+2026/11/27 18:22:32 cmd/web.go:118:showWebStartupMessage() [I] * RunMode: prod
+2026/11/27 18:22:32 cmd/web.go:119:showWebStartupMessage() [I] * AppPath: /usr/local/bin/gitea
+2026/11/27 18:22:32 cmd/web.go:120:showWebStartupMessage() [I] * WorkPath: /data/gitea
+2026/11/27 18:22:32 cmd/web.go:121:showWebStartupMessage() [I] * CustomPath: /data/gitea
+2026/11/27 18:22:32 cmd/web.go:122:showWebStartupMessage() [I] * ConfigFile: /data/gitea/conf/app.ini
+2026/11/27 18:22:32 cmd/web.go:123:showWebStartupMessage() [I] Prepare to run web server
+2026/11/27 18:22:32 routers/init.go:117:InitWebInstalled() [I] Git version: 2.54.1 (home: /data/gitea/home)
+2026/11/27 18:22:33 modules/storage/storage.go:241:initAttachments() [I] Initialising Attachment storage with type: local
+2026/11/27 18:22:33 modules/storage/local.go:49:NewLocalStorage() [I] Creating new Local Storage at /data/gitea/attachments
+2026/11/27 18:22:33 modules/storage/storage.go:231:initAvatars() [I] Initialising Avatar storage with type: local
+2026/11/27 18:22:33 modules/storage/local.go:49:NewLocalStorage() [I] Creating new Local Storage at /data/gitea/avatars
+2026/11/27 18:22:33 modules/storage/storage.go:257:initRepoAvatars() [I] Initialising Repository Avatar storage with type: local
+2026/11/27 18:22:33 modules/storage/local.go:49:NewLocalStorage() [I] Creating new Local Storage at /data/gitea/repo-avatars
+2026/11/27 18:22:33 modules/storage/storage.go:263:initRepoArchives() [I] Initialising Repository Archive storage with type: local
+2026/11/27 18:22:33 modules/storage/local.go:49:NewLocalStorage() [I] Creating new Local Storage at /data/gitea/repo-archive
+2026/11/27 18:22:33 modules/storage/storage.go:273:initPackages() [I] Initialising Packages storage with type: local
+2026/11/27 18:22:33 modules/storage/local.go:49:NewLocalStorage() [I] Creating new Local Storage at /data/gitea/packages
+2026/11/27 18:22:33 routers/common/db.go:22:InitDBEngine() [I] Beginning ORM engine initialization.
+2026/11/27 18:22:33 routers/common/db.go:29:InitDBEngine() [I] ORM engine initialization attempt #1/10...
+2026/11/27 18:22:33 cmd/web.go:207:serveInstalled() [I] PING DATABASE postgres
+2026/11/27 18:22:37 routers/init.go:138:InitWebInstalled() [I] ORM engine initialization successful!
+2026/11/27 18:22:37 .../indexer/issues/indexer.go:78:InitIssueIndexer.1() [I] PID 17: Initializing Issue Indexer: bleve
+2026/11/27 18:22:37 .../indexer/stats/indexer.go:41:populateRepoIndexer() [I] Populating the repo stats indexer with existing repositories
+2026/11/27 18:22:38 routers/init.go:86:syncAppConfForGit() [I] AppPath changed from '' to '/usr/local/bin/gitea'
+2026/11/27 18:22:38 routers/init.go:91:syncAppConfForGit() [I] CustomConf changed from '' to '/data/gitea/conf/app.ini'
+2026/11/27 18:22:38 routers/init.go:97:syncAppConfForGit() [I] re-sync repository hooks ...
+2026/11/27 18:22:38 routers/init.go:100:syncAppConfForGit() [I] re-write ssh public keys ...
+2026/11/27 18:22:38 .../ssh_key_authorized_keys.go:55:rewriteAllPublicKeys.1() [W] Unable to remove temporary authorized keys file: /data/git/.ssh/authorized_keys.tmp: Error: remove /data/git/.ssh/authorized_keys.tmp: no such file or directory
+2026/11/27 18:22:38 .../indexer/issues/indexer.go:155:InitIssueIndexer.2() [I] Issue Indexer Initialization took 66.637085ms
+2026/11/27 18:22:38 cmd/web.go:233:serveInstalled() [I] Audit record output: disabled
+2026/11/27 18:22:38 cmd/web.go:339:listen() [I] Listen: http://0.0.0.0:3000
+2026/11/27 18:22:38 cmd/web.go:343:listen() [I] AppURL(ROOT_URL): http://192.168.66.10:30083/
+2026/11/27 18:22:38 modules/graceful/server.go:53:NewServer() [I] Starting new Web server: tcp:0.0.0.0:3000 on PID: 17
+2026/11/27 18:22:52 .../src/net/http/server.go:2362:HandlerFunc.ServeHTTP() [I] PING DATABASE postgres
+2026/11/27 18:22:52 HTTPRequest [I] router: completed GET /api/healthz for 10.42.0.1:47008, 200 OK in 6.5ms @ healthcheck/check.go:76(healthcheck.Check)
+2026/11/27 18:22:58 HTTPRequest [I] router: completed GET /user/login for 127.0.0.1:60992, 200 OK in 7.5ms @ auth/auth.go:276(auth.SignIn)
+2026/11/27 18:22:58 .../src/net/http/server.go:2362:HandlerFunc.ServeHTTP() [I] PING DATABASE postgres
+2026/11/27 18:22:58 HTTPRequest [I] router: completed GET /api/healthz for 127.0.0.1:32776, 200 OK in 0.3ms @ healthcheck/check.go:76(healthcheck.Check)
+

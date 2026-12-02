@@ -1,0 +1,102 @@
+===== session_login | exit_code=0 | 0.07s =====
+$ curl -s -c /tmp/gitea.cookie -o /dev/null -w 'login_http=%{http_code}\n' -d 'user_name=admin&password=Admin@2026!' http://192.168.66.10:30083/user/login
+[stdout]
+login_http=303
+
+===== settings_fetch | exit_code=0 | 0.07s =====
+$ curl -s -b /tmp/gitea.cookie http://192.168.66.10:30083/admin/lfs-demo/settings -o /tmp/settings.html && wc -c /tmp/settings.html && grep -c -i lfs /tmp/settings.html
+[stdout]
+70919 /tmp/settings.html
+44
+
+===== settings_fields | exit_code=0 | 0.05s =====
+$ grep -o -E 'name="[^"]+"' /tmp/settings.html | sort -u | head -n 80
+[stdout]
+name="action"
+name="admin"
+name="admin/lfs-demo"
+name="allow_only_contributors_to_track_time"
+name="author"
+name="_autofill_dummy_password"
+name="_autofill_dummy_username"
+name="avatar"
+name="default_allow_maintainer_edit"
+name="default_delete_branch_after_merge"
+name="default_target_branch"
+name="default_wiki_branch"
+name="description"
+name="enable_autodetect_manual_merge"
+name="enable_close_issues_via_commit_in_any_branch"
+name="enable_code"
+name="enable_external_tracker"
+name="enable_external_wiki"
+name="enable_health_check"
+name="enable_internal_tracker"
+name="enable_issue_dependencies"
+name="enable_packages"
+name="enable_projects"
+name="enable_pulls"
+name="enable_releases"
+name="enable_timetracker"
+name="enable_wiki"
+name="external_tracker_regexp_pattern"
+name="external_tracker_url"
+name="external_wiki_url"
+name="issues"
+name="keywords"
+name="lfs-demo"
+name="new_owner_name"
+name="private"
+name="projects_mode"
+name="pull_requests"
+name="pulls_allow_fast_forward_only"
+name="pulls_allow_manual_merge"
+name="pulls_allow_merge"
+name="pulls_allow_merge_update"
+name="pulls_allow_rebase"
+name="pulls_allow_rebase_merge"
+name="pulls_allow_rebase_update"
+name="pulls_allow_squash"
+name="pulls_default_merge_style"
+name="pulls_default_update_style"
+name="pulls_ignore_whitespace"
+name="push_mirror_address"
+name="push_mirror_id"
+name="push_mirror_interval"
+name="push_mirror_password"
+name="push_mirror_sync_on_commit"
+name="push_mirror_username"
+name="referrer"
+name="releases"
+name="repo_id"
+name="repo_name"
+name="request_reindex_type"
+name="template"
+name="tracker_issue_style"
+name="tracker_url_format"
+name="trust_model"
+name="viewport"
+name="website"
+
+===== settings_lfs_lines | exit_code=0 | 0.05s =====
+$ grep -i -o -E '.{20}LFS.{40}' /tmp/settings.html | head -n 20
+[stdout]
+<title>Repository - lfs-demo - Gitea: Git with a cup of tea</ti
+nt-full-name="admin/lfs-demo" data-tooltip-content="Switch repo
+utton" href="/admin/lfs-demo.rss" data-tooltip-content="RSS Fee
+a-fetch-url="/admin/lfs-demo/action/participate" data-fetch-syn
+a-fetch-url="/admin/lfs-demo/action/watch" data-fetch-sync="$bo
+a-fetch-url="/admin/lfs-demo/action/ignore" data-fetch-sync="$b
+="repo_name" value="lfs-demo" data-repo-name="lfs-demo" require
+orm" action="/admin/lfs-demo/settings/avatar" method="post" enc
+n" data-url="/admin/lfs-demo/settings/avatar/delete">Delete Cur
+e the <strong>admin/lfs-demo</strong> repository, including cod
+
+===== binary_symbols | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'grep -a -o -E "lfs_enabled|LFSEnabled|EnableLFS|IsLFSDisabled|disable_lfs" /usr/local/bin/gitea | sort -u | head'
+
+===== swagger | exit_code=0 | 0.06s =====
+$ curl -s -b /tmp/gitea.cookie -o /tmp/swagger.json -w 'swagger_http=%{http_code} size=%{size_download}\n' http://192.168.66.10:30083/api/v1/swagger && grep -o -E '/api/v1/repos/[^"]*lfs[^"]*' /tmp/swagger.json | sort -u | head
+[stdout]
+swagger_http=403 size=58
+

@@ -4,7 +4,7 @@
 
 ## A. 记忆通路选型（必须先拍板）
 
-现状：`dsh-mnemon` 是**进程内 DSH 插件**，不暴露独立 HTTP REST；headless 引擎镜像没装插件、`DSH_HOME` 为空；网关的 `HttpMnemonTransport` 期望独立 HTTP endpoint。两条路：
+现状：`dsh-mnemon` 是**进程内 DSH 插件**，不暴露独立 HTTP REST；执行引擎镜像没装插件、`DSH_HOME` 为空；网关的 `HttpMnemonTransport` 期望独立 HTTP endpoint。两条路：
 
 - **路线 (a) 镜像内置插件**：把 mnemon 插件烘进引擎镜像（或持久化 `DSH_HOME`），传输层改进程内调用。改动集中在镜像与桥。
 - **路线 (b) HTTP 适配层**：新建独立 mnemon 服务，暴露 `/memory.add`、`/memory.recall`，按 `docs/dsh-mnemon-contract.md` 的契约响应。改动集中在新服务。

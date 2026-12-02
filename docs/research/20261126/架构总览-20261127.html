@@ -1,0 +1,583 @@
+<html style="margin:0;padding:0;">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSH Agent 五层架构总览（v3 · 2026-11-27，2026-11-28 增补 C7/R11）</title>
+<style>
+  * { box-sizing: border-box; }
+  .wrap {
+    width: 100%;
+    box-sizing: border-box;
+    background: #08203A;
+    color: #FFFFFF;
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", "Source Han Sans SC", sans-serif;
+    word-break: keep-all;
+    overflow-wrap: normal;
+  }
+  .page { max-width: 1600px; margin: 0 auto; padding: 12px 28px; }
+
+  /* ===== 标题区 ===== */
+  .header { text-align: center; margin-bottom: 12px; }
+  .title { font-size: 44px; font-weight: 700; color: #FFD400; letter-spacing: 2px; line-height: 1.2; }
+  .subtitle { font-size: 18px; color: #C9D8EA; margin-top: 4px; }
+
+  /* ===== 三条硬约束 ===== */
+  .constraints {
+    border: 2px solid #FFD400;
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 12px;
+    background: #0E2E52;
+  }
+  .constraints-title { font-size: 32px; font-weight: 700; color: #FFD400; margin-bottom: 6px; }
+  .constraint-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+  .constraint-list li { display: flex; gap: 12px; align-items: flex-start; font-size: 18px; line-height: 1.3; }
+  .c-num {
+    flex: 0 0 auto;
+    width: 26px; height: 26px;
+    border-radius: 50%;
+    background: #FFD400; color: #08203A;
+    font-size: 18px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    margin-top: 2px;
+  }
+  .c-name { color: #FFD400; font-weight: 700; }
+
+  /* ===== 层带 ===== */
+  .band {
+    background: #0E2E52;
+    border-radius: 10px;
+    padding: 10px 12px 10px;
+    border-left: 6px solid var(--accent, #5E9BD6);
+  }
+  .band-head { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+  .layer-chip {
+    font-size: 24px; font-weight: 700; color: #08203A;
+    background: #FFD400; border-radius: 6px; padding: 2px 12px; white-space: nowrap;
+  }
+  .layer-name { font-size: 32px; font-weight: 700; color: #FFD400; white-space: nowrap; }
+  .layer-desc { font-size: 18px; color: #C9D8EA; }
+
+  .grid { display: grid; gap: 8px; }
+  .g3 { grid-template-columns: repeat(3, 1fr); }
+  .g5 { grid-template-columns: repeat(5, 1fr); }
+  .g-auto { grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start; }
+  .row .card { flex: 1 1 230px; }
+
+  .card {
+    background: #123A66; border-radius: 8px;
+    padding: 14px;
+    display: flex; flex-direction: column; gap: 3px;
+    min-width: 0;
+  }
+  .chead { display: flex; align-items: baseline; gap: 8px; }
+  .num { font-size: 18px; font-weight: 700; color: #FFD400; white-space: nowrap; }
+  .cname { font-size: 24px; font-weight: 700; line-height: 1.2; }
+  .cduty {
+    font-size: 18px; line-height: 1.3; color: #DCE7F3;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  /* ===== 层间流向节点 ===== */
+  .flow {
+    display: flex; flex-direction: column; align-items: center; gap: 3px;
+    margin: 5px 0;
+  }
+  .flow-node {
+    display: flex; align-items: center; gap: 10px;
+    background: #0A2747; border-radius: 999px; padding: 4px 14px;
+  }
+  .fcap {
+    font-size: 18px; font-weight: 700; color: #08203A;
+    background: #9FBAD6; border-radius: 6px; padding: 3px 12px; white-space: nowrap;
+  }
+  .farrow { font-size: 24px; color: #FFD400; white-space: nowrap; }
+  .flabel { font-size: 18px; line-height: 1.35; white-space: nowrap; }
+  .flow-tail { display: flex; flex-direction: column; align-items: center; }
+  .stem { width: 3px; height: 5px; background: #FFD400; }
+  .tri-down { width: 0; height: 0; border-left: 8px solid transparent; border-right: 8px solid transparent; border-top: 8px solid #FFD400; }
+  .tri-up { width: 0; height: 0; border-left: 8px solid transparent; border-right: 8px solid transparent; border-bottom: 8px solid #FFD400; }
+
+  .flow-key { gap: 6px; }
+  .flow-key .flow-node { border: 2px solid #FFD400; background: #14335C; }
+  .fcap-y { background: #FFD400; }
+  .tags { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+  .tag {
+    font-size: 18px; color: #08203A; background: #FFD400;
+    border-radius: 6px; padding: 4px 12px; white-space: nowrap;
+  }
+  .note { font-size: 18px; color: #FFD400; font-weight: 700; white-space: nowrap; }
+  .flow-note { font-size: 18px; color: #9FBAD6; text-align: center; line-height: 1.4; }
+
+  /* L1 层内窄连接件 F1 */
+  .inline-link {
+    align-self: flex-start;
+    display: flex; flex-direction: column; align-items: center; gap: 4px;
+    padding: 10px 12px; background: #0A2747; border-radius: 8px;
+  }
+  .inline-link .farrow { font-size: 20px; }
+  .inline-link .flabel { font-size: 18px; white-space: nowrap; }
+
+  /* ===== L4 两种形态 ===== */
+  .x-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; align-items: stretch; }
+  .x-card {
+    background: #123A66; border-radius: 8px; padding: 12px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .x-head { display: flex; gap: 10px; align-items: flex-start; }
+  .x-head .txt { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .x-inner { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; flex: 1; }
+  .sub {
+    background: #0E2E52; border: 1px solid #2A5585; border-radius: 8px;
+    padding: 12px; display: flex; flex-direction: column; gap: 3px; min-width: 0;
+  }
+
+  /* ===== L5 分组 ===== */
+  .l5-groups { display: flex; flex-direction: column; gap: 8px; }
+  .group { display: flex; flex-direction: column; gap: 6px; }
+  .group-title { font-size: 18px; font-weight: 700; color: #FFD400; }
+  .l5-store { grid-template-columns: repeat(2, 1fr); }
+  .l5-ext { grid-template-columns: repeat(3, 1fr); }
+
+  /* ===== 跨层旁路 ===== */
+  .bypass { margin-top: 12px; background: #0E2E52; border-radius: 10px; padding: 10px 12px; }
+  .section-title { font-size: 32px; font-weight: 700; color: #FFD400; margin-bottom: 6px; }
+  .bypass-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    padding: 2px 0; border-top: 1px dashed #3A6292;
+  }
+  .bypass-row:first-of-type { border-top: none; }
+  .dash-line { display: inline-block; width: 40px; border-top: 3px dashed #FFD400; }
+
+  /* ===== 图例 ===== */
+  .legend { margin-top: 12px; background: #0E2E52; border-radius: 10px; padding: 10px 12px; }
+  .legend-row { display: flex; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 6px; align-items: center; }
+  .legend-row:last-child { margin-bottom: 0; }
+  .leg-item { font-size: 18px; display: flex; align-items: center; gap: 10px; }
+  .line-solid { display: inline-block; width: 44px; border-top: 3px solid #FFFFFF; }
+  .line-dashed { display: inline-block; width: 44px; border-top: 3px dashed #FFD400; }
+  .arrow-sym { font-size: 22px; color: #FFD400; width: 28px; text-align: center; }
+  .layer-leg { display: flex; align-items: center; gap: 8px; }
+  .layer-leg .swatch { display: inline-block; width: 22px; height: 22px; border-radius: 5px; border-left: 6px solid var(--accent); background: #123A66; }
+
+  /* ===== 脚注 / 页脚 ===== */
+  .footnote { margin-top: 10px; font-size: 18px; color: #C9D8EA; line-height: 1.4; }
+  .footer {
+    margin-top: 10px; padding-top: 8px; border-top: 1px solid #2A5585;
+    font-size: 18px; color: #9FBAD6; display: flex; flex-wrap: wrap; gap: 8px 24px;
+  }
+</style>
+
+<div class="wrap">
+  <div class="page">
+
+    <!-- 1. 标题区 -->
+    <div class="header">
+      <div class="title">DSH Agent 产品化重构 · 五层架构总览</div>
+      <div class="subtitle">2026-11-27 · 五层架构 v3 · 2026-11-28 增补 C7 / R11</div>
+    </div>
+
+    <!-- 2. 三条硬约束 -->
+    <section class="constraints">
+      <div class="constraints-title">三条硬约束</div>
+      <ol class="constraint-list">
+        <li>
+          <span class="c-num">1</span>
+          <span><span class="c-name">引擎不认识用户</span>：只认识一个 home 物化副本 + 一份凭据 + 一个 cwd + 一个 task；uid→home 映射在 L2；执行器身份在中继侧、不在引擎内。</span>
+        </li>
+        <li>
+          <span class="c-num">2</span>
+          <span><span class="c-name">引擎无状态，持久态在云端会话存储</span>：Pod 可随时丢弃；冷恢复经 `session-persistence-remote` 回放云端会话 + 本地 WAL。home 只是物化副本（profile / storages / 凭据）。</span>
+        </li>
+        <li>
+          <span class="c-num">3</span>
+          <span><span class="c-name">执行归属</span>：会话在 uid 级可见（多端同一会话），任何端可打开；执行位置＝新建会话默认引擎 + 运行时不可达降级云端，降级后不接续原执行器进程态。</span>
+        </li>
+      </ol>
+    </section>
+
+    <!-- 3. L1 交互与用户层 -->
+    <section class="band" style="--accent:#7FB3E8;">
+      <header class="band-head">
+        <span class="layer-chip">L1</span>
+        <span class="layer-name">交互与用户层</span>
+        <span class="layer-desc">前端无状态 · 后端常驻</span>
+      </header>
+      <div class="row">
+        <div class="card">
+          <div class="chead"><span class="num">U1</span><span class="cname">LibreChat 前端</span></div>
+          <div class="cduty" style="white-space:normal;overflow:visible;text-overflow:clip;">壳：认证跳转 · 路由 · 布局 · 主题 · i18n · 设置页 · 管理后台</div>
+          <div class="cduty" style="white-space:normal;overflow:visible;text-overflow:clip;">壳内自建会话界面：会话列表 · 事件流渲染 · 输入区 · 工具 / 交付卡片 · fork / 重命名 / 删除 · 搜索</div>
+        </div>
+        <div class="inline-link">
+          <span class="fcap">F1</span>
+          <span class="farrow">→</span>
+          <span class="flabel">HTTP</span>
+          <span class="flabel">会话请求与控制（发送 / 中断 / fork）</span>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">U2</span><span class="cname">用户管理后端</span></div>
+          <div class="cduty" style="white-space:normal;overflow:visible;text-overflow:clip;">认证 · 应用壳后端（配置 / 白名单 / 审计）</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">U3</span><span class="cname">MongoDB</span></div>
+          <div class="cduty" style="white-space:normal;overflow:visible;text-overflow:clip;">认证 · 配置 · 预设表 · 会话索引（不存正文）</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- F2：L1 ↔ L2（写路径下行） -->
+    <div class="flow">
+      <div class="flow-node">
+        <span class="fcap">F2</span>
+        <span class="farrow">↓</span>
+        <span class="flabel">写路径：会话 API（会话生命周期 / 发送 / fork）；订阅事件流移交 C7</span>
+      </div>
+      <div class="flow-note">单向 U2 → C1 · 下行；写路径走 F2→F3，事件订阅走 F9</div>
+      <div class="flow-tail">
+        <span class="stem"></span>
+        <span class="tri-down"></span>
+      </div>
+    </div>
+
+    <!-- F9：L2 → L1（事件订阅下行，多端） -->
+    <div class="flow">
+      <div class="flow-node">
+        <span class="fcap">F9</span>
+        <span class="farrow">↓</span>
+        <span class="flabel">C7 → U1 / U2 · 会话事件订阅（多端）：snapshot（含 cursor）+ 事件增量 + 吐字帧</span>
+      </div>
+      <div class="flow-note">下行 WebSocket（与 /api/remote.mux 同族）；鉴权令牌由 U2 签发、C7 校验</div>
+      <div class="flow-tail">
+        <span class="stem"></span>
+        <span class="tri-down"></span>
+      </div>
+    </div>
+
+    <!-- L2 会话编排层 -->
+    <section class="band" style="--accent:#5E9BD6;">
+      <header class="band-head">
+        <span class="layer-chip">L2</span>
+        <span class="layer-name">会话编排层</span>
+        <span class="layer-desc">云端 · 无状态 · 不挂用户卷</span>
+      </header>
+      <div class="grid g3">
+        <div class="card">
+          <div class="chead"><span class="num">C1</span><span class="cname">会话编排</span></div>
+          <div class="cduty" style="white-space:normal;overflow:visible;text-overflow:clip;">生命周期 · uid→home 映射 · 会话 API（创建 / 发送 / fork / 重命名 / 删除 / 搜索）</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">C2</span><span class="cname">设备注册表</span></div>
+          <div class="cduty">执行器注册心跳 · 路由</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">C3</span><span class="cname">云盘协调</span></div>
+          <div class="cduty">checkout / checkin 编排</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">C4</span><span class="cname">profile 物化</span></div>
+          <div class="cduty">依赖安装 · 硬链 / link</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">C5</span><span class="cname">凭据下发</span></div>
+          <div class="cduty">写凭据到 home · 热重载</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">C6</span><span class="cname">任务中心</span></div>
+          <div class="cduty">安装更新卸载 · 状态机</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">C7</span><span class="cname">会话事件总线</span></div>
+          <div class="cduty" style="white-space:normal;overflow:visible;text-overflow:clip;">上行接入 / 扇出 / 快照缓存 / 游标契约；不落盘、不编排</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- F3：L2 ↔ L3（全图最醒目） -->
+    <div class="flow flow-key">
+      <div class="flow-node">
+        <span class="fcap fcap-y">F3</span>
+        <span class="farrow">↓</span>
+        <span class="flabel">C1 → R1 · 5 项交付</span>
+      </div>
+      <div class="tags">
+        <span class="tag">task 字符串</span>
+        <span class="tag">sessionId</span>
+        <span class="tag">cwd</span>
+        <span class="tag">agentPreset</span>
+        <span class="tag">home 路径 + 凭据路径</span>
+        <span class="note">旁注：uid 不出 L2</span>
+      </div>
+      <div class="flow-tail">
+        <span class="stem"></span>
+        <span class="tri-down"></span>
+      </div>
+    </div>
+
+    <!-- F8：L3 → L2（事件上行，逆向） -->
+    <div class="flow">
+      <div class="flow-node">
+        <span class="fcap">F8</span>
+        <span class="farrow">↑</span>
+        <span class="flabel">R11 → C7 · 事件上行：session/event 逐事件 + agent/assistant-stream 逐 chunk + 进入时 snapshot</span>
+      </div>
+      <div class="flow-note">上行出站 WebSocket（引擎主动连出，NAT 友好，与 F7 同构）；断线重连后先重发新 snapshot，不逐帧补发</div>
+      <div class="flow-tail">
+        <span class="tri-up"></span>
+        <span class="stem"></span>
+      </div>
+    </div>
+
+    <!-- L3 引擎层 -->
+    <section class="band" style="--accent:#4F86C6;">
+      <header class="band-head">
+        <span class="layer-chip">L3</span>
+        <span class="layer-name">引擎层</span>
+        <span class="layer-desc">云端 Pod · 按 (uid, executor) 分片</span>
+      </header>
+      <div class="grid g5">
+        <div class="card">
+          <div class="chead"><span class="num">R1</span><span class="cname">薄驱动</span></div>
+          <div class="cduty">create / resume</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R2</span><span class="cname">dsh-base</span></div>
+          <div class="cduty">内核行集合</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R3</span><span class="cname">预设 realm</span></div>
+          <div class="cduty">预设注册 · 嵌套插件树</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R4</span><span class="cname">agent loop</span></div>
+          <div class="cduty">消息序列 · 工具循环</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R5</span><span class="cname">system-prompt</span></div>
+          <div class="cduty">系统提示拼装瀑布</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R6</span><span class="cname">compaction</span></div>
+          <div class="cduty">窗口压缩 · 结果裁剪</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R7</span><span class="cname">tools</span></div>
+          <div class="cduty">工具注册 · 出口选择</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R8</span><span class="cname">fs-remote</span></div>
+          <div class="cduty">远程文件 · 16 方法</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R9</span><span class="cname">subprocess-remote</span></div>
+          <div class="cduty">远程子进程 · 4 方法</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R10</span><span class="cname">sandbox-remote</span></div>
+          <div class="cduty">远程沙箱 · confine</div>
+        </div>
+        <div class="card">
+          <div class="chead"><span class="num">R11</span><span class="cname">事件出口</span></div>
+          <div class="cduty" style="white-space:normal;overflow:visible;text-overflow:clip;">订 session/event + assistant-stream，出站推 C7</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- F4：L3 ↔ L4 -->
+    <div class="flow">
+      <div class="flow-node">
+        <span class="fcap">F4</span>
+        <span class="farrow">↓</span>
+        <span class="flabel">R8 / R9 / R10 → X1 / X2 · 工具调用协议（RPC）</span>
+      </div>
+      <div class="flow-note">F4 逻辑链路 L3→L4；v1 实现经 L2 中继（执行器 outbound 连接挂在编排层）</div>
+      <div class="flow-tail">
+        <span class="stem"></span>
+        <span class="tri-down"></span>
+      </div>
+    </div>
+
+    <!-- L4 执行层 -->
+    <section class="band" style="--accent:#7C9BE0;">
+      <header class="band-head">
+        <span class="layer-chip">L4</span>
+        <span class="layer-name">执行层</span>
+        <span class="layer-desc">两种形态 · 各持一套本地 provider</span>
+      </header>
+      <div class="x-grid">
+        <div class="x-card">
+          <div class="x-head">
+            <span class="num">X1</span>
+            <div class="txt">
+              <div class="cname">PC 守护进程</div>
+              <div class="cduty">per-user · 承接工具调用</div>
+            </div>
+          </div>
+          <div class="x-inner">
+            <div class="sub">
+              <div class="chead"><span class="num">X3</span><span class="cname">fs-local</span></div>
+              <div class="cduty">文件系统 16 方法 · 本地实现</div>
+            </div>
+            <div class="sub">
+              <div class="chead"><span class="num">X4</span><span class="cname">subprocess-local</span></div>
+              <div class="cduty">进程执行 4 方法 · 本地实现</div>
+            </div>
+            <div class="sub">
+              <div class="chead"><span class="num">X5</span><span class="cname">sandbox-local</span></div>
+              <div class="cduty">沙箱 confine · 本地实现</div>
+            </div>
+            <div class="sub">
+              <div class="chead"><span class="num">X6</span><span class="cname">工作区</span></div>
+              <div class="cduty">会话 cwd · 本地目录</div>
+            </div>
+          </div>
+        </div>
+        <div class="x-card">
+          <div class="x-head">
+            <span class="num">X2</span>
+            <div class="txt">
+              <div class="cname">Pod sidecar</div>
+              <div class="cduty">云电脑 · loopback 通信</div>
+            </div>
+          </div>
+          <div class="x-inner">
+            <div class="sub">
+              <div class="chead"><span class="num">X3</span><span class="cname">fs-local</span></div>
+              <div class="cduty">文件系统 16 方法 · 本地实现</div>
+            </div>
+            <div class="sub">
+              <div class="chead"><span class="num">X4</span><span class="cname">subprocess-local</span></div>
+              <div class="cduty">进程执行 4 方法 · 本地实现</div>
+            </div>
+            <div class="sub">
+              <div class="chead"><span class="num">X5</span><span class="cname">sandbox-local</span></div>
+              <div class="cduty">沙箱 confine · 本地实现</div>
+            </div>
+            <div class="sub">
+              <div class="chead"><span class="num">X6</span><span class="cname">工作区</span></div>
+              <div class="cduty">会话 cwd · 云盘 checkout</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- F5：L4 ↔ L5 -->
+    <div class="flow">
+      <div class="flow-node">
+        <span class="fcap">F5</span>
+        <span class="farrow">⇄</span>
+        <span class="flabel">X1 / X2 ⇄ S1 · checkout / checkin</span>
+        <span class="note">仅云电脑模式；本地模式不走</span>
+      </div>
+      <div class="flow-tail">
+        <span class="tri-up"></span>
+        <span class="stem"></span>
+        <span class="tri-down"></span>
+      </div>
+    </div>
+
+    <!-- L5 存储与外部 -->
+    <section class="band" style="--accent:#93B4D6;">
+      <header class="band-head">
+        <span class="layer-chip">L5</span>
+        <span class="layer-name">存储与外部</span>
+        <span class="layer-desc">内网既有服务 / 存储</span>
+      </header>
+      <div class="l5-groups">
+        <div class="group">
+          <div class="group-title">存储</div>
+          <div class="grid l5-store">
+            <div class="card">
+              <div class="chead"><span class="num">S1</span><span class="cname">云盘</span></div>
+              <div class="cduty">Gitea 项目仓 · 工作区来源</div>
+            </div>
+            <div class="card">
+              <div class="chead"><span class="num">S2</span><span class="cname">会话存储</span></div>
+              <div class="cduty">remote 云端会话后端 · home 物化副本</div>
+            </div>
+          </div>
+        </div>
+        <div class="group">
+          <div class="group-title">外部服务</div>
+          <div class="grid l5-ext">
+            <div class="card">
+              <div class="chead"><span class="num">S3</span><span class="cname">MCPHub</span></div>
+              <div class="cduty">集群 MCPHub（streamable-http）· 审计</div>
+            </div>
+            <div class="card">
+              <div class="chead"><span class="num">S4</span><span class="cname">四库</span></div>
+              <div class="cduty">rule / param 配置库（memory / knowledge 走 brain）</div>
+            </div>
+            <div class="card">
+              <div class="chead"><span class="num">S5</span><span class="cname">内网市场服务</span></div>
+              <div class="cduty">静态 index.json · 图标</div>
+            </div>
+            <div class="card">
+              <div class="chead"><span class="num">S6</span><span class="cname">Verdaccio</span></div>
+              <div class="cduty">npm 内网源</div>
+            </div>
+            <div class="card">
+              <div class="chead"><span class="num">S7</span><span class="cname">模型端点</span></div>
+              <div class="cduty">内网 LLM API</div>
+            </div>
+            <div class="card">
+              <div class="chead"><span class="num">S8</span><span class="cname">k3s + local-path + Harbor</span></div>
+              <div class="cduty">部署底座</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 跨层旁路 -->
+    <section class="bypass">
+      <div class="section-title">跨层旁路</div>
+      <div class="bypass-row">
+        <span class="fcap">F6</span>
+        <span class="dash-line"></span>
+        <span class="farrow">↓</span>
+        <span class="flabel">L3 R4 → L5 S7 · 模型端点调用（HTTP(S) + SSE）</span>
+      </div>
+      <div class="bypass-row">
+        <span class="fcap">F7</span>
+        <span class="dash-line"></span>
+        <span class="farrow">↑</span>
+        <span class="flabel">L4 X1 / X2 → L2 C2 · outbound WSS 注册（上线 / 心跳租约，NAT 友好）· 向上回连</span>
+      </div>
+    </section>
+
+    <!-- 图例 -->
+    <section class="legend">
+      <div class="section-title">图例</div>
+      <div class="legend-row">
+        <span class="leg-item"><span class="line-solid"></span>实线：已接线有契约（主流程）</span>
+        <span class="leg-item"><span class="line-dashed"></span>虚线：旁路 / 回连注册（F6 模型端点、F7 执行器回连、F8 引擎上行）</span>
+        <span class="leg-item"><span class="arrow-sym">↓</span>向下：主流程下行</span>
+        <span class="leg-item"><span class="arrow-sym">⇄</span>双向：云盘读写同步</span>
+        <span class="leg-item"><span class="arrow-sym">↑</span>向上：回连 / 引擎上行</span>
+      </div>
+      <div class="legend-row">
+        <span class="leg-item"><span class="layer-leg"><span class="swatch" style="--accent:#7FB3E8;"></span></span>L1 · U 交互与用户层</span>
+        <span class="leg-item"><span class="layer-leg"><span class="swatch" style="--accent:#5E9BD6;"></span></span>L2 · C 会话编排层</span>
+        <span class="leg-item"><span class="layer-leg"><span class="swatch" style="--accent:#4F86C6;"></span></span>L3 · R 引擎层</span>
+        <span class="leg-item"><span class="layer-leg"><span class="swatch" style="--accent:#7C9BE0;"></span></span>L4 · X 执行层</span>
+        <span class="leg-item"><span class="layer-leg"><span class="swatch" style="--accent:#93B4D6;"></span></span>L5 · S 存储与外部</span>
+      </div>
+    </section>
+
+    <!-- 层界判据脚注 -->
+    <div class="footnote">
+      层界判据：必须在引擎启动之前完成的归 L2；必须在推理过程中完成的归 L3；需要跨实例全局视图的归 L2。
+    </div>
+
+    <!-- 页脚 -->
+    <div class="footer">
+      <span>口径文件：研究记录-20261126 / 架构口径-v3-五层-20261127.md</span>
+      <span>版本：五层架构 v3 · 2026-11-27（2026-11-28 增补 C7 会话事件总线 / R11 事件出口）</span>
+      <span>计数：35 组件 / 9 条箭头</span>
+    </div>
+
+  </div>
+</div>
+</html>

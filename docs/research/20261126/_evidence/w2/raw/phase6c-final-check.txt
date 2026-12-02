@@ -1,0 +1,55 @@
+===== pods_svc_pvc | exit_code=0 | 0.12s =====
+$ kubectl get pods,svc,pvc -n gitea 2>&1
+[stdout]
+NAME                   READY   STATUS    RESTARTS   AGE
+pod/gitea-0            1/1     Running   0          5m22s
+pod/gitea-postgres-0   1/1     Running   0          43m
+
+NAME                     TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)          AGE
+service/gitea            NodePort    10.43.208.85   <none>        3000:30083/TCP   46m
+service/gitea-postgres   ClusterIP   10.43.175.7    <none>        5432/TCP         46m
+
+NAME                                            STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+persistentvolumeclaim/gitea-data-gitea-0        Bound    pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9   5Gi        RWO            local-path     <unset>                 46m
+persistentvolumeclaim/pgdata-gitea-postgres-0   Bound    pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0   5Gi        RWO            local-path     <unset>                 46m
+
+===== sts_env | exit_code=0 | 0.12s =====
+$ kubectl get sts gitea -n gitea -o jsonpath='{range .spec.template.spec.containers[0].env[*]}{.name}={.value}{"\n"}{end}'
+[stdout]
+GITEA__database__DB_TYPE=postgres
+GITEA__database__HOST=gitea-postgres.gitea.svc.cluster.local
+GITEA__database__NAME=gitea
+GITEA__database__USER=gitea
+GITEA__database__PASSWD=
+GITEA__server__DOMAIN=192.168.66.10
+GITEA__server__ROOT_URL=http://192.168.66.10:30083/
+GITEA__server__DISABLE_SSH=true
+GITEA__server__START_SSH_SERVER=false
+GITEA__server__SSH_PORT=22
+GITEA__server__LFS_START_SERVER=true
+GITEA__actions__ENABLED=false
+GITEA__service__DISABLE_REGISTRATION=true
+GITEA__service__REQUIRE_SIGNIN_VIEW=true
+GITEA__repository__DEFAULT_PRIVATE=private
+GITEA__security__INSTALL_LOCK=true
+GITEA__security__SECRET_KEY=
+GITEA__security__INTERNAL_TOKEN=
+TZ=Asia/Shanghai
+
+===== images | exit_code=0 | 0.11s =====
+$ kubectl get sts gitea gitea-postgres -n gitea -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.containers[0].image}{"\n"}{end}'
+[stdout]
+gitea	gitea/gitea:28.4.0
+gitea-postgres	postgres:16-alpine
+
+===== batch_demo | exit_code=0 | 0.06s =====
+$ curl -s -o /dev/null -w 'lfs-demo batch=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation":"upload","transfers":["basic"],"objects":[{"oid":"988c94d8fe425d6d34f04779e774c9da628ce7b8587afa37bb69bcb22789cc65","size":4096}]}'
+[stdout]
+lfs-demo batch=200
+
+===== ini_line24 | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'sed -n "24p;26p" /data/gitea/conf/app.ini'
+[stdout]
+LFS_START_SERVER = true
+LFS_JWT_SECRET = I794vyfQPK1LBcVIXrjZK04MHomMMg1vjdXrgPl-yvE
+

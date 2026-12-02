@@ -1,0 +1,23 @@
+===== drop_indexes | exit_code=0 | 0s =====
+$ (sts json)
+[stdout]
+indexes=[18, 19] names=['GITEA__lfs__ENABLED', 'GITEA__server__LFS_START_SERVER']
+
+===== json_patch_remove | exit_code=0 | 0.12s =====
+$ kubectl patch sts gitea -n gitea --type=json -p '[{"op": "remove", "path": "/spec/template/spec/containers/0/env/19"}, {"op": "remove", "path": "/spec/template/spec/containers/0/env/18"}]' 2>&1
+[stdout]
+statefulset.apps/gitea patched
+
+===== wait_ready | exit_code=0 | 25.48s =====
+$ for i in $(seq 1 36); do rd=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.containerStatuses[0].ready}' 2>/dev/null); if [ "$rd" = "true" ]; then exit 0; fi; sleep 5; done; exit 1
+
+===== container_env_final | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- env | grep -i lfs || echo '(no LFS env in container)'
+[stdout]
+(no LFS env in container)
+
+===== sts_env_final | exit_code=0 | 0.11s =====
+$ kubectl get sts gitea -n gitea -o json | python3 -c "import json,sys;d=json.load(sys.stdin);print([e['name'] for e in d['spec']['template']['spec']['containers'][0]['env']])"
+[stdout]
+['GITEA__database__DB_TYPE', 'GITEA__database__HOST', 'GITEA__database__NAME', 'GITEA__database__USER', 'GITEA__database__PASSWD', 'GITEA__server__DOMAIN', 'GITEA__server__ROOT_URL', 'GITEA__server__DISABLE_SSH', 'GITEA__server__START_SSH_SERVER', 'GITEA__server__SSH_PORT', 'GITEA__actions__ENABLED', 'GITEA__service__DISABLE_REGISTRATION', 'GITEA__service__REQUIRE_SIGNIN_VIEW', 'GITEA__repository__DEFAULT_PRIVATE', 'GITEA__security__INSTALL_LOCK', 'GITEA__security__SECRET_KEY', 'GITEA__security__INTERNAL_TOKEN', 'TZ']
+

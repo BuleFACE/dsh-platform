@@ -1,0 +1,19 @@
+===== crictl_sudo | exit_code=0 | 0.17s =====
+$ echo pp521 | sudo -S crictl images 2>&1 | grep -iE 'gitea|postgres'
+[stdout]
+docker.io/gitea/gitea                                 28.4.0                    c64bcdead6a0e       72.2MB
+docker.io/library/postgres                            15-alpine                 6dd85ce89ef21       115MB
+docker.io/library/postgres                            16-alpine                 a3c40a6a77a9a       297MB
+docker.io/library/postgres                            16-bookworm               74b11758bfe1b       161MB
+
+===== ctr_sudo | exit_code=0 | 0.37s =====
+$ echo pp521 | sudo -S k3s ctr images ls 2>&1 | grep -iE 'gitea|postgres'
+[stdout]
+docker.io/gitea/gitea:28.4.0                                                                                                application/vnd.oci.image.index.v1+json                   sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309 68.8 MiB  linux/amd64,linux/arm64,linux/riscv64                                                                               io.cri-containerd.image=managed 
+docker.io/gitea/gitea@sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309                               application/vnd.oci.image.index.v1+json                   sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309 68.8 MiB  linux/amd64,linux/arm64,linux/riscv64                                                                               io.cri-containerd.image=managed 
+docker.io/library/postgres:15-alpine                                                                                        application/vnd.oci.image.index.v1+json                   sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d 110.1 MiB linux/386,linux/amd64,linux/arm/v6,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x              io.cri-containerd.image=managed 
+docker.io/library/postgres:16-alpine                                                                                        application/vnd.oci.image.manifest.v1+json                sha256:0f421ecf8edbf380958c9eab4a17294993733674d4905144303d24339a6cb424 283.7 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/library/postgres:16-bookworm                                                                                      application/vnd.oci.image.index.v1+json                   sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175 153.9 MiB linux/386,linux/amd64,linux/arm/v7,linux/arm64/v8,linux/ppc64le                                                     io.cri-containerd.image=managed 
+docker.io/library/postgres@sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175                          application/vnd.oci.image.index.v1+json                   sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175 153.9 MiB linux/386,linux/amd64,linux/arm/v7,linux/arm64/v8,linux/ppc64le                                                     io.cri-containerd.image=managed 
+docker.io/library/postgres@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d                          application/vnd.oci.image.index.v1+json                   sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d 110.1 MiB linux/386,linux/amd64,linux/arm/v6,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x              io.cri-containerd.image=managed 
+

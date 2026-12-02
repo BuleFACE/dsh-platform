@@ -1,0 +1,310 @@
+# =============================================================================
+# Gitea 28.4.0 + PostgreSQL 16-alpine  k3s 部署清单（单实例 × 单实例）
+#
+# 口径（已拍板）：
+#   - 两个 PVC 均走 k3s 自带 local-path（WaitForFirstConsumer），不引 NFS；
+#   - 配置全部通过 GITEA__section__key 环境变量注入，不挂载 app.ini 文件
+#     （只读 ConfigMap 会被安装向导回写导致启动失败）；
+#   - INSTALL_LOCK=true 跳过安装向导；不开 SSH；Actions 关闭；
+#     关闭开放注册；必须登录可见；新建仓库默认私有；
+#   - PG 只走 ClusterIP；Gitea HTTP 走 NodePort；单副本 StatefulSet；
+#   - 不配置 imagePullSecret（生产 Harbor push 免登录、yaml 无需 secret）。
+#
+# 本清单按测试 VM（192.168.66.10:30083）填写；真机按 README §5.1
+# 替换 DOMAIN / ROOT_URL / NodePort 与镜像地址。
+#
+# 端口说明（实测偏差，务必阅读）：
+#   原定 NodePort 30081，实测在测试 VM 上已被 weknora/frontend 占用
+#   （`kubectl get svc -A` 可见 weknora frontend 80:30081/TCP），按边界
+#   不改动既有资源，本清单改用实测空闲的 30083。上 ARM64 真机前必须先
+#   `kubectl get svc -A` + `ss -ltn` 复核端口占用，必要时改 nodePort。
+#
+# 镜像：
+#   测试 VM（x86_64）已导入 docker.io/gitea/gitea:28.4.0、
+#   docker.io/library/postgres:16-alpine（均 linux/amd64）。
+#   生产（麒麟 ARM64）镜像行替换为：
+#     192.168.11.50:30090/weknora/gitea:28.4.0
+#     192.168.11.50:30090/weknora/postgres:16-alpine
+#   （ARM64 镜像需在打包环境另行构建/拉取，x86 镜像不可直接外推。）
+#
+# 适用：k3s v1.36.x；离线内网可直接 `kubectl apply -f gitea-k3s.yaml`。
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 命名空间：新资源只放 gitea，不触碰既有命名空间
+# -----------------------------------------------------------------------------
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gitea
+  labels:
+    name: gitea
+---
+# -----------------------------------------------------------------------------
+# Secret：数据库口令 + Gitea 会话/内部令牌
+#   生产环境请用 `openssl rand -hex 32` 重新生成 SECRET_KEY / INTERNAL_TOKEN，
+#   并通过 Secret 管理系统下发，不要把生产口令写进清单。
+#   LFS_JWT_SECRET 不在此设置：不设置时 Gitea 自动生成并持久化到
+#   /data/gitea/conf/app.ini；如需固定密钥，用 env GITEA__server__LFS_JWT_SECRET 注入。
+# -----------------------------------------------------------------------------
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gitea-secret
+  namespace: gitea
+type: Opaque
+stringData:
+  # PostgreSQL 应用库口令（开发演示值，生产必须替换）
+  POSTGRES_PASSWORD: "Gitea@2026"
+  # [security] SECRET_KEY：会话 Cookie / 签名密钥
+  SECRET_KEY: "e562da610ff3ccd1e352007d9dacd3db0bccf4bfcfc59c0ae89d790770b4ec13"
+  # [security] INTERNAL_TOKEN：内部 API 调用签名令牌
+  INTERNAL_TOKEN: "825680618c0a410ea20cd8d25d935c76a1eb6f9216c7f777c926c658fd7e6c56"
+---
+# =============================================================================
+# PostgreSQL 16-alpine（单实例，仅集群内可达）
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitea-postgres
+  namespace: gitea
+  labels:
+    app: gitea-postgres
+spec:
+  type: ClusterIP            # PG 不对外暴露，只供 gitea Pod 访问
+  selector:
+    app: gitea-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: gitea-postgres
+  namespace: gitea
+  labels:
+    app: gitea-postgres
+spec:
+  serviceName: gitea-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gitea-postgres
+  template:
+    metadata:
+      labels:
+        app: gitea-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          # 生产镜像：192.168.11.50:30090/weknora/postgres:16-alpine
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_USER          # 应用库用户
+              value: gitea
+            - name: POSTGRES_DB            # 应用库名
+              value: gitea
+            - name: POSTGRES_PASSWORD      # 口令来自 Secret，不写死在 env 明文
+              valueFrom:
+                secretKeyRef:
+                  name: gitea-secret
+                  key: POSTGRES_PASSWORD
+            - name: PGDATA                 # 数据子目录，避免直接挂在数据卷根目录告警
+              value: /var/lib/postgresql/data/pgdata
+            - name: TZ                     # 容器时区统一 Asia/Shanghai
+              value: Asia/Shanghai
+          volumeMounts:
+            - name: pgdata            # 与下方 volumeClaimTemplates 名称一致；StatefulSet 自动注入
+              mountPath: /var/lib/postgresql/data
+          resources:
+            # 保守配额：测试 VM 上既有业务很重，不给集群加压
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "gitea", "-d", "gitea"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "gitea", "-d", "gitea"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path      # 显式指定 k3s 自带 local-path
+        resources:
+          requests:
+            storage: 5Gi
+---
+# =============================================================================
+# Gitea 28.4.0（单实例，HTTP NodePort 30083）
+# =============================================================================
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitea
+  namespace: gitea
+  labels:
+    app: gitea
+spec:
+  type: NodePort
+  selector:
+    app: gitea
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000
+      nodePort: 30083                    # 原定 30081 被占用，实测改用 30083
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: gitea
+  namespace: gitea
+  labels:
+    app: gitea
+spec:
+  serviceName: gitea
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gitea
+  template:
+    metadata:
+      labels:
+        app: gitea
+    spec:
+      containers:
+        - name: gitea
+          image: gitea/gitea:28.4.0
+          # 生产镜像：192.168.11.50:30090/weknora/gitea:28.4.0
+          ports:
+            - containerPort: 3000
+              name: http
+          env:
+            # ---- 数据库连接（env 注入，不挂 app.ini）----
+            - name: GITEA__database__DB_TYPE
+              value: postgres
+            - name: GITEA__database__HOST
+              value: gitea-postgres.gitea.svc.cluster.local
+            - name: GITEA__database__NAME
+              value: gitea
+            - name: GITEA__database__USER
+              value: gitea
+            - name: GITEA__database__PASSWD
+              valueFrom:
+                secretKeyRef:
+                  name: gitea-secret
+                  key: POSTGRES_PASSWORD
+
+            # ---- 站点访问地址：执行器通过 NodePort 访问 ----
+            - name: GITEA__server__DOMAIN
+              value: 192.168.66.10
+            - name: GITEA__server__ROOT_URL
+              value: http://192.168.66.10:30083/
+
+            # ---- 关闭 SSH：执行器全走 HTTPS + access token，不启 SSH 服务 ----
+            - name: GITEA__server__DISABLE_SSH
+              value: "true"
+            - name: GITEA__server__START_SSH_SERVER
+              value: "false"
+            - name: GITEA__server__SSH_PORT
+              value: "22"
+
+            # ---- 内置 LFS（交付基线显式开启，大文件走 LFS）----
+            # 实测背景（Gitea 28.4.0，证据第 9 节）：
+            #   1) 出厂默认 LFS_START_SERVER=false：无任何 env 时 LFS 路由不注册，
+            #      batch 接口返回 404；
+            #   2) 不要用 GITEA__lfs__ENABLED：它是惰性键，只把 [lfs] ENABLED 写进
+            #      app.ini，不注册 LFS 路由，开启无效；
+            #   3) 服务端开启端点不等于客户端自动走 LFS：仓库仍需 .gitattributes
+            #      （* filter=lfs diff=lfs merge=lfs -text）跟踪大文件，推送才真正经 LFS。
+            - name: GITEA__server__LFS_START_SERVER
+              value: "true"
+
+            # ---- 关闭 Gitea Actions（本平台不自托管 CI  Runner）----
+            - name: GITEA__actions__ENABLED
+              value: "false"
+
+            # ---- 关闭开放注册；必须登录才能浏览 ----
+            - name: GITEA__service__DISABLE_REGISTRATION
+              value: "true"
+            - name: GITEA__service__REQUIRE_SIGNIN_VIEW
+              value: "true"
+
+            # ---- 新建仓库默认私有（内部代码不外泄）----
+            - name: GITEA__repository__DEFAULT_PRIVATE
+              value: private
+
+            # ---- 跳过安装向导：纯 env 配置，不回写/不依赖挂载的 app.ini ----
+            # 注意：INSTALL_LOCK 在 Gitea 配置里属于 [security] 段（实测：
+            # 误写成 [installation] 段不会被读取，仍会进入安装页）。
+            - name: GITEA__security__INSTALL_LOCK
+              value: "true"
+
+            # ---- 签名密钥来自 Secret ----
+            - name: GITEA__security__SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gitea-secret
+                  key: SECRET_KEY
+            - name: GITEA__security__INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gitea-secret
+                  key: INTERNAL_TOKEN
+
+            - name: TZ
+              value: Asia/Shanghai
+          volumeMounts:
+            - name: gitea-data        # 与下方 volumeClaimTemplates 名称一致；StatefulSet 自动注入
+              mountPath: /data
+            # 用 emptyDir 遮蔽镜像内置的 s6 openssh 服务目录，阻止容器内
+            # 附带的 system sshd 启动（本平台执行器只走 HTTPS + access token）。
+            - name: no-openssh
+              mountPath: /etc/s6/openssh
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          # 探针走 /api/healthz（安装页模式下也返回 200，避免就绪探测 404 重启循环）
+          readinessProbe:
+            httpGet:
+              path: /api/healthz
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/healthz
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+      volumes:
+        - name: no-openssh
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: gitea-data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: local-path      # 显式指定 k3s 自带 local-path
+        resources:
+          requests:
+            storage: 5Gi

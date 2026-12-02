@@ -1,0 +1,181 @@
+===== check_script_run | exit_code=0 | 1.44s =====
+$ bash -n /home/raticat/gitea-deploy/check-gitea.sh && NS=gitea NODE_IP=192.168.66.10 NODE_PORT=30083 ADMIN_USER=admin ADMIN_PASS='Admin@2026!' GITEA_TOKEN=f55803ea1fc9bbf5fbfb5e40912a85756709648d EXPECT_ARCH=x86_64 bash /home/raticat/gitea-deploy/check-gitea.sh
+[stdout]
+-----------------------------------------------------------------------------
+Gitea 部署复核  时间=2026-11-27 18:52:10 CST  节点=192.168.66.10:30083  命名空间=gitea
+-----------------------------------------------------------------------------
+检查 1: 节点 CPU 架构
+命令: uname -m
+输出: x86_64
+期望: x86_64
+判定: 【通过】架构与期望一致 (x86_64)
+-----------------------------------------------------------------------------
+-----------------------------------------------------------------------------
+检查 2: kubectl 连通性与命名空间存在
+命令: kubectl get ns gitea
+输出:
+    NAME    STATUS   AGE
+    gitea   Active   43m
+判定: 【通过】命名空间 gitea 存在
+-----------------------------------------------------------------------------
+检查 3: Pod 运行状态
+命令: kubectl get pods -n gitea -o wide
+输出:
+    NAME               READY   STATUS    RESTARTS   AGE    IP            NODE      NOMINATED NODE   READINESS GATES
+    gitea-0            1/1     Running   0          101s   10.42.0.139   raticat   <none>           <none>
+    gitea-postgres-0   1/1     Running   0          39m    10.42.0.128   raticat   <none>           <none>
+判定: 【通过】2 个 Pod 处于 1/1 Running（gitea-0、gitea-postgres-0）
+-----------------------------------------------------------------------------
+检查 4: PVC 绑定状态与 StorageClass
+命令: kubectl get pvc -n gitea -o wide
+输出:
+    NAME                      STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE   VOLUMEMODE
+    gitea-data-gitea-0        Bound    pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9   5Gi        RWO            local-path     <unset>                 43m   Filesystem
+    pgdata-gitea-postgres-0   Bound    pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0   5Gi        RWO            local-path     <unset>                 43m   Filesystem
+判定: 【通过】两个 PVC 均 Bound
+-----------------------------------------------------------------------------
+PVC StorageClass: local-path 
+判定: 【通过】StorageClass 为 local-path
+-----------------------------------------------------------------------------
+检查 5: local-path 主机落盘路径与属主
+命令: kubectl get pvc -n gitea -o jsonpath=...
+输出:
+    gitea-data-gitea-0 pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9
+    pgdata-gitea-postgres-0 pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0
+  PVC gitea-data-gitea-0 -> PV pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9 -> 主机路径 /var/lib/rancher/k3s/storage/pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9_gitea_gitea-data-gitea-0
+判定: 【警告】主机路径不可见（可能在其他节点）；PV 路径=/var/lib/rancher/k3s/storage/pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9_gitea_gitea-data-gitea-0
+-----------------------------------------------------------------------------
+  PVC pgdata-gitea-postgres-0 -> PV pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0 -> 主机路径 /var/lib/rancher/k3s/storage/pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0_gitea_pgdata-gitea-postgres-0
+判定: 【警告】主机路径不可见（可能在其他节点）；PV 路径=/var/lib/rancher/k3s/storage/pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0_gitea_pgdata-gitea-postgres-0
+-----------------------------------------------------------------------------
+检查 6: Service 类型与端口
+命令: kubectl get svc -n gitea -o wide
+输出:
+    NAME             TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)          AGE   SELECTOR
+    gitea            NodePort    10.43.208.85   <none>        3000:30083/TCP   43m   app=gitea
+    gitea-postgres   ClusterIP   10.43.175.7    <none>        5432/TCP         43m   app=gitea-postgres
+判定: 【通过】PostgreSQL Service 为 ClusterIP（不对外暴露）
+-----------------------------------------------------------------------------
+判定: 【通过】Gitea Service 为 NodePort
+-----------------------------------------------------------------------------
+检查 7: HTTP 登录页与健康检查
+命令: curl -o /dev/null -w '%{http_code}' http://192.168.66.10:30083/user/login
+输出: HTTP 200
+判定: 【通过】登录页 200（未被安装向导拦截）
+-----------------------------------------------------------------------------
+命令: curl -s http://192.168.66.10:30083/api/healthz
+输出:
+    {
+      "status": "pass",
+      "description": "Gitea: Git with a cup of tea",
+      "checks": {
+        "database:ping": [
+          {
+            "status": "pass",
+            "time": "2026-11-27T10:52:10Z"
+          }
+        ],
+        "cache:ping": [
+          {
+            "status": "pass",
+            "time": "2026-11-27T10:52:10Z"
+          }
+        ]
+      }
+    }
+判定: 【通过】healthz 数据库/缓存探测 pass
+-----------------------------------------------------------------------------
+命令: curl -u admin:*** http://192.168.66.10:30083/api/v1/version
+输出: {"version":"28.4.0"}
+判定: 【通过】版本 28.4.0
+-----------------------------------------------------------------------------
+检查 8: API token 鉴权
+命令: curl -H 'Authorization: token ***' http://192.168.66.10:30083/api/v1/user
+输出:
+    {"id":1,"login":"admin","type":"User","login_name":"","source_id":0,"full_name":"","email":"admin@gitea.local","avatar_url":"http://192.168.66.10:30083/avatars/6ce907a5cda249893605aedb299eff3e6b264ba63a75b358fc1fc0cddf59281b","html_url":"http://192.168.66.10:30083/admin","language":"en-US","is_admin":true,"last_login":"2026-11-27T18:30:39+08:00","created":"2026-11-27T18:24:04+08:00","restricted":false,"active":true,"prohibit_login":false,"location":"","website":"","description":"","visibility":"public","followers_count":0,"following_count":0,"starred_repos_count":0,"username":"admin"}
+判定: 【通过】token 鉴权成功，返回用户信息
+-----------------------------------------------------------------------------
+检查 9: 关键配置口径（StatefulSet env 与 app.ini）
+命令: kubectl get sts gitea -n gitea -o jsonpath=...env
+输出:
+    GITEA__database__DB_TYPE=postgres
+    GITEA__database__HOST=gitea-postgres.gitea.svc.cluster.local
+    GITEA__database__NAME=gitea
+    GITEA__database__USER=gitea
+    GITEA__database__PASSWD=
+    GITEA__server__DOMAIN=192.168.66.10
+    GITEA__server__ROOT_URL=http://192.168.66.10:30083/
+    GITEA__server__DISABLE_SSH=true
+    GITEA__server__START_SSH_SERVER=false
+    GITEA__server__SSH_PORT=22
+    GITEA__server__LFS_START_SERVER=true
+    GITEA__actions__ENABLED=false
+    GITEA__service__DISABLE_REGISTRATION=true
+    GITEA__service__REQUIRE_SIGNIN_VIEW=true
+    GITEA__repository__DEFAULT_PRIVATE=private
+    GITEA__security__INSTALL_LOCK=true
+    GITEA__security__SECRET_KEY=
+    GITEA__security__INTERNAL_TOKEN=
+    TZ=Asia/Shanghai
+判定: 【通过】GITEA__server__DISABLE_SSH=true
+-----------------------------------------------------------------------------
+判定: 【通过】GITEA__actions__ENABLED=false
+-----------------------------------------------------------------------------
+判定: 【通过】GITEA__service__DISABLE_REGISTRATION=true
+-----------------------------------------------------------------------------
+判定: 【通过】GITEA__service__REQUIRE_SIGNIN_VIEW=true
+-----------------------------------------------------------------------------
+判定: 【通过】GITEA__repository__DEFAULT_PRIVATE=private
+-----------------------------------------------------------------------------
+判定: 【通过】GITEA__security__INSTALL_LOCK=true
+-----------------------------------------------------------------------------
+判定: 【通过】GITEA__server__LFS_START_SERVER=true
+-----------------------------------------------------------------------------
+命令: kubectl exec ... grep app.ini 关键项
+输出:
+    DISABLE_SSH = true
+    LFS_START_SERVER = true
+    INSTALL_LOCK = true
+判定: 【通过】app.ini [security] INSTALL_LOCK=true
+-----------------------------------------------------------------------------
+检查 10: LFS 全局层（交付基线期望开启，batch 接口实测，不抄文档）
+背景: Gitea 28.4.0 出厂默认 LFS_START_SERVER=false（无任何 env 时 LFS 路由不注册，batch 404）；本交付基线显式 GITEA__server__LFS_START_SERVER=true，期望 batch 200、LFS 端点存在。
+命令: curl -X POST .../lfs-demo.git/info/lfs/objects/batch
+输出: HTTP 200
+    {"objects":[{"oid":"1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18","size":2048}]}判定: 【通过】全局 LFS 开启态，batch 200、端点存在（符合交付基线）
+-----------------------------------------------------------------------------
+检查 11: LFS 仓库层（是否存在仓库级 LFS 开关）
+命令: curl ... /api/v1/repos/admin/lfs-demo
+输出(节选): {"id":1,"owner":{"id":1,"login":"admin","type":"User","login_name":"","source_id":0,"full_name":"","email":"admin@gitea.local","avatar_url":"http://192.168.66.10:30083/avatars/6ce907a5cda249893605aedb299eff3e6b264ba63a75b358fc1fc0cddf59281b","html_url":"http://192.168.66.10:30083/admin","language":"
+返回 JSON 中含 lfs 的字段: （无）
+判定: 【通过】仓库 API 无 lfs_enabled 类字段（Gitea 28.4.0 无仓库级 LFS 开关，跟随全局）
+-----------------------------------------------------------------------------
+检查 12: 时区配置
+命令: kubectl exec ... 'echo TZ=$TZ; date'
+输出:
+    TZ=Asia/Shanghai
+    Fri Nov 27 10:52:11 UTC 2026
+判定: 【通过】TZ 环境变量=Asia/Shanghai
+-----------------------------------------------------------------------------
+判定: 【警告】容器系统时钟仍为 UTC（基础镜像缺 tzdata；应用日志按 TZ 渲染，ARM64 真机如需系统层时区请在镜像内补 tzdata）
+-----------------------------------------------------------------------------
+检查 13: TLS/CA 挂载情况
+命令: 列出 gitea 容器 volumeMounts
+输出:
+    gitea-data
+    no-openssh
+判定: 【通过】本部署为 HTTP NodePort，未挂载业务 CA/TLS 证书（符合离线内网直连口径）
+-----------------------------------------------------------------------------
+检查 14: 进程运行用户（非 root 可行性）
+命令: kubectl exec ... ps/ id git
+输出:
+       15 root      0:00 s6-supervise gitea
+       17 git       0:00 /usr/local/bin/gitea web
+    uid=1000(git) gid=1000(git) groups=1000(git),1000(git)
+判定: 【通过】Gitea 主进程以 git(uid 1000) 运行，非 root（PID1 为 s6 监管进程，属预期）
+-----------------------------------------------------------------------------
+-----------------------------------------------------------------------------
+复核汇总: 通过=24  不通过=0  跳过=0  警告=3
+-----------------------------------------------------------------------------
+结论: 硬性检查全部通过（跳过/警告项见上方说明）。
+

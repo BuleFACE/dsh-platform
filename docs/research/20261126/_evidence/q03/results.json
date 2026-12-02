@@ -1,0 +1,83 @@
+[
+  {
+    "label": "default-unset",
+    "value": null,
+    "host_rc": 0,
+    "log": "2026/11/27 15:11:36 cmd/helper.go:56:initDB() [F] Database settings are missing from the configuration file: \"/data/gitea/conf/app.ini\".\nEnsure you are running in the correct environment or set the correct configuration file with -c.\nIf this is the intended configuration file complete the [database] section.\nEXITRC=1\n"
+  },
+  {
+    "label": "sqlite3",
+    "value": "sqlite3",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: failed to create directories: mkdir /app/gitea/data: permission denied\nEXITRC=1\n"
+  },
+  {
+    "label": "mysql",
+    "value": "mysql",
+    "host_rc": 0,
+    "log": "2026/11/27 15:11:37 cmd/migrate.go:31:runMigrate() [I] AppPath: /app/gitea/gitea\n2026/11/27 15:11:37 cmd/migrate.go:32:runMigrate() [I] AppWorkPath: /app/gitea\n2026/11/27 15:11:37 cmd/migrate.go:33:runMigrate() [I] Custom path: /data/gitea\n2026/11/27 15:11:37 cmd/migrate.go:34:runMigrate() [I] Log path: /app/gitea/log\n2026/11/27 15:11:37 cmd/migrate.go:35:runMigrate() [I] Configuration file: /data/gitea/conf/app.ini\n2026/11/27 15:11:37 .../v3@v3.13.0/command_run.go:95:(*Command).Run() [I] PING DATABASE mysql\n2026/11/27 15:11:37 cmd/migrate.go:38:runMigrate() [F] Failed to initialize ORM engine: dial tcp 127.0.0.1:3306: connect: connection refused\nEXITRC=1\n"
+  },
+  {
+    "label": "postgres",
+    "value": "postgres",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: dbname is empty\nEXITRC=1\n"
+  },
+  {
+    "label": "mssql",
+    "value": "mssql",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: no db name provided\nEXITRC=1\n"
+  },
+  {
+    "label": "sqlite",
+    "value": "sqlite",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: unknown database type: sqlite\nEXITRC=1\n"
+  },
+  {
+    "label": "postgresql",
+    "value": "postgresql",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: unknown database type: postgresql\nEXITRC=1\n"
+  },
+  {
+    "label": "mariadb",
+    "value": "mariadb",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: unknown database type: mariadb\nEXITRC=1\n"
+  },
+  {
+    "label": "tidb",
+    "value": "tidb",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: unknown database type: tidb\nEXITRC=1\n"
+  },
+  {
+    "label": "cockroach",
+    "value": "cockroach",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: unknown database type: cockroach\nEXITRC=1\n"
+  },
+  {
+    "label": "upper-POSTGRES",
+    "value": "POSTGRES",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: unknown database type: POSTGRES\nEXITRC=1\n"
+  },
+  {
+    "label": "mixed-Sqlite3",
+    "value": "Sqlite3",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: unknown database type: Sqlite3\nEXITRC=1\n"
+  },
+  {
+    "label": "bogusdb",
+    "value": "bogusdb",
+    "host_rc": 0,
+    "log": "Command error: unable to initialize the database using the configuration in \"/data/gitea/conf/app.ini\". Error: failed to init database engine: unknown database type: bogusdb\nEXITRC=1\n"
+  },
+  {
+    "cleanup": ""
+  }
+]

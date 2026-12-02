@@ -1,0 +1,106 @@
+===== describe_pvc_gitea | exit_code=0 | 0.11s =====
+$ kubectl describe pvc gitea-data-gitea-0 -n gitea 2>&1
+[stdout]
+Name:          gitea-data-gitea-0
+Namespace:     gitea
+StorageClass:  local-path
+Status:        Pending
+Volume:        
+Labels:        app=gitea
+Annotations:   <none>
+Finalizers:    [kubernetes.io/pvc-protection]
+Capacity:      
+Access Modes:  
+VolumeMode:    Filesystem
+Used By:       gitea-0
+Events:
+  Type    Reason                Age                  From                         Message
+  ----    ------                ----                 ----                         -------
+  Normal  WaitForFirstConsumer  3m3s                 persistentvolume-controller  waiting for first consumer to be created before binding
+  Normal  WaitForPodScheduled   6s (x12 over 2m51s)  persistentvolume-controller  waiting for pod gitea-0 to be scheduled
+
+===== describe_pod_gitea | exit_code=0 | 0.12s =====
+$ kubectl describe pod gitea-0 -n gitea 2>&1 | tail -n 60
+[stdout]
+  gitea:
+    Image:      gitea/gitea:28.4.0
+    Port:       3000/TCP (http)
+    Host Port:  0/TCP (http)
+    Limits:
+      cpu:     500m
+      memory:  512Mi
+    Requests:
+      cpu:      100m
+      memory:   256Mi
+    Liveness:   http-get http://:3000/user/login delay=30s timeout=1s period=20s #success=1 #failure=3
+    Readiness:  http-get http://:3000/user/login delay=15s timeout=1s period=10s #success=1 #failure=3
+    Environment:
+      GITEA__database__DB_TYPE:              postgres
+      GITEA__database__HOST:                 gitea-postgres.gitea.svc.cluster.local
+      GITEA__database__NAME:                 gitea
+      GITEA__database__USER:                 gitea
+      GITEA__database__PASSWD:               <set to the key 'POSTGRES_PASSWORD' in secret 'gitea-secret'>  Optional: false
+      GITEA__server__DOMAIN:                 192.168.66.10
+      GITEA__server__ROOT_URL:               http://192.168.66.10:30083/
+      GITEA__server__DISABLE_SSH:            true
+      GITEA__server__START_SSH_SERVER:       false
+      GITEA__server__SSH_PORT:               22
+      GITEA__actions__ENABLED:               false
+      GITEA__service__DISABLE_REGISTRATION:  true
+      GITEA__service__REQUIRE_SIGNIN_VIEW:   true
+      GITEA__repository__DEFAULT_PRIVATE:    private
+      GITEA__installation__INSTALL_LOCK:     true
+      GITEA__security__SECRET_KEY:           <set to the key 'SECRET_KEY' in secret 'gitea-secret'>      Optional: false
+      GITEA__security__INTERNAL_TOKEN:       <set to the key 'INTERNAL_TOKEN' in secret 'gitea-secret'>  Optional: false
+      TZ:                                    Asia/Shanghai
+    Mounts:
+      /data from data (rw)
+      /var/run/secrets/kubernetes.io/serviceaccount from kube-api-access-lpfsq (ro)
+Conditions:
+  Type           Status
+  PodScheduled   False 
+Volumes:
+  gitea-data:
+    Type:       PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)
+    ClaimName:  gitea-data-gitea-0
+    ReadOnly:   false
+  data:
+    Type:       PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)
+    ClaimName:  gitea-data
+    ReadOnly:   false
+  kube-api-access-lpfsq:
+    Type:                    Projected (a volume that contains injected data from multiple sources)
+    TokenExpirationSeconds:  3607
+    ConfigMapName:           kube-root-ca.crt
+    Optional:                false
+    DownwardAPI:             true
+QoS Class:                   Burstable
+Node-Selectors:              <none>
+Tolerations:                 node.kubernetes.io/not-ready:NoExecute op=Exists for 300s
+                             node.kubernetes.io/unreachable:NoExecute op=Exists for 300s
+Events:
+  Type     Reason            Age   From               Message
+  ----     ------            ----  ----               -------
+  Warning  FailedScheduling  3m3s  default-scheduler  0/1 nodes are available: persistentvolumeclaim "gitea-data" not found. not found
+
+===== pvc_all | exit_code=0 | 0.12s =====
+$ kubectl get pvc -n gitea -o wide 2>&1
+[stdout]
+NAME                      STATUS    VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE    VOLUMEMODE
+gitea-data-gitea-0        Pending                                                                        local-path     <unset>                 3m3s   Filesystem
+pgdata-gitea-postgres-0   Bound     pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0   5Gi        RWO            local-path     <unset>                 3m3s   Filesystem
+
+===== localpath_logs | exit_code=0 | 0.12s =====
+$ kubectl logs -n kube-system -l app=local-path-provisioner --tail=60 2>&1
+[stdout]
+time="2026-11-27T09:54:55Z" level=info msg="Health server started on :8080"
+I1127 09:54:55.935003       1 controller.go:838] "Starting provisioner controller" component="rancher.io/local-path_local-path-provisioner-77b9867795-bmchz_dad4c661-392d-459d-bb31-6dcca652c51a"
+I1127 09:54:56.035335       1 controller.go:887] "Started provisioner controller" component="rancher.io/local-path_local-path-provisioner-77b9867795-bmchz_dad4c661-392d-459d-bb31-6dcca652c51a"
+time="2026-11-27T10:08:52Z" level=info msg="Creating volume pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0 at raticat:/var/lib/rancher/k3s/storage/pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0_gitea_pgdata-gitea-postgres-0"
+I1127 10:08:52.507967       1 event.go:389] "Event occurred" object="gitea/pgdata-gitea-postgres-0" fieldPath="" kind="PersistentVolumeClaim" apiVersion="v1" type="Normal" reason="Provisioning" message="External provisioner is provisioning volume for claim \"gitea/pgdata-gitea-postgres-0\""
+time="2026-11-27T10:08:52Z" level=info msg="create the helper pod helper-pod-create-pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0 into kube-system"
+time="2026-11-27T10:09:05Z" level=info msg="Volume pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0 has been created on raticat:/var/lib/rancher/k3s/storage/pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0_gitea_pgdata-gitea-postgres-0"
+time="2026-11-27T10:09:05Z" level=info msg="Start of helper-pod-create-pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0 logs"
+time="2026-11-27T10:09:05Z" level=info msg="End of helper-pod-create-pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0 logs"
+I1127 10:09:05.634052       1 event.go:389] "Event occurred" object="gitea/pgdata-gitea-postgres-0" fieldPath="" kind="PersistentVolumeClaim" apiVersion="v1" type="Normal" reason="ProvisioningSucceeded" message="Successfully provisioned volume pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0"
+

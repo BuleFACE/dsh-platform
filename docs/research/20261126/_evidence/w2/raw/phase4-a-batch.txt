@@ -1,0 +1,37 @@
+===== create_wide_token | exit_code=0 | 0.07s =====
+$ curl -s -u 'admin:Admin@2026!' -X POST http://192.168.66.10:30083/api/v1/users/admin/tokens -H 'Content-Type: application/json' -d '{"name": "probe-token-wide", "scopes": ["read:user", "read:repository", "write:repository"]}'
+[stdout]
+{"id":2,"name":"probe-token-wide","sha1":"f55803ea1fc9bbf5fbfb5e40912a85756709648d","token_last_eight":"6709648d","scopes":["write:repository","read:user"],"created_at":"0001-01-01T00:00:00Z","last_used_at":"0001-01-01T00:00:00Z"}
+
+===== token_masked | exit_code=0 | 0s =====
+$ (提取宽 token)
+[stdout]
+token=f55803...6709648d len=40
+
+===== make_sample | exit_code=0 | 0.05s =====
+$ head -c 2048 /dev/urandom > /tmp/lfs-sample.bin && sha256sum /tmp/lfs-sample.bin && stat -c %s /tmp/lfs-sample.bin
+[stdout]
+1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18  /tmp/lfs-sample.bin
+2048
+
+===== batch_upload_default | exit_code=0 | 0.06s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation": "upload", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+Not Found
+
+HTTP_CODE=404
+
+===== batch_download_default | exit_code=0 | 0.05s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation": "download", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+Not Found
+
+HTTP_CODE=404
+
+===== logs_after_batch | exit_code=0 | 0.13s =====
+$ kubectl logs -n gitea gitea-0 --tail=200 2>&1 | grep -i -E 'lfs|batch' || echo '(no lfs log lines)'
+[stdout]
+2026/11/27 18:24:36 HTTPRequest [I] router: completed GET /api/v1/repos/admin/lfs-demo for 10.42.0.1:37004, 200 OK in 20.5ms @ repo/repo.go:489(repo.Get)
+2026/11/27 18:25:15 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:55831, 404 Not Found in 7.6ms @ web/web.go:394(web.registerWebRoutes)
+2026/11/27 18:25:15 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:9191, 404 Not Found in 5.8ms @ web/web.go:394(web.registerWebRoutes)
+

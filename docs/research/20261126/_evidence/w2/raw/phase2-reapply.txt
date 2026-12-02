@@ -1,0 +1,77 @@
+===== upload | exit_code=0 | 0s =====
+$ sftp put -> /home/raticat/gitea-deploy/gitea-k3s.yaml
+
+===== apply | exit_code=0 | 0.47s =====
+$ kubectl apply -f /home/raticat/gitea-deploy/gitea-k3s.yaml 2>&1
+[stdout]
+namespace/gitea unchanged
+secret/gitea-secret configured
+service/gitea-postgres unchanged
+statefulset.apps/gitea-postgres configured
+service/gitea unchanged
+statefulset.apps/gitea configured
+
+===== wait_gitea_ready | exit_code=1 | 185.09s =====
+$ for i in $(seq 1 36); do rd=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.containerStatuses[0].ready}' 2>/dev/null); ph=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.phase}' 2>/dev/null); echo "tick=$i phase=$ph ready=$rd"; if [ "$rd" = "true" ]; then exit 0; fi; sleep 5; done; exit 1
+[stdout]
+tick=1 phase=Pending ready=
+tick=2 phase=Pending ready=
+tick=3 phase=Pending ready=
+tick=4 phase=Pending ready=
+tick=5 phase=Pending ready=
+tick=6 phase=Pending ready=
+tick=7 phase=Pending ready=
+tick=8 phase=Pending ready=
+tick=9 phase=Pending ready=
+tick=10 phase=Pending ready=
+tick=11 phase=Pending ready=
+tick=12 phase=Pending ready=
+tick=13 phase=Pending ready=
+tick=14 phase=Pending ready=
+tick=15 phase=Pending ready=
+tick=16 phase=Pending ready=
+tick=17 phase=Pending ready=
+tick=18 phase=Pending ready=
+tick=19 phase=Pending ready=
+tick=20 phase=Pending ready=
+tick=21 phase=Pending ready=
+tick=22 phase=Pending ready=
+tick=23 phase=Pending ready=
+tick=24 phase=Pending ready=
+tick=25 phase=Pending ready=
+tick=26 phase=Pending ready=
+tick=27 phase=Pending ready=
+tick=28 phase=Pending ready=
+tick=29 phase=Pending ready=
+tick=30 phase=Pending ready=
+tick=31 phase=Pending ready=
+tick=32 phase=Pending ready=
+tick=33 phase=Pending ready=
+tick=34 phase=Pending ready=
+tick=35 phase=Pending ready=
+tick=36 phase=Pending ready=
+
+===== pods_final | exit_code=0 | 0.09s =====
+$ kubectl get pods -n gitea -o wide 2>&1
+[stdout]
+NAME               READY   STATUS    RESTARTS   AGE    IP            NODE      NOMINATED NODE   READINESS GATES
+gitea-0            0/1     Pending   0          7m4s   <none>        <none>    <none>           <none>
+gitea-postgres-0   1/1     Running   0          3m5s   10.42.0.128   raticat   <none>           <none>
+
+===== pvc_final | exit_code=0 | 0.11s =====
+$ kubectl get pvc -n gitea -o wide 2>&1
+[stdout]
+NAME                      STATUS    VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE    VOLUMEMODE
+gitea-data-gitea-0        Pending                                                                        local-path     <unset>                 7m4s   Filesystem
+pgdata-gitea-postgres-0   Bound     pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0   5Gi        RWO            local-path     <unset>                 7m4s   Filesystem
+
+===== svc_final | exit_code=0 | 0.11s =====
+$ kubectl get svc -n gitea 2>&1
+[stdout]
+NAME             TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)          AGE
+gitea            NodePort    10.43.208.85   <none>        3000:30083/TCP   7m4s
+gitea-postgres   ClusterIP   10.43.175.7    <none>        5432/TCP         7m4s
+
+===== gitea_logs | exit_code=0 | 0.12s =====
+$ kubectl logs -n gitea -l app=gitea --tail=250 2>&1
+

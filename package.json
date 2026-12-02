@@ -2,7 +2,7 @@
   "name": "dsh-platform",
   "version": "0.1.0",
   "private": true,
-  "description": "DSH 产品化重构 monorepo：DSH 作为 headless 引擎，LibreChat 作为门户，自研核心收窄为适配器/调度器/四库网关/任务中心",
+  "description": "DSH Agent monorepo：DSH 作为执行引擎，LibreChat 作为门户，自研核心收窄为适配器/调度器/四库网关/任务中心",
   "packageManager": "pnpm@9.15.9",
   "engines": {
     "node": ">=24 <25",

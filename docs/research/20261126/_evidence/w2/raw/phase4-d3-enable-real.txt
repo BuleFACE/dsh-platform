@@ -1,0 +1,106 @@
+===== patch_real_lfs | exit_code=0 | 0.12s =====
+$ kubectl patch sts gitea -n gitea --type strategic -p '{"spec": {"template": {"spec": {"containers": [{"name": "gitea", "env": [{"name": "GITEA__database__DB_TYPE", "value": "postgres"}, {"name": "GITEA__database__HOST", "value": "gitea-postgres.gitea.svc.cluster.local"}, {"name": "GITEA__database__NAME", "value": "gitea"}, {"name": "GITEA__database__USER", "value": "gitea"}, {"name": "GITEA__database__PASSWD", "valueFrom": {"secretKeyRef": {"key": "POSTGRES_PASSWORD", "name": "gitea-secret"}}}, {"name": "GITEA__server__DOMAIN", "value": "192.168.66.10"}, {"name": "GITEA__server__ROOT_URL", "value": "http://192.168.66.10:30083/"}, {"name": "GITEA__server__DISABLE_SSH", "value": "true"}, {"name": "GITEA__server__START_SSH_SERVER", "value": "false"}, {"name": "GITEA__server__SSH_PORT", "value": "22"}, {"name": "GITEA__actions__ENABLED", "value": "false"}, {"name": "GITEA__service__DISABLE_REGISTRATION", "value": "true"}, {"name": "GITEA__service__REQUIRE_SIGNIN_VIEW", "value": "true"}, {"name": "GITEA__repository__DEFAULT_PRIVATE", "value": "private"}, {"name": "GITEA__security__INSTALL_LOCK", "value": "true"}, {"name": "GITEA__security__SECRET_KEY", "valueFrom": {"secretKeyRef": {"key": "SECRET_KEY", "name": "gitea-secret"}}}, {"name": "GITEA__security__INTERNAL_TOKEN", "valueFrom": {"secretKeyRef": {"key": "INTERNAL_TOKEN", "name": "gitea-secret"}}}, {"name": "TZ", "value": "Asia/Shanghai"}, {"name": "GITEA__server__LFS_START_SERVER", "value": "true"}]}]}}}}' 2>&1
+[stdout]
+statefulset.apps/gitea patched
+
+===== delete_pod | exit_code=0 | 1.02s =====
+$ kubectl delete pod gitea-0 -n gitea 2>&1
+[stdout]
+pod "gitea-0" deleted from gitea namespace
+
+===== wait_ready | exit_code=0 | 25.44s =====
+$ for i in $(seq 1 36); do rd=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.containerStatuses[0].ready}' 2>/dev/null); echo "tick=$i ready=$rd"; if [ "$rd" = "true" ]; then exit 0; fi; sleep 5; done; exit 1
+[stdout]
+tick=1 ready=false
+tick=2 ready=false
+tick=3 ready=false
+tick=4 ready=false
+tick=5 ready=false
+tick=6 ready=true
+
+===== appini_lfs_real | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'grep -n -i -E "lfs|jwt" /data/gitea/conf/app.ini'
+[stdout]
+24:LFS_START_SERVER = true
+26:LFS_JWT_SECRET = Q4Rw0aWZXiCd6SdQYyJ8Cwn8I1Gq8Nt2GKFOM_GmLX4
+64:[lfs]
+65:PATH = /data/git/lfs
+75:JWT_SECRET = 9lFh9vZGcF-z9TALuDvzRajIyjWLwYoGK4ixGDYZBIU
+
+===== batch_upload_real | exit_code=0 | 0.06s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation": "upload", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+{"objects":[{"oid":"1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18","size":2048,"actions":{"upload":{"href":"http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18/2048","header":{"Authorization":"Basic YWRtaW46ZjU1ODAzZWExZmM5YmJmNWZiZmI1ZTQwOTEyYTg1NzU2NzA5NjQ4ZA==","Transfer-Encoding":"chunked"}},"verify":{"href":"http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/verify","header":{"Accept":"application/vnd.git-lfs+json;q=0.9, */*;q=0.8","Authorization":"Basic YWRtaW46ZjU1ODAzZWExZmM5YmJmNWZiZmI1ZTQwOTEyYTg1NzU2NzA5NjQ4ZA=="}}}}]}
+HTTP_CODE=200
+
+===== batch_download_real | exit_code=0 | 0.06s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation": "download", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+{"objects":[{"oid":"1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18","size":2048,"error":{"code":404,"message":"Not Found"}}]}
+HTTP_CODE=200
+
+===== git_push_real | exit_code=0 | 0.58s =====
+$ cd ~/lfs-demo && git push origin main 2>&1
+[stdout]
+Uploading LFS objects: 100% (1/1), 2.0 KB | 0 B/s, done.
+To http://192.168.66.10:30083/admin/lfs-demo.git
+ * [new branch]      main -> main
+
+===== remote_objects_real | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'find /data/git/lfs /data/gitea/lfs -type f 2>&1 | head -n 30; echo ---; ls -laR /data/git/lfs 2>&1 | head -n 40'
+[stdout]
+/data/git/lfs/1f/89/bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18
+find: /data/gitea/lfs: No such file or directory
+---
+/data/git/lfs:
+total 16
+drwxr-xr-x    4 git      git           4096 Nov 27 10:29 .
+drwxr-xr-x    5 git      git           4096 Nov 27 10:29 ..
+drwxr-xr-x    3 git      git           4096 Nov 27 10:29 1f
+drwxr-xr-x    2 git      git           4096 Nov 27 10:29 tmp
+
+/data/git/lfs/1f:
+total 12
+drwxr-xr-x    3 git      git           4096 Nov 27 10:29 .
+drwxr-xr-x    4 git      git           4096 Nov 27 10:29 ..
+drwxr-xr-x    2 git      git           4096 Nov 27 10:29 89
+
+/data/git/lfs/1f/89:
+total 12
+drwxr-xr-x    2 git      git           4096 Nov 27 10:29 .
+drwxr-xr-x    3 git      git           4096 Nov 27 10:29 ..
+-rw-r--r--    1 git      git           2048 Nov 27 10:29 bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18
+
+/data/git/lfs/tmp:
+total 8
+drwxr-xr-x    2 git      git           4096 Nov 27 10:29 .
+drwxr-xr-x    4 git      git           4096 Nov 27 10:29 ..
+
+===== db_lfs_size_real | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-postgres-0 -- psql -U gitea -d gitea -c 'select name, lfs_size from repository;' 2>&1
+[stdout]
+   name   | lfs_size 
+----------+----------
+ lfs-demo |     2048
+(1 row)
+
+===== logs_real | exit_code=0 | 0.13s =====
+$ kubectl logs -n gitea gitea-0 --tail=150 2>&1 | grep -i -E 'lfs|jwt|batch' | tail -n 30
+[stdout]
+2026/11/27 18:29:18 modules/storage/storage.go:251:initLFS() [I] Initialising LFS storage with type: local
+2026/11/27 18:29:18 modules/storage/local.go:49:NewLocalStorage() [I] Creating new Local Storage at /data/git/lfs
+2026/11/27 18:29:21 cmd/web.go:346:listen() [I] LFS server enabled
+2026/11/27 18:29:42 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:47567, 200 OK in 13.6ms @ lfs/server.go:192(lfs.BatchHandler)
+2026/11/27 18:29:42 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:49547, 200 OK in 9.0ms @ lfs/server.go:192(lfs.BatchHandler)
+2026/11/27 18:29:42 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-receive-pack for 10.42.0.1:5893, 401 Unauthorized in 2.7ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:29:42 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-receive-pack for 10.42.0.1:5893, 200 OK in 8.9ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:29:42 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:25109, 401 Unauthorized in 1.7ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:29:42 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:25109, 200 OK in 7.9ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:29:42 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/git-upload-pack for 10.42.0.1:25109, 200 OK in 6.6ms @ repo/githttp.go:430(repo.ServiceUploadPack)
+2026/11/27 18:29:42 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:27427, 200 OK in 8.0ms @ lfs/server.go:192(lfs.BatchHandler)
+2026/11/27 18:29:42 HTTPRequest [I] router: completed PUT /admin/lfs-demo.git/info/lfs/objects/1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18/2048 for 10.42.0.1:27427, 200 OK in 15.7ms @ lfs/server.go:306(lfs.UploadHandler)
+2026/11/27 18:29:43 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/verify for 10.42.0.1:27427, 200 OK in 9.0ms @ lfs/server.go:395(lfs.VerifyHandler)
+2026/11/27 18:29:43 HTTPRequest [I] router: completed POST /api/internal/hook/pre-receive/admin/lfs-demo for 127.0.0.1:0, 200 OK in 4.8ms @ private/hook_pre_receive.go:76(private.HookPreReceive)
+2026/11/27 18:29:43 HTTPRequest [I] router: completed POST /api/internal/hook/post-receive/admin/lfs-demo for 127.0.0.1:0, 200 OK in 47.5ms @ private/hook_post_receive.go:80(private.HookPostReceive)
+2026/11/27 18:29:43 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/git-receive-pack for 10.42.0.1:5893, 200 OK in 429.4ms @ repo/githttp.go:435(repo.ServiceReceivePack)
+

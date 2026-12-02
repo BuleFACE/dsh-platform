@@ -631,7 +631,7 @@ Category = "preference" | "decision" | "fact" | "insight" | "context" | "general
 |---|---|---|---|
 | `tool`（**主通路**） | 插件在 `agent/pre-step` 与 `agent/turn-stopping` 内用 `ctx.tools.execute({callId, name, arguments, signal, agent})` 代调 `mnemon_recall` / `mnemon_remember` | ① `payload.agent` 存活；② 目标 Memory Space 已配置；③ 当前 View 已 offer 对应 route（recall）/ action（remember） | 默认首选；超时 `memory.toolTimeoutMs`（1500ms），AbortSignal 截止 |
 | `queue`（**备选 / 降级**） | tool 不可用时入队，下一轮 prestep 补写；语义 `status="queued"`，不得假 committed | 无存活 Agent / View 未 offer / 审批阻断 / 子代理未回写 / tool 超时 | 保底通路；`memory.transport=queue` 时全程走队列 |
-| 内部 RPC 通道 | READ/WRITE/ACTIVATION… 跑在 DSH `connection` 之上，面向 Web 客户端 ↔ 宿主 | headless 引擎 Pod 内无该客户端会话 | **不采用**【源码，M §4.2】 |
+| 内部 RPC 通道 | READ/WRITE/ACTIVATION… 跑在 DSH `connection` 之上，面向 Web 客户端 ↔ 宿主 | 执行引擎 Pod 内无该客户端会话 | **不采用**【源码，M §4.2】 |
 | provider 层直调（引擎外） | 适配器 / worker 进程直连 dsh-mnemon provider 适配 | 绕开 DSH agent、scope、权限与 View 绑定，需自行承担四级映射、审计与权限边界 | **不属本包**；二期服务后台任务时再评估【实测，M 附录 B.4/B.5-3】 |
 
 **通路选择规则（`memory.transport` 配置驱动，代码不写死）**

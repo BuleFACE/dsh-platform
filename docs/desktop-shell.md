@@ -9,7 +9,7 @@
 
 - 桌面端 = **门户的轻外壳 + 本地引擎管理入口**：启动/停止本地服务、看日志、健康状态、一键开门户。
 - **不自研会话 UI**，会话层由 LibreChat 二开承担；**不为桌面形态引入多租户 / 暖池 / 隔离**。
-- 三形态（本机 / 云主机 / 局域网远程）共用一套代码，差异只走配置 + 环境变量，不做环境分支、不硬编码 IP/路径。
+- 三形态（本机 / 云主机 / 局域网远程）共用一套代码，差异只走配置 + 环境变量，不做环境分支、不硬编码 IP/路径。（此处"三形态"是代码复用口径；本地/云主机的切换界面归属 LibreChat，壳内不做可选形态，详见 §5.7。）
 - 技术栈不换（Tauri 已否决）；不拿其他第三方壳当基座。
 - 服务端 ARM64（鲲鹏 920 + 麒麟 V10 + k3s）与桌面终端是两条线：**服务端是 linux/arm64**；**桌面终端以 Windows x64 为主**，win32-arm64 属于可选项，两者不可混为一谈。
 
@@ -21,7 +21,7 @@
 | 窗口安全基线 | `nodeIntegration=false`、`contextIsolation=true`、`sandbox=true`（`window-options.ts`，有单测） |
 | Electron | lock 锁定 `electron@33.4.11`；本机 `node_modules/electron` 已装、postinstall 已跑，可本地演示 |
 | electron-builder | **未引入**，打包链未接；`packages/desktop/package.json` 无 build 配置、无 `build/` 资源目录 |
-| 离线依赖 | Electron 桌面二进制、electron-builder 及其 NSIS/winCodeSign 闭包**均未采集**；既有离线包口径明确：**当前物理隔离内网出不了安装包** |
+| 离线依赖 | Electron 桌面二进制、electron-builder 及其 NSIS/winCodeSign 闭包**均未采集**；闭包在联网机采集校验后带入内网，**内网已有 Win10 x64 终端（1809+），可承担离线打包与验收**；本机 Windows 11 产出只算部分证据，Win10 真机验收列入内网清单 |
 | 既有离线包 | 服务端 linux/arm64 镜像 3.42 GiB + pnpm store 20.9 MiB + LibreChat 闭包 434.6 MiB（`delivery/离线依赖-arm64-20261124/`），**不含任何 Windows 桌面包/打包链** |
 
 ## 3. 三个可拍板结论（先给建议，依据见后节）
@@ -35,11 +35,11 @@
 ### 3.2 arm64 桌面 —— **建议 P1 只出 Windows x64 桌面包，不出 win32-arm64 包**
 
 - 依据：① 终端场景是体制内 Windows 办公机，x64 为主，ARM 版 Windows 设备（Surface Pro X / 骁龙本）不在首批目标；② Electron 虽官方提供 `win32-arm64` 二进制，arm64 zip 仅比 x64 大 5.12 MiB（+4.7%），但 v26 + NSIS 出的 arm64 包，其安装器本体仍是 x64 壳（靠 ARM64 Windows 的 x64 模拟层运行），**原生 arm64 安装器要 v27 + WiX3 才支持**，现阶段投入产出低；③ 双架构并行会翻倍采集/校验/回归成本，且本项目壳内无原生 `.node` 模块，架构风险集中在 Electron 二进制本身。
-- 保留口子：若后续确认有 ARM 版 Windows 终端，再按 `win.arch=[x64, arm64]` 增量补采 arm64 Electron zip（+5.12 MiB）即可，打包链无需重构。
+- 保留口子：若后续确认有 ARM 版 Windows 终端，再按 `win.arch=[x64, arm64]` 增量补采 arm64 Electron zip（+5.12 MiB）即可，打包链无需改造。
 
 ### 3.3 是否并入离线依赖总包 —— **建议单独成包，不并入现有 arm64 服务端总包；与服务端总包分目录存放、随桌面版版本单独交付**
 
-- 依据：① **目标架构与用途不同**——现有总包是 linux/arm64 服务端运行/构建依赖，桌面闭包是 win32-x64 打包链 + Electron Windows 运行时，混装会破坏既有「按架构过滤、无跨平台原生二进制混入」的验收口径；② **使用阶段不同**——服务端总包在内网部署期导入/安装；桌面闭包在**联网打包机**出包时使用，产物（nsis exe）再带入内网，内网本身不需要这套打包链；③ **体积与迭代节奏不同**——桌面闭包约 187 MiB 压缩量级，随 Electron / electron-builder 版本升级而变，单独成包便于单独采集、单独校验 sha256、单独过期更新；④ 既有 `intranet-offline-deps.md` §7 已把桌面形态列为「另需一份」，本次结论与该口径一致，不另起一套。
+- 依据：① **目标架构与用途不同**——现有总包是 linux/arm64 服务端运行/构建依赖，桌面闭包是 win32-x64 打包链 + Electron Windows 运行时，混装会破坏既有「按架构过滤、无跨平台原生二进制混入」的验收口径；② **使用阶段不同**——服务端总包在内网部署期导入/安装；桌面闭包在联网机采集校验后带入内网 Win10 x64 打包机离线出包，产物（nsis exe）再交付终端；本机 Windows 11 的产出只算部分证据，Win10 真机验收列入内网清单；③ **体积与迭代节奏不同**——桌面闭包约 187 MiB 压缩量级，随 Electron / electron-builder 版本升级而变，单独成包便于单独采集、单独校验 sha256、单独过期更新；④ 既有 `intranet-offline-deps.md` §7 已把桌面形态列为「另需一份」，本次结论与该口径一致，不另起一套。
 
 ## 4. 实测数据表
 
@@ -132,7 +132,7 @@
 
 ```bat
 rem 推荐（Owner 终端直接可用：Windows PowerShell 5.1 即可，无需 pwsh/node/pnpm）
-cd /d D:\DoubaoRepo\DSH产品化重构
+cd /d D:\DoubaoRepo\DSHAgent
 scripts\desktop\start-shell.cmd
 ```
 
@@ -146,6 +146,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\desktop\start-shell.
 - **编码规则（硬约束）**：`scripts\desktop\*.ps1` 一律 **UTF-8 with BOM** 保存。Windows PowerShell 5.1 会把无 BOM 的 UTF-8 当 ANSI 解码，中文注释/字符串会乱码并触发 `Unexpected token`；本轮实测过该失败形态，改用 BOM 后同一脚本在 5.1 正常解析。
 - **临时目录（`-TempCopy`）自动判定**，用户无需手动加开关：① 仓库绝对路径含非 ASCII 字符（正则 `[^\x00-\x7F]`）；② 受限会话特征（`DSH_DESKTOP_RESTRICTED=1`、`SESSIONNAME` 为 `Services*`、或 `[Environment]::UserInteractive` 为 false）。命中任一即复制运行时到 `%LOCALAPPDATA%\Temp` 后启动并追加 `--no-sandbox`；纯 ASCII 路径且非受限会话时走直启；`-Direct` 可强制直启，`-TempCopy` 可强制启用。
 - 启动过程另有独立 UTF-8 日志 `.tmp\desktop-shell\launch.log`（记录 Node 解析、构建、门禁、临时目录判定依据、Electron 启动与退出码），避免控制台代码页差异影响取证。
+
+### 5.7 门户地址配置与形态归属（部署期配置，非用户可切形态）
+
+> 本节是口径澄清，避免把"部署期配哪个门户地址"误读成"壳内可选本地/云主机形态"。
+
+**归属结论（2026-11-25 撤回）**：本地 / 云主机（含局域网远程）的切换**归属 LibreChat 会话层**，由另一团队在门户内实现；桌面壳**不承载**"选哪个后端引擎"这类业务状态。壳内**没有**引导页、「运行形态」菜单项、形态持久化文件或标题形态切换；此前插单要求在壳内补的形态切换功能已全部回退，未进入本版安装包。
+
+- **壳的定位**：门户的轻外壳 + 本地引擎管理入口，只负责"连哪个门户地址"与外部实例探测；不自研会话 UI，不假设后端引擎数量与拓扑。
+- **壳侧保留的是部署期配置键**（安装/部署期由部署方或环境给定，不是终端用户在壳内可切换的形态）：
+
+  | 配置键 | 含义 | 代码兜底默认值 |
+  |---|---|---|
+  | `DSH_DESKTOP_PORTAL_URL` | 门户（LibreChat 二开门户）地址 | `http://127.0.0.1:3080`（回环） |
+  | `DSH_DESKTOP_CORE_URL` | platform-core 健康检查地址 | `http://127.0.0.1:3100`（回环） |
+  | `DSH_DESKTOP_AUTO_START_CORE` | 是否由壳自管拉起/停止核心；打包态强制 `false` | `false` |
+
+- **解析优先级（后层覆盖前层）**：包内 `config/desktop.default.env`（仅回环地址与相对路径）→ 人工放置的 `desktop.local.env`（打包态落在用户目录，未跟踪、不入库）→ 进程环境变量 `DSH_DESKTOP_*`（最高）。壳本身**不写**配置文件；两类文件名严格区分：人工覆盖是 `desktop.local.env`，不存在壳生成的 `desktop.env`。
+- **多 endpoint 兼容（硬口径）**：
+  1. 安装包**不写死**门户 `.env` / `librechat.yaml` 里的地址；门户侧 endpoint 由部署方在 LibreChat 配置。
+  2. **不假设只有一个 DSH endpoint**：另一团队在 LibreChat 内做形态切换时，会新增 `/api/dsh/runtime*` 之类路由与两个 custom endpoint；壳只承载门户整页，不解析、不硬编码这些路由。
+  3. 包内门户地址默认值只能是**回环地址**，且必须可被用户/部署经 `desktop.local.env` 或环境变量覆盖；代码与安装包里不得出现写死的远端 IP/域名。
 
 ## 6. 风险与工作量估算
 

@@ -1,0 +1,68 @@
+===== processes | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- ps aux 2>&1
+[stdout]
+PID   USER     TIME  COMMAND
+    1 root      0:00 /usr/bin/s6-svscan /etc/s6
+   15 root      0:00 s6-supervise gitea
+   16 root      0:00 s6-supervise openssh
+   17 git       0:00 /usr/local/bin/gitea web
+  119 root      0:00 ps aux
+
+===== host_nodeport | exit_code=0 | 0.06s =====
+$ curl -s -o /dev/null -w 'login_http=%{http_code}\n' http://192.168.66.10:30083/user/login; curl -s http://192.168.66.10:30083/api/healthz; echo; curl -s -o /dev/null -w 'version_http=%{http_code}\n' http://192.168.66.10:30083/api/v1/version
+[stdout]
+login_http=200
+{
+  "status": "pass",
+  "description": "Gitea: Git with a cup of tea",
+  "checks": {
+    "database:ping": [
+      {
+        "status": "pass",
+        "time": "2026-11-27T10:23:25Z"
+      }
+    ],
+    "cache:ping": [
+      {
+        "status": "pass",
+        "time": "2026-11-27T10:23:25Z"
+      }
+    ]
+  }
+}
+version_http=403
+
+===== gitea_version | exit_code=0 | 0.2s =====
+$ kubectl exec -n gitea gitea-0 -- gitea --version 2>&1
+[stdout]
+gitea version 28.4.0 built with go1.27.4 : bindata, timetzdata, 
+
+===== install_git_lfs | exit_code=0 | 3.5s =====
+$ echo pp521 | sudo -S apt-get install -y git-lfs 2>&1 | tail -n 20
+[stdout]
+debconf: 无法初始化前端界面：Teletype
+debconf: (这个界面要求可控制的 tty。)
+debconf: 返回前端界面：Noninteractive
+已下载 3,933 kB，耗时 1秒 (5,604 kB/s)
+正在选中未选择的软件包 git-lfs。
+(正在读取数据库 ... (正在读取数据库 ... 5%(正在读取数据库 ... 10%(正在读取数据库 ... 15%(正在读取数据库 ... 20%(正在读取数据库 ... 25%(正在读取数据库 ... 30%(正在读取数据库 ... 35%(正在读取数据库 ... 40%(正在读取数据库 ... 45%(正在读取数据库 ... 50%(正在读取数据库 ... 55%(正在读取数据库 ... 60%(正在读取数据库 ... 65%(正在读取数据库 ... 70%(正在读取数据库 ... 75%(正在读取数据库 ... 80%(正在读取数据库 ... 85%(正在读取数据库 ... 90%(正在读取数据库 ... 95%(正在读取数据库 ... 100%(正在读取数据库 ... 系统当前共安装有 88069 个文件和目录。)
+准备解压 .../git-lfs_3.6.1-1+deb13u1_amd64.deb  ...
+正在解压 git-lfs (3.6.1-1+deb13u1) ...
+正在设置 git-lfs (3.6.1-1+deb13u1) ...
+正在处理用于 man-db (2.13.1-1) 的触发器 ...
+
+Running kernel seems to be up-to-date.
+
+No services need to be restarted.
+
+No containers need to be restarted.
+
+No user sessions are running outdated binaries.
+
+No VM guests are running outdated hypervisor (qemu) binaries on this host.
+
+===== git_lfs_version | exit_code=0 | 0.05s =====
+$ git-lfs --version 2>&1
+[stdout]
+git-lfs/3.6.1 (GitHub; linux amd64; go 1.24.4)
+

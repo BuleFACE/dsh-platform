@@ -1,0 +1,94 @@
+===== delete_pod | exit_code=0 | 0.11s =====
+$ kubectl delete pod gitea-0 -n gitea 2>&1
+[stdout]
+pod "gitea-0" deleted from gitea namespace
+
+===== wait_ready | exit_code=1 | 185.49s =====
+$ for i in $(seq 1 36); do rd=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.containerStatuses[0].ready}' 2>/dev/null); ph=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.phase}' 2>/dev/null); echo "tick=$i phase=$ph ready=$rd"; if [ "$rd" = "true" ]; then exit 0; fi; sleep 5; done; exit 1
+[stdout]
+tick=1 phase=Pending ready=
+tick=2 phase=Pending ready=
+tick=3 phase=Pending ready=
+tick=4 phase=Pending ready=false
+tick=5 phase=Pending ready=false
+tick=6 phase=Pending ready=false
+tick=7 phase=Running ready=false
+tick=8 phase=Running ready=false
+tick=9 phase=Running ready=false
+tick=10 phase=Running ready=false
+tick=11 phase=Running ready=false
+tick=12 phase=Running ready=false
+tick=13 phase=Running ready=false
+tick=14 phase=Running ready=false
+tick=15 phase=Running ready=false
+tick=16 phase=Running ready=false
+tick=17 phase=Running ready=false
+tick=18 phase=Running ready=false
+tick=19 phase=Running ready=false
+tick=20 phase=Running ready=false
+tick=21 phase=Running ready=false
+tick=22 phase=Running ready=false
+tick=23 phase=Running ready=false
+tick=24 phase=Running ready=false
+tick=25 phase=Running ready=false
+tick=26 phase=Running ready=false
+tick=27 phase=Running ready=false
+tick=28 phase=Running ready=false
+tick=29 phase=Running ready=false
+tick=30 phase=Running ready=false
+tick=31 phase=Running ready=false
+tick=32 phase=Running ready=false
+tick=33 phase=Running ready=false
+tick=34 phase=Running ready=false
+tick=35 phase=Running ready=false
+tick=36 phase=Running ready=false
+
+===== pods | exit_code=0 | 0.11s =====
+$ kubectl get pods -n gitea -o wide 2>&1
+[stdout]
+NAME               READY   STATUS    RESTARTS      AGE     IP            NODE      NOMINATED NODE   READINESS GATES
+gitea-0            0/1     Running   1 (72s ago)   3m5s    10.42.0.130   raticat   <none>           <none>
+gitea-postgres-0   1/1     Running   0             6m52s   10.42.0.128   raticat   <none>           <none>
+
+===== pvc | exit_code=0 | 0.11s =====
+$ kubectl get pvc -n gitea -o wide 2>&1
+[stdout]
+NAME                      STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE   VOLUMEMODE
+gitea-data-gitea-0        Bound    pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9   5Gi        RWO            local-path     <unset>                 10m   Filesystem
+pgdata-gitea-postgres-0   Bound    pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0   5Gi        RWO            local-path     <unset>                 10m   Filesystem
+
+===== describe_new_pod | exit_code=0 | 0.12s =====
+$ kubectl describe pod -n gitea -l app=gitea 2>&1 | grep -E 'Mounts|/data|ClaimName|Events|Warning|Normal|Image:' | head -n 30
+[stdout]
+    Image:          gitea/gitea:28.4.0
+    Mounts:
+      /data from gitea-data (rw)
+    ClaimName:  gitea-data-gitea-0
+Events:
+  Normal   Scheduled  2m52s                default-scheduler  Successfully assigned gitea/gitea-0 to raticat
+  Normal   Pulling    2m53s                kubelet            spec.containers{gitea}: Pulling image "gitea/gitea:28.4.0"
+  Normal   Pulled     2m40s                kubelet            spec.containers{gitea}: Successfully pulled image "gitea/gitea:28.4.0" in 12.796s (12.796s including waiting). Image size: 72193990 bytes.
+  Normal   Created    73s (x2 over 2m40s)  kubelet            spec.containers{gitea}: Container created
+  Normal   Started    73s (x2 over 2m40s)  kubelet            spec.containers{gitea}: Container started
+  Normal   Killing    73s                  kubelet            spec.containers{gitea}: Container gitea failed liveness probe, will be restarted
+  Normal   Pulled     73s                  kubelet            spec.containers{gitea}: Container image "gitea/gitea:28.4.0" already present on machine and can be accessed by the pod
+  Warning  Unhealthy  13s (x5 over 113s)   kubelet            spec.containers{gitea}: Liveness probe failed: HTTP probe failed with statuscode: 404
+  Warning  Unhealthy  3s (x14 over 2m19s)  kubelet            spec.containers{gitea}: Readiness probe failed: HTTP probe failed with statuscode: 404
+
+===== gitea_logs | exit_code=0 | 0.13s =====
+$ kubectl logs -n gitea -l app=gitea --tail=250 2>&1
+[stdout]
+Server listening on :: port 22.
+Server listening on 0.0.0.0 port 22.
+2026/11/27 18:18:32 cmd/web.go:273:runWeb() [I] Starting Gitea on PID: 17
+2026/11/27 18:18:32 cmd/web.go:117:showWebStartupMessage() [I] Gitea version: 28.4.0 built with go1.27.4 : bindata, timetzdata, 
+2026/11/27 18:18:32 cmd/web.go:118:showWebStartupMessage() [I] * RunMode: prod
+2026/11/27 18:18:32 cmd/web.go:119:showWebStartupMessage() [I] * AppPath: /usr/local/bin/gitea
+2026/11/27 18:18:32 cmd/web.go:120:showWebStartupMessage() [I] * WorkPath: /data/gitea
+2026/11/27 18:18:32 cmd/web.go:121:showWebStartupMessage() [I] * CustomPath: /data/gitea
+2026/11/27 18:18:32 cmd/web.go:122:showWebStartupMessage() [I] * ConfigFile: /data/gitea/conf/app.ini
+2026/11/27 18:18:32 cmd/web.go:123:showWebStartupMessage() [I] Prepare to run install page
+2026/11/27 18:18:32 cmd/web.go:339:listen() [I] Listen: http://0.0.0.0:3000
+2026/11/27 18:18:32 cmd/web.go:343:listen() [I] AppURL(ROOT_URL): http://192.168.66.10:30083/
+2026/11/27 18:18:32 modules/graceful/server.go:53:NewServer() [I] Starting new Web server: tcp:0.0.0.0:3000 on PID: 17
+

@@ -1,0 +1,49 @@
+===== sts_images_resources | exit_code=0 | 0.11s =====
+$ kubectl get sts gitea gitea-postgres -n gitea -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.replicas}{"\t"}{.spec.template.spec.containers[0].image}{"\t"}{.spec.template.spec.containers[0].resources}{"\n"}{end}'
+[stdout]
+gitea	1	gitea/gitea:28.4.0	{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}
+gitea-postgres	1	postgres:16-alpine	{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}}
+
+===== svc | exit_code=0 | 0.12s =====
+$ kubectl get svc gitea gitea-postgres -n gitea -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.type}{"\t"}{.spec.ports}{"\n"}{end}'
+[stdout]
+gitea	NodePort	[{"name":"http","nodePort":30083,"port":3000,"protocol":"TCP","targetPort":3000}]
+gitea-postgres	ClusterIP	[{"port":5432,"protocol":"TCP","targetPort":5432}]
+
+===== gitea_spec | exit_code=1 | 0.11s =====
+$ kubectl get sts gitea -n gitea -o json | python3 -c "import json,sys;d=json.load(sys.stdin);c=d['spec']['template']['spec']['containers'][0];print('probe=',c.get('readinessProbe'),c.get('livenessProbe'));print('mounts=',[m['name'] for m in c['volumeMounts']]);print('vols=',[v['name'] for v in d['spec']['template']['spec']['volumes']]);print('vct=',[v['name'] for v in d['spec']['volumeClaimTemplates']]);print('env=',[(e['name'],e.get('value') or e.get('valueFrom',{}).get('secretKeyRef',{}).get('key')) for e in c['env']])"
+[stdout]
+probe= {'failureThreshold': 3, 'httpGet': {'path': '/api/healthz', 'port': 3000, 'scheme': 'HTTP'}, 'initialDelaySeconds': 15, 'periodSeconds': 10, 'successThreshold': 1, 'timeoutSeconds': 1} {'failureThreshold': 3, 'httpGet': {'path': '/api/healthz', 'port': 3000, 'scheme': 'HTTP'}, 'initialDelaySeconds': 30, 'periodSeconds': 20, 'successThreshold': 1, 'timeoutSeconds': 1}
+mounts= ['gitea-data', 'no-openssh']
+vols= ['no-openssh']
+[stderr]
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys;d=json.load(sys.stdin);c=d['spec']['template']['spec']['containers'][0];print('probe=',c.get('readinessProbe'),c.get('livenessProbe'));print('mounts=',[m['name'] for m in c['volumeMounts']]);print('vols=',[v['name'] for v in d['spec']['template']['spec']['volumes']]);print('vct=',[v['name'] for v in d['spec']['volumeClaimTemplates']]);print('env=',[(e['name'],e.get('value') or e.get('valueFrom',{}).get('secretKeyRef',{}).get('key')) for e in c['env']])
+                                                                                                                                                                                                                                                                                                              ~^^^^^^^^
+KeyError: 'name'
+
+===== pg_spec | exit_code=1 | 0.12s =====
+$ kubectl get sts gitea-postgres -n gitea -o json | python3 -c "import json,sys;d=json.load(sys.stdin);c=d['spec']['template']['spec']['containers'][0];print('mounts=',[m['name'] for m in c['volumeMounts']]);print('vct=',[v['name'] for v in d['spec']['volumeClaimTemplates']]);print('env=',[(e['name'],e.get('value') or e.get('valueFrom',{}).get('secretKeyRef',{}).get('key')) for e in c['env']])"
+[stdout]
+mounts= ['pgdata']
+[stderr]
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys;d=json.load(sys.stdin);c=d['spec']['template']['spec']['containers'][0];print('mounts=',[m['name'] for m in c['volumeMounts']]);print('vct=',[v['name'] for v in d['spec']['volumeClaimTemplates']]);print('env=',[(e['name'],e.get('value') or e.get('valueFrom',{}).get('secretKeyRef',{}).get('key')) for e in c['env']])
+                                                                                                                                                                  ~^^^^^^^^
+KeyError: 'name'
+
+===== images_in_ctr | exit_code=1 | 0.11s =====
+$ k3s ctr images ls 2>/dev/null | grep -E 'gitea|postgres' 
+
+===== health_after_apply | exit_code=0 | 0.06s =====
+$ curl -s -o /dev/null -w 'login=%{http_code}\n' http://192.168.66.10:30083/user/login; curl -s http://192.168.66.10:30083/api/healthz | head -5
+[stdout]
+login=200
+{
+  "status": "pass",
+  "description": "Gitea: Git with a cup of tea",
+  "checks": {
+    "cache:ping": [
+

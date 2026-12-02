@@ -1,0 +1,15 @@
+===== settings_form_fields | exit_code=0 | 0.05s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/admin/lfs-demo/settings -o /tmp/settings.html && grep -o -E 'name="[^"]+"' /tmp/settings.html | sort -u | head -n 60
+
+===== settings_lfs_count | exit_code=0 | 0.05s =====
+$ grep -c -i lfs /tmp/settings.html; grep -i -o -E '[^>]{0,30}LFS[^<]{0,30}' /tmp/settings.html | head -n 10
+[stdout]
+1
+/login?redirect_to=%2Fadmin%2Flfs-demo%2Fsettings">See Other
+
+===== swagger_lfs_paths | exit_code=0 | 0.07s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/api/v1/swagger | grep -o -E '/[^"]*lfs[^"]*' | sort -u | head -n 20
+
+===== binary_lfs_strings | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'strings /usr/local/bin/gitea 2>/dev/null | grep -i -E "lfs_enabled|EnableLFS|disable.lfs|repository.lfs" | sort -u | head -n 30'
+

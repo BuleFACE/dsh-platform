@@ -157,11 +157,11 @@ data: [DONE]
 - 后续四库网关落地时，本条作为硬约束写进网关实现与测试。
 
 ### 6.3 DSH 内部编排边界
-- prestep orchestrator 与 self iteration 的**内部逻辑在 DSH 侧**（另有并行线重构）；适配器与平台只保留接口与透传，不实现其内部逻辑。现状核查：本仓库无这两块实现代码。
+- prestep orchestrator 与 self iteration 的**内部逻辑在 DSH 侧**（另有并行线改造）；适配器与平台只保留接口与透传，不实现其内部逻辑。现状核查：本仓库无这两块实现代码。
 
 ## 7. prestep 注入与 patch 合成契约（Phase 2 段 1 预留，**未实现**）
 
-> **状态：Phase 2 段 1（M2.4）接口与 patch 合成契约，未实现。** 本节只定注入面、合成契约、生命周期、接口边界与兼容口径；prestep / self-iteration 的内部算法由并行线重构，不在本节描述或约束（沿用 §6.3 边界）。
+> **状态：Phase 2 段 1（M2.4）接口与 patch 合成契约，未实现。** 本节只定注入面、合成契约、生命周期、接口边界与兼容口径；prestep / self-iteration 的内部算法由并行线改造，不在本节描述或约束（沿用 §6.3 边界）。
 > 既有事实基线：桥每 turn spawn 子进程；`/workspace` 与 env 透传已就绪（Phase 1.x，见 `docs/phase1-interfaces.md` §1、`docs/phase2-backlog.md` 第三节）；headless 每轮独立进程，patch / 代码改动必须新进程才生效（`docs/dsh-plugin-runtime-facts.md` Q8）。
 
 ### 7.1 注入面（允许 / 禁止）

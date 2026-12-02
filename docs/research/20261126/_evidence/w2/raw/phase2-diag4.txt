@@ -1,0 +1,100 @@
+===== s6_tree | exit_code=0 | 0.11s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'ls -la /etc/s6/ 2>&1; echo ---; ls -la /etc/s6/openssh/ 2>&1; echo ---; ls -la /etc/s6/gitea/ 2>&1'
+[stdout]
+total 28
+drwxr-xr-x    1 root     root          4096 Nov 15 19:08 .
+drwxr-xr-x    1 root     root          4096 Nov 27 10:19 ..
+drwxr-xr-x    1 root     root          4096 Nov 27 10:19 .s6-svscan
+drwxr-xr-x    1 root     root          4096 Nov 27 10:19 gitea
+drwxr-xr-x    1 root     root          4096 Nov 27 10:19 openssh
+---
+total 32
+drwxr-xr-x    1 root     root          4096 Nov 27 10:19 .
+drwxr-xr-x    1 root     root          4096 Nov 15 19:08 ..
+drwx-ws--T    2 root     root          4096 Nov 27 10:19 event
+-rwxr-xr-x    1 root     root           328 Nov 15 19:08 finish
+-rwxr-xr-x    1 root     root           120 Nov 15 19:08 run
+-rwxr-xr-x    1 root     root          2429 Nov 15 19:08 setup
+drwx------    2 root     root          4096 Nov 27 10:19 supervise
+---
+total 32
+drwxr-xr-x    1 root     root          4096 Nov 27 10:19 .
+drwxr-xr-x    1 root     root          4096 Nov 15 19:08 ..
+drwx-ws--T    2 root     root          4096 Nov 27 10:19 event
+-rwxr-xr-x    1 root     root            37 Nov 15 19:08 finish
+-rwxr-xr-x    1 root     root           125 Nov 15 19:08 run
+-rwxr-xr-x    1 root     root          2797 Nov 15 19:08 setup
+drwx------    2 root     root          4096 Nov 27 10:19 supervise
+
+===== openssh_run | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'cat /etc/s6/openssh/run 2>&1'
+[stdout]
+#!/bin/bash
+[[ -f ./setup ]] && source ./setup
+
+pushd /root >/dev/null
+exec su-exec root /usr/sbin/sshd -D -e 2>&1
+popd
+
+===== gitea_run | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'cat /etc/s6/gitea/run 2>&1'
+[stdout]
+#!/bin/bash
+[[ -f ./setup ]] && source ./setup
+
+pushd /app/gitea >/dev/null
+exec su-exec $USER /usr/local/bin/gitea web
+popd
+
+===== entrypoint | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'cat /usr/bin/entrypoint 2>&1 | head -n 120'
+[stdout]
+#!/bin/sh
+
+# Protect against buggy runc in docker <20.10.6 causing problems in with Alpine >= 3.14
+if [ ! -x /bin/sh ]; then
+  echo "Executable test for /bin/sh failed. Your Docker version is too old to run Alpine 3.14+ and Gitea. You must upgrade Docker.";
+  exit 1;
+fi
+
+if [ "${USER}" != "git" ]; then
+    # Rename user
+    sed -i -e "s/^git\:/${USER}\:/g" /etc/passwd
+fi
+
+if [ -z "${USER_GID}" ]; then
+  USER_GID="`id -g ${USER}`"
+fi
+
+if [ -z "${USER_UID}" ]; then
+  USER_UID="`id -u ${USER}`"
+fi
+
+# Change GID for USER?
+if [ -n "${USER_GID}" ] && [ "${USER_GID}" != "`id -g ${USER}`" ]; then
+    sed -i -e "s/^${USER}:\([^:]*\):[0-9]*/${USER}:\1:${USER_GID}/" /etc/group
+    sed -i -e "s/^${USER}:\([^:]*\):\([0-9]*\):[0-9]*/${USER}:\1:\2:${USER_GID}/" /etc/passwd
+fi
+
+# Change UID for USER?
+if [ -n "${USER_UID}" ] && [ "${USER_UID}" != "`id -u ${USER}`" ]; then
+    sed -i -e "s/^${USER}:\([^:]*\):[0-9]*:\([0-9]*\)/${USER}:\1:${USER_UID}:\2/" /etc/passwd
+fi
+
+for FOLDER in /data/gitea/conf /data/gitea/log /data/git /data/ssh; do
+    mkdir -p ${FOLDER}
+done
+
+if [ $# -gt 0 ]; then
+    exec "$@"
+else
+    exec /usr/bin/s6-svscan /etc/s6
+fi
+
+===== grep_ssh_env | exit_code=137 | 26.74s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'grep -rn DISABLE_SSH /etc/s6/ /usr/bin/entrypoint 2>&1 | head -n 20'
+[stdout]
+/etc/s6/gitea/setup:41:    DISABLE_SSH=${DISABLE_SSH:-"false"} \
+[stderr]
+command terminated with exit code 137
+

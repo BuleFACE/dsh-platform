@@ -106,7 +106,7 @@
 
 ### 3.1 回滚脚本
 
-- 绝对路径：`D:\DoubaoRepo\DSH产品化重构\scripts\rollback-platform-core-to-mock.ps1`
+- 绝对路径：`D:\DoubaoRepo\DSHAgent\scripts\rollback-platform-core-to-mock.ps1`
 - 执行：
   ```powershell
   # 正式回滚

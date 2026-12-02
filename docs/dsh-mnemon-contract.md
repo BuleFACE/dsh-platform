@@ -3,7 +3,7 @@
 - 核查对象：`dsh-mnemon@0.5.52`（npm latest，发布时间 2026-11-22T04:11:58Z）及其 provider/source/strategy 子包
 - 核查目的：把「记忆唯一出入口 = dsh-mnemon」从口号落成可调用的契约事实，回答 Q1–Q12
 - 核查边界：只做核查与取证；未改 dsh-mnemon 源码，未写插件代码，未连接生产网 `192.168.11.x`，未改动 VM 既有 Deployment/Pod/PVC/命名空间
-- 证据根目录：`D:\DoubaoRepo\DSH产品化重构\_probe\plugin\mnemon\`
+- 证据根目录：`D:\DoubaoRepo\DSHAgent\_probe\plugin\mnemon\`
 - 证据标记：【已实测，证据 文件:行】／【源码依据，解包路径:行】／【推断待验证，验证命令：…】
 
 ---
@@ -558,7 +558,7 @@ export interface MemoryAdapter {
 
 ## 15. 证据索引（绝对路径）
 
-### 15.1 脚本与输出（`D:\DoubaoRepo\DSH产品化重构\_probe\plugin\mnemon\`）
+### 15.1 脚本与输出（`D:\DoubaoRepo\DSHAgent\_probe\plugin\mnemon\`）
 
 | 文件 | 内容 |
 |---|---|
@@ -587,7 +587,7 @@ export interface MemoryAdapter {
 | `22-offline-audit.py` / `.txt` | 离线审计（原生二进制/脚本/体积/残留容器） |
 | `23-postinstall-audit.py` / `.txt` | install 脚本与 optional 依赖审计 |
 
-### 15.2 解包源码（`D:\DoubaoRepo\DSH产品化重构\_probe\plugin\mnemon\src\`）
+### 15.2 解包源码（`D:\DoubaoRepo\DSHAgent\_probe\plugin\mnemon\src\`）
 
 | 路径 | 用途 |
 |---|---|
@@ -672,7 +672,7 @@ await ctx.tools.execute({
 
 ### B.6 证据清单（绝对路径）
 
-- 探针包：`D:\DoubaoRepo\DSH产品化重构\_probe\plugin\mnemon\v9-toolcall\probe-pkg\`（`index.js`、`package.json`、`cordis.patch.yml`、`prompt.txt`）
+- 探针包：`D:\DoubaoRepo\DSHAgent\_probe\plugin\mnemon\v9-toolcall\probe-pkg\`（`index.js`、`package.json`、`cordis.patch.yml`、`prompt.txt`）
 - 回合证据：`...\v9-toolcall\runs\v9a\probe\events.jsonl`；快照 `...\runs\v9a\probe\snapshots\request-1.json`、`request-2.json`、`request-3.json`；汇总 `...\runs\v9a\summary.json`；overlay `...\runs\v9a\overlay.yml`
 - 安装 / 配置取证：`09_install_mnemon.stdout.txt`、`09_install_probe.stdout.txt`、`09_dump_config.stdout.txt`、`10_dump_full.stdout.txt`
 - 编排脚本：`09_setup_and_run.py`、`13_make_summary.py`、`lib_ssh.py`

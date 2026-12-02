@@ -1,0 +1,25 @@
+===== repo2_create | exit_code=0 | 0.09s =====
+$ curl -s -u 'admin:Admin@2026!' -X POST http://192.168.66.10:30083/api/v1/user/repos -H 'Content-Type: application/json' -d '{"name": "lfs-demo2", "private": true, "auto_init": false}'
+[stdout]
+{"id":2,"owner":{"id":1,"login":"admin","type":"User","login_name":"","source_id":0,"full_name":"","email":"admin@gitea.local","avatar_url":"http://192.168.66.10:30083/avatars/6ce907a5cda249893605aedb299eff3e6b264ba63a75b358fc1fc0cddf59281b","html_url":"http://192.168.66.10:30083/admin","language":"","is_admin":false,"last_login":"0001-01-01T00:00:00Z","created":"2026-11-27T18:24:04+08:00","restricted":false,"active":false,"prohibit_login":false,"location":"","website":"","description":"","visibility":"public","followers_count":0,"following_count":0,"starred_repos_count":0,"username":"admin"},"name":"lfs-demo2","full_name":"admin/lfs-demo2","description":"","empty":true,"private":true,"fork":false,"template":false,"mirror":false,"size":23,"language":"","languages_url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo2/languages","html_url":"http://192.168.66.10:30083/admin/lfs-demo2","url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo2","link":"","ssh_url":"git@localhost:admin/lfs-demo2.git","clone_url":"http://192.168.66.10:30083/admin/lfs-demo2.git","original_url":"","website":"","stars_count":0,"forks_count":0,"watchers_count":1,"branch_count":0,"open_issues_count":0,"open_pr_counter":0,"release_counter":0,"default_branch":"main","archived":false,"created_at":"2026-11-27T18:30:38+08:00","updated_at":"2026-11-27T18:30:38+08:00","archived_at":"1970-01-01T08:00:00+08:00","permissions":{"admin":true,"push":true,"pull":true},"has_code":true,"has_issues":true,"internal_tracker":{"enable_time_tracker":true,"allow_only_contributors_to_track_time":true,"enable_issue_dependencies":true},"has_wiki":true,"has_pull_requests":true,"has_projects":true,"projects_mode":"all","has_releases":true,"has_packages":true,"has_actions":false,"ignore_whitespace_conflicts":false,"allow_merge_commits":true,"allow_rebase":true,"allow_rebase_explicit":true,"allow_squash_merge":true,"allow_fast_forward_only_merge":true,"allow_merge_update":true,"allow_rebase_update":true,"allow_manual_merge":false,"autodetect_manual_merge":false,"default_delete_branch_after_merge":false,"default_merge_style":"merge","default_update_style":"merge","default_allow_maintainer_edit":true,"avatar_url":"","internal":false,"mirror_interval":"","object_format_name":"sha1","mirror_updated":"0001-01-01T00:00:00Z","mirror_last_sync_at":"0001-01-01T00:00:00Z","topics":[],"licenses":[]}
+
+===== repo2_json_keys | exit_code=0 | 0.08s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo2 -o /tmp/repo2.json -w 'http=%{http_code}\n' && python3 -c "import json;d=json.load(open('/tmp/repo2.json'));print('TOP_KEYS=', sorted(d.keys()));print('LFS_KEYS=', [k for k in d if 'lfs' in k.lower()])"
+[stdout]
+http=200
+TOP_KEYS= ['allow_fast_forward_only_merge', 'allow_manual_merge', 'allow_merge_commits', 'allow_merge_update', 'allow_rebase', 'allow_rebase_explicit', 'allow_rebase_update', 'allow_squash_merge', 'archived', 'archived_at', 'autodetect_manual_merge', 'avatar_url', 'branch_count', 'clone_url', 'created_at', 'default_allow_maintainer_edit', 'default_branch', 'default_delete_branch_after_merge', 'default_merge_style', 'default_update_style', 'description', 'empty', 'fork', 'forks_count', 'full_name', 'has_actions', 'has_code', 'has_issues', 'has_packages', 'has_projects', 'has_pull_requests', 'has_releases', 'has_wiki', 'html_url', 'id', 'ignore_whitespace_conflicts', 'internal', 'internal_tracker', 'language', 'languages_url', 'licenses', 'link', 'mirror', 'mirror_interval', 'mirror_last_sync_at', 'mirror_updated', 'name', 'object_format_name', 'open_issues_count', 'open_pr_counter', 'original_url', 'owner', 'permissions', 'private', 'projects_mode', 'release_counter', 'size', 'ssh_url', 'stars_count', 'template', 'topics', 'updated_at', 'url', 'watchers_count', 'website']
+LFS_KEYS= []
+
+===== repo2_batch_on | exit_code=0 | 0.06s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo2.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -d '{"operation": "upload", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+{"Message":"Unsupported Media Type"}
+HTTP_CODE=415
+
+===== repo2_settings_lfs_field | exit_code=0 | 0.07s =====
+$ curl -s -b /tmp/gitea.cookie http://192.168.66.10:30083/admin/lfs-demo2/settings -o /tmp/s2.html && grep -o -E 'name="[^"]*lfs[^"]*"' /tmp/s2.html; echo grep_rc=$?
+[stdout]
+name="admin/lfs-demo2"
+name="lfs-demo2"
+grep_rc=0
+

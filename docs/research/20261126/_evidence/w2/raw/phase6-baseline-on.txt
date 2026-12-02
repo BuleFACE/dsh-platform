@@ -1,0 +1,90 @@
+===== phase6_baseline_on | exit_code=0 | 27.68s =====
+$ bash /home/raticat/gitea-deploy/phase6_verify.sh
+[stdout]
+=== 1. apply ===
+namespace/gitea unchanged
+secret/gitea-secret configured
+service/gitea-postgres unchanged
+statefulset.apps/gitea-postgres configured
+service/gitea unchanged
+statefulset.apps/gitea configured
+=== 2. restart gitea pod ===
+pod "gitea-0" deleted from gitea namespace
+tick=1 ready=false
+tick=2 ready=false
+tick=3 ready=false
+tick=4 ready=false
+tick=5 ready=false
+tick=6 ready=true
+=== 3. sts env ===
+GITEA__database__DB_TYPE=postgres
+GITEA__database__HOST=gitea-postgres.gitea.svc.cluster.local
+GITEA__database__NAME=gitea
+GITEA__database__USER=gitea
+GITEA__database__PASSWD=
+GITEA__server__DOMAIN=192.168.66.10
+GITEA__server__ROOT_URL=http://192.168.66.10:30083/
+GITEA__server__DISABLE_SSH=true
+GITEA__server__START_SSH_SERVER=false
+GITEA__server__SSH_PORT=22
+GITEA__server__LFS_START_SERVER=true
+GITEA__actions__ENABLED=false
+GITEA__service__DISABLE_REGISTRATION=true
+GITEA__service__REQUIRE_SIGNIN_VIEW=true
+GITEA__repository__DEFAULT_PRIVATE=private
+GITEA__security__INSTALL_LOCK=true
+GITEA__security__SECRET_KEY=
+GITEA__security__INTERNAL_TOKEN=
+TZ=Asia/Shanghai
+--- container env ---
+GITEA__server__LFS_START_SERVER=true
+=== 4. batch upload both repos (expect 200) ===
+repo=lfs-demo HTTP=200
+{"objects":[{"oid":"1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18","size":2048}]}
+repo=lfs-demo2 HTTP=200
+{"objects":[{"oid":"1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18","size":2048,"actions":{"upload":{"href":"http://192.168.66.10:30083/admin/lfs-demo2.git/info/lfs/objects/1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18/2048","header":{"Authorization":"Basic YWRtaW46ZjU1ODAzZWExZmM5YmJmNWZiZmI1ZTQwOTEyYTg1NzU2NzA5NjQ4ZA==","Transfer-Encoding":"chunked"}},"verify
+=== 5. lfs_size before new push ===
+   name    | lfs_size 
+-----------+----------
+ lfs-demo  |     2048
+ lfs-demo2 |        0
+(2 rows)
+
+=== 6. new lfs object push ===
+988c94d8fe425d6d34f04779e774c9da628ce7b8587afa37bb69bcb22789cc65  /tmp/lfs-sample2.bin
+[main 0c95d0d] chore: second lfs object after baseline enable
+ 1 file changed, 3 insertions(+)
+ create mode 100644 sample2.bin
+Uploading LFS objects: 100% (1/1), 4.1 KB | 0 B/s, done.
+To http://192.168.66.10:30083/admin/lfs-demo.git
+   c7070ae..0c95d0d  main -> main
+--- git lfs ls-files ---
+1f89bec29e * sample.bin
+988c94d8fe * sample2.bin
+=== 7. lfs_size after new push ===
+   name    | lfs_size 
+-----------+----------
+ lfs-demo  |     6144
+ lfs-demo2 |        0
+(2 rows)
+
+=== 8. remote objects on disk ===
+-rw-r--r--    1 git      git           4096 Nov 27 10:50 /data/git/lfs/98/8c/94d8fe425d6d34f04779e774c9da628ce7b8587afa37bb69bcb22789cc65
+-rw-r--r--    1 git      git           2048 Nov 27 10:29 /data/git/lfs/1f/89/bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18
+=== 9. app.ini lfs lines ===
+24:LFS_START_SERVER = true
+26:LFS_JWT_SECRET = I794vyfQPK1LBcVIXrjZK04MHomMMg1vjdXrgPl-yvE
+64:[lfs]
+68:ENABLED = false
+=== 10. startup/request logs ===
+2026/11/27 18:50:33 modules/storage/storage.go:251:initLFS() [I] Initialising LFS storage with type: local
+2026/11/27 18:50:37 cmd/web.go:346:listen() [I] LFS server enabled
+2026/11/27 18:50:55 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:22328, 200 OK in 17.0ms @ lfs/server.go:192(lfs.BatchHandler)
+2026/11/27 18:50:55 HTTPRequest [I] router: completed POST /admin/lfs-demo2.git/info/lfs/objects/batch for 10.42.0.1:22417, 200 OK in 8.2ms @ lfs/server.go:192(lfs.BatchHandler)
+2026/11/27 18:50:55 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:5940, 401 Unauthorized in 1.4ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:50:55 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:5940, 200 OK in 8.7ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:50:55 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/git-upload-pack for 10.42.0.1:5940, 200 OK in 6.3ms @ repo/githttp.go:430(repo.ServiceUploadPack)
+2026/11/27 18:50:55 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:51120, 200 OK in 7.1ms @ lfs/server.go:192(lfs.BatchHandler)
+2026/11/27 18:50:55 HTTPRequest [I] router: completed PUT /admin/lfs-demo.git/info/lfs/objects/988c94d8fe425d6d34f04779e774c9da628ce7b8587afa37bb69bcb22789cc65/4096 for 10.42.0.1:51120, 200 OK in 9.9ms @ lfs/server.go:306(lfs.UploadHandler)
+2026/11/27 18:50:55 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/verify for 10.42.0.1:51120, 200 OK in 5.8ms @ lfs/server.go:395(lfs.VerifyHandler)
+

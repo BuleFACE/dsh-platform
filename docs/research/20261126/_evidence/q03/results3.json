@@ -1,0 +1,20 @@
+[
+  {
+    "label": "sqlite3-path",
+    "host_rc": 0,
+    "log": "2026/11/27 15:12:37 cmd/migrate.go:31:runMigrate() [I] AppPath: /app/gitea/gitea\n2026/11/27 15:12:37 cmd/migrate.go:32:runMigrate() [I] AppWorkPath: /app/gitea\n2026/11/27 15:12:37 cmd/migrate.go:33:runMigrate() [I] Custom path: /data/gitea\n2026/11/27 15:12:37 cmd/migrate.go:34:runMigrate() [I] Log path: /app/gitea/log\n2026/11/27 15:12:37 cmd/migrate.go:35:runMigrate() [I] Configuration file: /data/gitea/conf/app.ini\n2026/11/27 15:12:37 .../v3@v3.13.0/command_run.go:95:(*Command).Run() [I] PING DATABASE sqlite3\nEXITRC=0\n"
+  },
+  {
+    "label": "postgres-full",
+    "host_rc": 0,
+    "log": "2026/11/27 15:12:46 .../v3@v3.13.0/command_run.go:95:(*Command).Run() [I] PING DATABASE postgres\n2026/11/27 15:12:46 cmd/migrate.go:31:runMigrate() [I] AppPath: /app/gitea/gitea\n2026/11/27 15:12:46 cmd/migrate.go:32:runMigrate() [I] AppWorkPath: /app/gitea\n2026/11/27 15:12:46 cmd/migrate.go:33:runMigrate() [I] Custom path: /data/gitea\n2026/11/27 15:12:46 cmd/migrate.go:34:runMigrate() [I] Log path: /app/gitea/log\n2026/11/27 15:12:46 cmd/migrate.go:35:runMigrate() [I] Configuration file: /data/gitea/conf/app.ini\n2026/11/27 15:12:46 cmd/migrate.go:38:runMigrate() [F] Failed to initialize ORM engine: dial tcp 127.0.0.1:5432: connect: connection refused\nEXITRC=1\n"
+  },
+  {
+    "label": "mssql-full",
+    "host_rc": 0,
+    "log": "2026/11/27 15:12:47 cmd/migrate.go:31:runMigrate() [I] AppPath: /app/gitea/gitea\n2026/11/27 15:12:47 cmd/migrate.go:32:runMigrate() [I] AppWorkPath: /app/gitea\n2026/11/27 15:12:47 cmd/migrate.go:33:runMigrate() [I] Custom path: /data/gitea\n2026/11/27 15:12:47 cmd/migrate.go:34:runMigrate() [I] Log path: /app/gitea/log\n2026/11/27 15:12:47 cmd/migrate.go:35:runMigrate() [I] Configuration file: /data/gitea/conf/app.ini\n2026/11/27 15:12:47 .../v3@v3.13.0/command_run.go:95:(*Command).Run() [I] PING DATABASE mssql\n2026/11/27 15:12:47 cmd/migrate.go:38:runMigrate() [F] Failed to initialize ORM engine: unable to open tcp connection with host '127.0.0.1:1433': dial tcp 127.0.0.1:1433: connect: connection refused\nEXITRC=1\n"
+  },
+  {
+    "cleanup": ""
+  }
+]

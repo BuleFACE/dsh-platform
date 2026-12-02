@@ -1,0 +1,682 @@
+[
+  {
+    "phase": "A",
+    "label": "A01_identity",
+    "command": "id; echo '---'; uname -a; echo '---'; uname -m; echo '---'; cat /etc/os-release",
+    "exit_code": 0,
+    "stdout": "uid=1000(raticat) gid=1000(raticat) 组=1000(raticat),24(cdrom),25(floppy),27(sudo),29(audio),30(dip),44(video),46(plugdev),100(users),101(netdev),104(bluetooth),105(docker)\n---\nLinux raticat 6.12.113+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.113-1 (2026-10-15) x86_64 GNU/Linux\n---\nx86_64\n---\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\nNAME=\"Debian GNU/Linux\"\nVERSION_ID=\"13\"\nVERSION=\"13 (trixie)\"\nVERSION_CODENAME=trixie\nDEBIAN_VERSION_FULL=13.7\nID=debian\nHOME_URL=\"https://www.debian.org/\"\nSUPPORT_URL=\"https://www.debian.org/support\"\nBUG_REPORT_URL=\"https://bugs.debian.org/\"\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A02_disk_mem",
+    "command": "df -h / /var /tmp 2>&1; echo '---'; free -h",
+    "exit_code": 0,
+    "stdout": "文件系统        大小  已用  可用 已用% 挂载点\n/dev/sda2       139G  113G   19G   86% /\n/dev/sda2       139G  113G   19G   86% /\ntmpfs           7.9G     0  7.9G    0% /tmp\n---\n               total        used        free      shared  buff/cache   available\n内存：          15Gi       6.7Gi       4.5Gi       111Mi       4.9Gi       9.0Gi\n交换：         7.7Gi          0B       7.7Gi\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A03_docker_version",
+    "command": "docker version 2>&1 | head -40; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "Client:\n Version:           26.1.5+dfsg1\n API version:       1.45\n Go version:        go1.24.4\n Git commit:        a72d7cd\n Built:             Thu Aug 13 05:35:47 2026\n OS/Arch:           linux/amd64\n Context:           default\n\nServer:\n Engine:\n  Version:          26.1.5+dfsg1\n  API version:      1.45 (minimum version 1.24)\n  Go version:       go1.24.4\n  Git commit:       411e817\n  Built:            Thu Aug 13 05:35:47 2026\n  OS/Arch:          linux/amd64\n  Experimental:     false\n containerd:\n  Version:          1.7.24~ds1\n  GitCommit:        1.7.24~ds1-6+deb13u1\n runc:\n  Version:          1.1.15+ds1\n  GitCommit:        1.1.15+ds1-2+b4\n docker-init:\n  Version:          0.19.0\n  GitCommit:        \nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A04_docker_mirrors",
+    "command": "docker info 2>&1 | grep -iE -A6 'registry|mirror|insecure'",
+    "exit_code": 0,
+    "stdout": " Insecure Registries:\n  192.168.66.10:30002\n  127.0.0.0/8\n Registry Mirrors:\n  https://docker.1ms.run/\n  https://dockerproxy.net/\n  https://docker.m.daocloud.io/\n Live Restore Enabled: false\n\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A05_docker_images_all",
+    "command": "docker images 2>&1",
+    "exit_code": 0,
+    "stdout": "REPOSITORY                                                      TAG                            IMAGE ID       CREATED         SIZE\n192.168.66.10:30002/myapps/platform-core                        ws-archive-20261125            11fb69cc0cb5   2 days ago      254MB\n<none>                                                          <none>                         f3edec928dc5   2 days ago      254MB\n192.168.66.10:30002/myapps/dsh-scheduler                        ws-archive-20261125            d04f4333bb4c   2 days ago      183MB\n192.168.66.10:30002/myapps/dsh-engine                           ws-archive-20261125            ac3f74c045b0   2 days ago      1.16GB\n192.168.66.10:30002/myapps/dsh-engine                           phase1-v1-fix2-20261124        34a342cd7d08   2 days ago      1.16GB\n192.168.66.10:30002/myapps/dsh-engine                           phase1-v1-fix-20261124         14e2341cc932   2 days ago      1.16GB\nminio/minio                                                     RELEASE.2025-09-07T16-13-09Z   7a69411292e0   3 days ago      114MB\n192.168.66.10:30002/myapps/dsh-scheduler                        phase2-autoscale-v1            2d2eafc07e33   3 days ago      179MB\n192.168.66.10:30002/myapps/dsh-scheduler                        node24-v2                      27d11a33f9de   4 days ago      183MB\n192.168.66.10:30002/myapps/dsh-scheduler                        node24-arm64-v1                2f34372280aa   4 days ago      178MB\ndsh/minio                                                       local                          1bd9aa641a34   4 days ago      230MB\n192.168.66.10:30002/myapps/dsh-scheduler                        node24-v1                      121e6a7aced7   4 days ago      183MB\n192.168.66.10:30002/myapps/dsh-scheduler                        phase1-v1                      789e16296d08   4 days ago      179MB\n192.168.66.10:30002/myapps/warmpool-placeholder                 phase1-v1                      a5db4fabc07e   4 days ago      48.2MB\n192.168.66.10:30002/myapps/dsh-engine                           phase1-v1                      baf41bd78367   4 days ago      1.16GB\ndocker.m.daocloud.io/library/mongo                              7                              11426daab9bc   7 days ago      875MB\ndocker.m.daocloud.io/library/postgres                           16-alpine                      a3c40a6a77a9   8 days ago      295MB\nregistry.librechat.ai/librechat-ai/librechat-rag-api-dev-lite   latest                         48ea43774edf   8 days ago      1.73GB\nnginx                                                           1.31.9-alpine                  7db22640b020   8 days ago      62.7MB\ndockerproxy.net/library/nginx                                   1.31.9-alpine                  7db22640b020   8 days ago      62.7MB\n192.168.11.50:30090/weknora/zs-web                              0.1.0                          c9fefa92e457   11 days ago     48.3MB\nzs-web                                                          0.1.0                          c9fefa92e457   11 days ago     48.3MB\n192.168.11.50:30090/weknora/zs-web                              0.1.0-arm64                    b313785bd8f7   11 days ago     49.8MB\n192.168.11.50:30090/weknora/zs-mcp                              0.1.0-arm64                    0746d00d0a40   11 days ago     191MB\n192.168.11.50:30090/weknora/zs-api                              0.1.0-arm64                    30e1dcc700d3   11 days ago     178MB\ngitea/gitea                                                     latest                         5227fd00e6dd   11 days ago     191MB\ngitea/gitea                                                     28.4.0                         c64bcdead6a0   11 days ago     187MB\nzs-mcp                                                          0.1.0                          3f4e5d2f2e10   11 days ago     165MB\n192.168.11.50:30090/weknora/zs-mcp                              0.1.0                          3f4e5d2f2e10   11 days ago     165MB\n192.168.11.50:30090/weknora/zs-api                              0.1.0                          dcc8f40d65e2   11 days ago     152MB\n192.168.11.50:30090/weknora/sandbox-python                      1.0                            8714e9c76858   11 days ago     1.29GB\n192.168.11.50:30090/weknora/sandbox-java                        1.0                            62f046ca3e57   11 days ago     609MB\n192.168.11.50:30090/weknora/sandbox-base                        1.0                            912b388f69be   11 days ago     446MB\nzs-api                                                          0.1.0                          e10e55ecf419   11 days ago     152MB\npostgres                                                        16-bookworm                    cc54950bb2a1   2 weeks ago     478MB\nzsbase/postgres                                                 16-bookworm-arm64              cc54950bb2a1   2 weeks ago     478MB\nmcp-template                                                    1.0.0                          dbf94efec468   2 weeks ago     209MB\ndocker.m.daocloud.io/eclipse-temurin                            21-jdk-jammy                   883746af91e4   2 weeks ago     438MB\ndocker.1ms.run/library/node                                     24-alpine                      9ca3f7b76099   2 weeks ago     167MB\nnode                                                            24-alpine                      9ca3f7b76099   2 weeks ago     167MB\nnode                                                            amd64-prev                     b791832e17c3   2 weeks ago     172MB\ndocker.m.daocloud.io/library/node                               24-alpine                      b791832e17c3   2 weeks ago     172MB\nnode                                                            22-bookworm-slim               b774d993885c   2 weeks ago     227MB\nnode                                                            22                             cb7c8430c81c   2 weeks ago     1.13GB\ndocker.m.daocloud.io/library/node                               22-alpine                      8049382e2048   2 weeks ago     168MB\nnode                                                            22-alpine                      8049382e2048   2 weeks ago     168MB\nnode                                                            24                             8cbdee932da3   2 weeks ago     1.14GB\ndsh-api                                                         1.0.0                          c46a18f54f23   2 weeks ago     218MB\ndsh-api                                                         local                          c10473ac5d92   2 weeks ago     193MB\ndsh-api                                                         offline-test                   df2019e46e38   2 weeks ago     193MB\ndockerproxy.net/samanhappy/mcphub                               latest                         18f283954530   2 weeks ago     1.41GB\nsamanhappy/mcphub                                               latest                         18f283954530   2 weeks ago     1.41GB\nredis                                                           7-alpine                       bb8953020f65   2 weeks ago     39.6MB\ndockerproxy.net/library/alpine                                  3.24                           abbc135a7d39   3 weeks ago     8.66MB\ndocker.m.daocloud.io/library/python                             3.11-bookworm                  9a1bb53d5a98   3 weeks ago     1.02GB\npython                                                          3.12-slim-bookworm             4703adf8fdd9   3 weeks ago     149MB\nzsbase/python                                                   3.12-slim-bookworm-arm64       4703adf8fdd9   3 weeks ago     149MB\npython                                                          3.12-slim                      78976a69c067   3 weeks ago     119MB\npostgres                                                        <none>                         cadebe7c0843   3 weeks ago     435MB\ndocker.m.daocloud.io/library/debian                             bookworm-slim                  5b6c2c6cbc90   3 weeks ago     97.2MB\nmoby/buildkit                                                   buildx-stable-1                e0eaf1662033   3 weeks ago     241MB\npython                                                          3.11-slim                      de8d79606bef   4 weeks ago     125MB\nparadedb-kunpeng                                                v0.25.11-pg17                  01a8440bf9df   4 weeks ago     644MB\n192.168.66.10:30002/myapps/deepseek-harness                     devtools-min-0.2.1-rc.3        027c87c416e8   4 weeks ago     1.16GB\nalpine                                                          latest                         f7bbaec1bd03   5 weeks ago     8.66MB\npython                                                          3.10-slim                      0f61d91517f6   7 weeks ago     122MB\ndocker.m.daocloud.io/library/maven                              3.9-eclipse-temurin-21         c288880963ad   2 months ago    572MB\ntonistiigi/binfmt                                               latest                         15935d0512bf   5 months ago    85.3MB\nlanggenius/dify-plugin-daemon                                   0.5.9-local                    e85d2cea267d   7 months ago    1.56GB\ndocker.m.daocloud.io/library/alpine                             3.20                           bf8527eb54c3   7 months ago    7.81MB\nmongo                                                           8.0.20                         5ff55fb67cac   7 months ago    940MB\ndockerproxy.net/library/mongo                                   8.0.20                         5ff55fb67cac   7 months ago    940MB\nparadedb/paradedb                                               v0.22.6-pg17                   6697d496c44c   7 months ago    1.82GB\ngetmeili/meilisearch                                            v1.35.1                        868debae6435   9 months ago    154MB\ndockerproxy.net/getmeili/meilisearch                            v1.35.1                        868debae6435   9 months ago    154MB\nlanggenius/dify-plugin-daemon                                   0.5.3-local                    f7aae5f0fd4e   10 months ago   1.43GB\npython                                                          3.9-slim                       085da638e1b8   13 months ago   122MB\npgvector/pgvector                                               0.8.0-pg15-trixie              a70da43c5462   15 months ago   471MB\ndockerproxy.net/pgvector/pgvector                               0.8.0-pg15-trixie              a70da43c5462   15 months ago   471MB\nnginx                                                           1.27-alpine                    96868d9fa38f   19 months ago   49.7MB\nzsbase/nginx                                                    1.27-alpine-arm64              96868d9fa38f   19 months ago   49.7MB\n192.168.11.50:30090/weknora/sandbox-go                          1.0                            9d588332d82c   22 months ago   830MB\ndocker.m.daocloud.io/library/golang                             1.22-bookworm                  1679684a3366   22 months ago   830MB\nsemitechnologies/weaviate                                       1.27.0                         6daefdb0f5ff   2 years ago     160MB\npython                                                          3.8-slim                       b5f62925bd0f   2 years ago     125MB\nquay.io/buildah/stable                                          v1.35                          55d9f9c1e5c2   2 years ago     669MB\n192.168.11.50:30090/weknora/sandbox-image                       1.0                            b916ff05a5d5   2 years ago     669MB\npython                                                          3.7-slim                       a255ffcb469f   3 years ago     125MB\nmultiarch/qemu-user-static                                      latest                         3539aaa87393   3 years ago     305MB\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A06_docker_images_gitea",
+    "command": "docker images | grep -i gitea; echo grep_rc=$?",
+    "exit_code": 0,
+    "stdout": "gitea/gitea                                                     latest                         5227fd00e6dd   11 days ago     191MB\ngitea/gitea                                                     28.4.0                         c64bcdead6a0   11 days ago     187MB\ngrep_rc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A07_docker_ps",
+    "command": "docker ps -a 2>&1",
+    "exit_code": 0,
+    "stdout": "CONTAINER ID   IMAGE                                                                 COMMAND                   CREATED       STATUS                     PORTS                                         NAMES\n19c25e445d7a   dsh/minio:local                                                       \"/usr/local/bin/mini…\"   4 days ago    Exited (0) 20 hours ago                                                  dsh-minio\nec5549423660   192.168.66.10:30002/myapps/deepseek-harness:devtools-min-0.2.1-rc.3   \"sh\"                      4 days ago    Created                                                                  condescending_ritchie\n1ead1f4f890c   docker.m.daocloud.io/library/node:22-alpine                           \"docker-entrypoint.s…\"   4 days ago    Exited (255) 4 days ago                                                  lc-app\na2ff7d0ddf2d   docker.m.daocloud.io/library/mongo:7                                  \"docker-entrypoint.s…\"   4 days ago    Exited (255) 4 days ago                                                  lc-mongo\n398423e54ffa   cadebe7c0843                                                          \"docker-entrypoint.s…\"   11 days ago   Exited (255) 5 days ago    0.0.0.0:55432->5432/tcp, :::55432->5432/tcp   plumb-pg\nde41ffc80800   moby/buildkit:buildx-stable-1                                         \"/usr/bin/buildkitd-…\"   2 weeks ago   Up 10 minutes                                                            buildx_buildkit_dsh-multi0\n4e85e71a0609   dsh-api:local                                                         \"/app/entrypoint.sh …\"   2 weeks ago   Exited (255) 2 weeks ago   0.0.0.0:8080->8080/tcp, :::8080->8080/tcp     dsh-api-api-1\n9260dc869186   dsh-api:local                                                         \"/app/entrypoint.sh …\"   2 weeks ago   Exited (255) 2 weeks ago   8080/tcp                                      dsh-api-worker-1\na385f9b4eada   cadebe7c0843                                                          \"docker-entrypoint.s…\"   2 weeks ago   Exited (255) 2 weeks ago   0.0.0.0:5432->5432/tcp, :::5432->5432/tcp     dsh-api-postgres-1\nebfb45a6e224   redis:7-alpine                                                        \"docker-entrypoint.s…\"   2 weeks ago   Exited (255) 2 weeks ago   0.0.0.0:6379->6379/tcp, :::6379->6379/tcp     dsh-api-redis-1\ndc6399aed8c4   paradedb/paradedb:v0.22.6-pg17                                        \"docker-entrypoint.s…\"   3 weeks ago   Exited (0) 2 weeks ago                                                   agentcore-pg\nf1c4049cd5bd   paradedb/paradedb:v0.22.6-pg17                                        \"docker-entrypoint.s…\"   4 weeks ago   Exited (0) 4 weeks ago                                                   funny_sutherland\n1f664b54a909   paradedb/paradedb:v0.22.6-pg17                                        \"docker-entrypoint.s…\"   4 weeks ago   Exited (1) 4 weeks ago                                                   unruffled_heyrovsky\nd942cf1978c7   paradedb-kunpeng:v0.25.11-pg17                                        \"docker-entrypoint.s…\"   4 weeks ago   Exited (1) 4 weeks ago                                                   crazy_williams\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A08_sudo_check",
+    "command": "sudo -n true 2>&1; echo sudo_rc=$?",
+    "exit_code": 0,
+    "stdout": "sudo: 需要密码\nsudo_rc=1\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A09_k3s_containerd_images",
+    "command": "sudo -n crictl --runtime-endpoint unix:///run/k3s/containerd/containerd.sock images 2>&1 | head -60; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "sudo: 需要密码\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A10_tmp_dir",
+    "command": "ls -ld ~/gitea-arm64-probe 2>&1; echo rc=$?; ls -la ~ 2>&1 | head -30",
+    "exit_code": 0,
+    "stdout": "ls: 无法访问 '/home/raticat/gitea-arm64-probe': 没有那个文件或目录\nrc=2\n总计 4271960\ndrwx------  63 raticat raticat      12288 11月27日 18:03 .\ndrwxr-xr-x   3 root    root          4096 10月24日 00:08 ..\n-rw-rw-r--   1 raticat raticat       1146 10月27日 22:53 accept2.sh\n-rw-rw-r--   1 raticat raticat        460 11月22日 17:47 arm64.log\n-rwx--x--x   1 raticat raticat         21 11月25日 02:50 askpass.sh\n-rw-------   1 raticat raticat       8040 10月24日 19:27 .bash_history\n-rw-r--r--   1 raticat raticat        220 10月24日 00:08 .bash_logout\n-rw-r--r--   1 raticat raticat       3526 10月24日 00:08 .bashrc\ndrwxrwxr-x   2 raticat raticat       4096 11月22日 17:14 bin\n-rwxr-xr-x   1 raticat raticat        487 11月11日 23:44 bootstrap_compose.sh\n-rw-rw-r--   1 raticat raticat       1290 11月 3日 01:05 build-emb.log\n-rw-rw-r--   1 raticat raticat       1396 11月 3日 05:51 build-rr.log\ndrwxr-xr-x   3 raticat raticat       4096 11月24日 08:23 .cache\ndrwxrwxr-x   2 raticat raticat       4096 10月24日 02:34 certs\n-rw-rw-r--   1 raticat raticat        118 10月26日 00:25 check_daemon.sh\n-rw-rw-r--   1 raticat raticat        851 10月30日 00:30 check_img.sh\n-rw-rw-r--   1 raticat raticat        215 10月26日 00:13 check.sh\n-rw-rw-r--   1 raticat raticat       1103 10月27日 23:10 check-store-dirs.sh\n-rw-rw-r--   1 raticat raticat        685 10月27日 23:10 check-store-path.sh\n-rw-rw-r--   1 raticat raticat        409 10月27日 23:04 check-wg2.sh\n-rw-rw-r--   1 raticat raticat        830 10月27日 23:01 check-whale.sh\n-rw-rw-r--   1 raticat raticat       8168 10月25日 21:14 compose-guard.md\ndrwxrwxr-x   3 raticat raticat       4096 10月24日 01:40 .config\n-rw-rw-r--   1 raticat raticat       2659 10月25日 22:54 cordis.patch.yml\n-rw-rw-r--   1 raticat raticat        223 10月25日 22:54 cordis.yml\n-rw-rw-r--   1 raticat raticat  341511086 10月25日 23:19 deepseek-harness-devtools-min-arm64-0.2.1-rc.3.tar.gz\n-rw-rw-r--   1 raticat raticat       1246 10月27日 23:23 diag-cores.sh\n-rw-rw-r--   1 raticat raticat       1158 10月27日 23:31 diag-dsh-core.sh\n-rw-rw-r--   1 raticat raticat       1183 10月27日 22:51 diag-final.sh\n",
+    "stderr": ""
+  },
+  {
+    "phase": "A",
+    "label": "A11_listening_ports",
+    "command": "ss -tlnp 2>&1 | head -40",
+    "exit_code": 0,
+    "stdout": "State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess                           \nLISTEN 0      5            0.0.0.0:18080      0.0.0.0:*    users:((\"python3\",pid=1007,fd=3))\nLISTEN 0      128          0.0.0.0:22         0.0.0.0:*                                     \nLISTEN 0      4096       127.0.0.1:6444       0.0.0.0:*                                     \nLISTEN 0      4096       127.0.0.1:46507      0.0.0.0:*                                     \nLISTEN 0      4096       127.0.0.1:10258      0.0.0.0:*                                     \nLISTEN 0      4096       127.0.0.1:10259      0.0.0.0:*                                     \nLISTEN 0      4096       127.0.0.1:10256      0.0.0.0:*                                     \nLISTEN 0      4096       127.0.0.1:10257      0.0.0.0:*                                     \nLISTEN 0      4096       127.0.0.1:10248      0.0.0.0:*                                     \nLISTEN 0      4096       127.0.0.1:10249      0.0.0.0:*                                     \nLISTEN 0      4096       127.0.0.1:10010      0.0.0.0:*                                     \nLISTEN 0      128             [::]:22            [::]:*                                     \nLISTEN 0      4096               *:10250            *:*                                     \nLISTEN 0      4096               *:6443             *:*                                     \n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B01_mkdir",
+    "command": "mkdir -p ~/gitea-arm64-probe/amd64 ~/gitea-arm64-probe/arm64 && ls -ld ~/gitea-arm64-probe",
+    "exit_code": 0,
+    "stdout": "drwxrwxr-x 4 raticat raticat 4096 11月27日 18:05 /home/raticat/gitea-arm64-probe\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B02_inspect_full",
+    "command": "docker inspect gitea/gitea:28.4.0 2>&1",
+    "exit_code": 0,
+    "stdout": "[\n    {\n        \"Id\": \"sha256:c64bcdead6a0e64b16cc8e87bd36908d7fd9065226bc18bd8ae2ccc3e4c59356\",\n        \"RepoTags\": [\n            \"gitea/gitea:28.4.0\"\n        ],\n        \"RepoDigests\": [\n            \"gitea/gitea@sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309\"\n        ],\n        \"Parent\": \"\",\n        \"Comment\": \"buildkit.dockerfile.v0\",\n        \"Created\": \"2026-11-15T19:17:02.121738157Z\",\n        \"DockerVersion\": \"\",\n        \"Author\": \"\",\n        \"Config\": {\n            \"Hostname\": \"\",\n            \"Domainname\": \"\",\n            \"User\": \"\",\n            \"AttachStdin\": false,\n            \"AttachStdout\": false,\n            \"AttachStderr\": false,\n            \"ExposedPorts\": {\n                \"22/tcp\": {},\n                \"3000/tcp\": {}\n            },\n            \"Tty\": false,\n            \"OpenStdin\": false,\n            \"StdinOnce\": false,\n            \"Env\": [\n                \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\n                \"USER=git\",\n                \"GITEA_CUSTOM=/data/gitea\"\n            ],\n            \"Cmd\": [\n                \"/usr/bin/s6-svscan\",\n                \"/etc/s6\"\n            ],\n            \"ArgsEscaped\": true,\n            \"Image\": \"\",\n            \"Volumes\": {\n                \"/data\": {}\n            },\n            \"WorkingDir\": \"/\",\n            \"Entrypoint\": [\n                \"/usr/bin/entrypoint\"\n            ],\n            \"OnBuild\": null,\n            \"Labels\": null\n        },\n        \"Architecture\": \"amd64\",\n        \"Os\": \"linux\",\n        \"Size\": 186966666,\n        \"GraphDriver\": {\n            \"Data\": {\n                \"LowerDir\": \"/var/lib/docker/overlay2/a3f30a1451d21aa59bd09ec2a79b004f8126617122d217dda768b6f656ce7a38/diff:/var/lib/docker/overlay2/993a5f1a51b279f6c0ab9a9ae6f1152b75aadc76c256c3aa3316f3bae6026e85/diff:/var/lib/docker/overlay2/2894d504bf3c4f8d7e5b639389f25ee965645837ad42029db593a43f6efd1172/diff:/var/lib/docker/overlay2/ab0500073ba94c9946e5316b5f27db807b6e5f196b0e89d1d7e33c0844f997b2/diff\",\n                \"MergedDir\": \"/var/lib/docker/overlay2/0406a428cb08757a20dd0979b894c467aa24cd8f93fadb849ca55a3cdda8ed7c/merged\",\n                \"UpperDir\": \"/var/lib/docker/overlay2/0406a428cb08757a20dd0979b894c467aa24cd8f93fadb849ca55a3cdda8ed7c/diff\",\n                \"WorkDir\": \"/var/lib/docker/overlay2/0406a428cb08757a20dd0979b894c467aa24cd8f93fadb849ca55a3cdda8ed7c/work\"\n            },\n            \"Name\": \"overlay2\"\n        },\n        \"RootFS\": {\n            \"Type\": \"layers\",\n            \"Layers\": [\n                \"sha256:75f1d9657d880da5f75298e8f40e9928bb6e260c50d26f97af196845307e3064\",\n                \"sha256:470146aac6839b6679510591493469d82f77799230369d0d440c405c6289c2f8\",\n                \"sha256:695b4c7f314e5804a496418f231147e8e5da2fc6f0b306cc1e8dea1821c256df\",\n                \"sha256:4578ac8a9d5acf2664f25c8d983efebea19f9b4a49f1caba41d1476d6b5590ab\",\n                \"sha256:c0cd816fc78edf9fac3599fae0ae5ee6a0b5e4b4278e56399566225feaae368b\"\n            ]\n        },\n        \"Metadata\": {\n            \"LastTagTime\": \"0001-01-01T00:00:00Z\"\n        }\n    }\n]\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B03_inspect_fields",
+    "command": "docker inspect -f 'Arch={{.Architecture}} Os={{.Os}} User=[{{.Config.User}}] Entrypoint={{json .Config.Entrypoint}} Cmd={{json .Config.Cmd}} WorkingDir={{.Config.WorkingDir}} Volumes={{json .Config.Volumes}} Exposed={{json .Config.ExposedPorts}}' gitea/gitea:28.4.0 2>&1",
+    "exit_code": 0,
+    "stdout": "Arch=amd64 Os=linux User=[] Entrypoint=[\"/usr/bin/entrypoint\"] Cmd=[\"/usr/bin/s6-svscan\",\"/etc/s6\"] WorkingDir=/ Volumes={\"/data\":{}} Exposed={\"22/tcp\":{},\"3000/tcp\":{}}\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B04_repodigests",
+    "command": "docker inspect -f '{{json .RepoDigests}} | RepoTags={{json .RepoTags}} | Id={{.Id}} | Size={{.Size}}' gitea/gitea:28.4.0 2>&1",
+    "exit_code": 0,
+    "stdout": "[\"gitea/gitea@sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309\"] | RepoTags=[\"gitea/gitea:28.4.0\"] | Id=sha256:c64bcdead6a0e64b16cc8e87bd36908d7fd9065226bc18bd8ae2ccc3e4c59356 | Size=186966666\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B05_history",
+    "command": "docker history gitea/gitea:28.4.0 --no-trunc --format '{{.Size}} | {{.CreatedBy}}' 2>&1",
+    "exit_code": 0,
+    "stdout": "0B | CMD [\"/usr/bin/s6-svscan\" \"/etc/s6\"]\n0B | ENTRYPOINT [\"/usr/bin/entrypoint\"]\n0B | VOLUME [/data]\n0B | ENV GITEA_CUSTOM=/data/gitea\n0B | ENV USER=git\n120MB | COPY /go/src/gitea.dev/gitea /app/gitea/gitea # buildkit\n10.1kB | COPY /tmp/local / # buildkit\n3.29kB | RUN /bin/sh -c addgroup     -S -g 1000     git &&   adduser     -S -H -D     -h /data/git     -s /bin/bash     -u 1000     -G git     git &&   echo \"git:*\" | chpasswd -e # buildkit\n58.2MB | RUN /bin/sh -c apk --no-cache upgrade && apk --no-cache add     bash     ca-certificates     curl     gettext     git     linux-pam     openssh     s6     sqlite     su-exec     gnupg # buildkit\n0B | EXPOSE [22/tcp 3000/tcp]\n0B | CMD [\"/bin/sh\"]\n8.43MB | ADD alpine-minirootfs-3.24.4-x86_64.tar.gz / # buildkit\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B06_create_amd64",
+    "command": "docker create --name gitea-amd64-probe gitea/gitea:28.4.0 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "1471e23b62274183cc5dae6b0a975580febd268be77c70f59f44706396cabb12\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B07_export_list",
+    "command": "docker export gitea-amd64-probe | tar -tf - 2>/dev/null | grep -E 'bin/gitea$|/gitea$|entrypoint|/data$|^\\./data/' | sort -u | head -40",
+    "exit_code": 0,
+    "stdout": "app/gitea/gitea\nusr/bin/entrypoint\nusr/local/bin/gitea\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B08_copy_amd64",
+    "command": "docker cp gitea-amd64-probe:/usr/local/bin/gitea ~/gitea-arm64-probe/amd64/gitea 2>&1; echo rc1=$?; docker cp gitea-amd64-probe:/app/gitea/gitea ~/gitea-arm64-probe/amd64/gitea-app 2>&1; echo rc2=$?; docker cp gitea-amd64-probe:/usr/bin/entrypoint ~/gitea-arm64-probe/amd64/entrypoint 2>&1; echo rc3=$?; ls -l ~/gitea-arm64-probe/amd64/",
+    "exit_code": 0,
+    "stdout": "rc1=0\nrc2=0\nrc3=0\n总计 117496\n-rwxr-xr-x 1 raticat raticat      1146 11月16日 03:08 entrypoint\n-rwxr-xr-x 1 raticat raticat       581 11月16日 03:08 gitea\n-rwxr-xr-x 1 raticat raticat 120303776 11月16日 03:17 gitea-app\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B09_file_readelf_amd64",
+    "command": "command -v file readelf; echo '---'; file ~/gitea-arm64-probe/amd64/gitea 2>&1; echo '---'; readelf -h ~/gitea-arm64-probe/amd64/gitea 2>&1 | head -20",
+    "exit_code": 0,
+    "stdout": "/usr/bin/file\n/usr/bin/readelf\n---\n/home/raticat/gitea-arm64-probe/amd64/gitea: Bourne-Again shell script, ASCII text executable\n---\nreadelf：错误：不是 ELF 文件 - 它开头的 magic 字节错误\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B10_entrypoint_head",
+    "command": "sed -n '1,100p' ~/gitea-arm64-probe/amd64/entrypoint 2>&1",
+    "exit_code": 0,
+    "stdout": "#!/bin/sh\n\n# Protect against buggy runc in docker <20.10.6 causing problems in with Alpine >= 3.14\nif [ ! -x /bin/sh ]; then\n  echo \"Executable test for /bin/sh failed. Your Docker version is too old to run Alpine 3.14+ and Gitea. You must upgrade Docker.\";\n  exit 1;\nfi\n\nif [ \"${USER}\" != \"git\" ]; then\n    # Rename user\n    sed -i -e \"s/^git\\:/${USER}\\:/g\" /etc/passwd\nfi\n\nif [ -z \"${USER_GID}\" ]; then\n  USER_GID=\"`id -g ${USER}`\"\nfi\n\nif [ -z \"${USER_UID}\" ]; then\n  USER_UID=\"`id -u ${USER}`\"\nfi\n\n# Change GID for USER?\nif [ -n \"${USER_GID}\" ] && [ \"${USER_GID}\" != \"`id -g ${USER}`\" ]; then\n    sed -i -e \"s/^${USER}:\\([^:]*\\):[0-9]*/${USER}:\\1:${USER_GID}/\" /etc/group\n    sed -i -e \"s/^${USER}:\\([^:]*\\):\\([0-9]*\\):[0-9]*/${USER}:\\1:\\2:${USER_GID}/\" /etc/passwd\nfi\n\n# Change UID for USER?\nif [ -n \"${USER_UID}\" ] && [ \"${USER_UID}\" != \"`id -u ${USER}`\" ]; then\n    sed -i -e \"s/^${USER}:\\([^:]*\\):[0-9]*:\\([0-9]*\\)/${USER}:\\1:${USER_UID}:\\2/\" /etc/passwd\nfi\n\nfor FOLDER in /data/gitea/conf /data/gitea/log /data/git /data/ssh; do\n    mkdir -p ${FOLDER}\ndone\n\nif [ $# -gt 0 ]; then\n    exec \"$@\"\nelse\n    exec /usr/bin/s6-svscan /etc/s6\nfi\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B11_os_release_data",
+    "command": "docker export gitea-amd64-probe | tar -xO - ./etc/os-release 2>/dev/null; echo '---DATA---'; docker export gitea-amd64-probe | tar -tf - 2>/dev/null | grep -E '^\\./data' | head -20",
+    "exit_code": 0,
+    "stdout": "---DATA---\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1",
+    "label": "B12_ldd_amd64",
+    "command": "ldd ~/gitea-arm64-probe/amd64/gitea 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "\t不是动态可执行文件\nrc=1\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1b",
+    "label": "B13_copy_etc_s6",
+    "command": "docker cp gitea-amd64-probe:/etc/os-release ~/gitea-arm64-probe/amd64/os-release 2>&1; echo rc1=$?; docker cp gitea-amd64-probe:/etc/passwd ~/gitea-arm64-probe/amd64/passwd 2>&1; echo rc2=$?; docker cp gitea-amd64-probe:/etc/group ~/gitea-arm64-probe/amd64/group 2>&1; echo rc3=$?; docker cp gitea-amd64-probe:/etc/s6 ~/gitea-arm64-probe/amd64/s6 2>&1; echo rc4=$?; find ~/gitea-arm64-probe/amd64/s6 -type f 2>&1",
+    "exit_code": 0,
+    "stdout": "invalid symlink \"/home/raticat/gitea-arm64-probe/amd64/os-release\" -> \"../usr/lib/os-release\"\nrc1=1\nrc2=0\nrc3=0\nrc4=0\n/home/raticat/gitea-arm64-probe/amd64/s6/gitea/run\n/home/raticat/gitea-arm64-probe/amd64/s6/gitea/setup\n/home/raticat/gitea-arm64-probe/amd64/s6/gitea/finish\n/home/raticat/gitea-arm64-probe/amd64/s6/openssh/run\n/home/raticat/gitea-arm64-probe/amd64/s6/openssh/setup\n/home/raticat/gitea-arm64-probe/amd64/s6/openssh/finish\n/home/raticat/gitea-arm64-probe/amd64/s6/.s6-svscan/finish\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1b",
+    "label": "B14_file_readelf_real_amd64",
+    "command": "file ~/gitea-arm64-probe/amd64/gitea-app 2>&1; echo '---'; readelf -h ~/gitea-arm64-probe/amd64/gitea-app 2>&1 | head -22; echo '---'; ldd ~/gitea-arm64-probe/amd64/gitea-app 2>&1; echo ldd_rc=$?",
+    "exit_code": 0,
+    "stdout": "/home/raticat/gitea-arm64-probe/amd64/gitea-app: ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked, Go BuildID=eISjuKyzu-ksUKFMSBdy/DVnsttdca98WRfS0oIZC/TkUpZmIl2ywKOTqqwIwK/i3Ygmn-5-FuX6fT2VRyA, BuildID[sha1]=bacc8a96908e4ad022e304dd0cf8c5c2293b6694, stripped\n---\nELF 头：\n  Magic：  7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 \n  类别:                              ELF64\n  数据:                              2 补码，小端序 (little endian)\n  Version:                           1 (current)\n  OS/ABI:                            UNIX - System V\n  ABI 版本:                          0\n  类型:                              EXEC (可执行文件)\n  系统架构:                          Advanced Micro Devices X86-64\n  版本:                              0x1\n  入口点地址：              0x49b220\n  程序头起点：              64 (bytes into file)\n  Start of section headers:          400 (bytes into file)\n  标志：             0x0\n  Size of this header:               64 (bytes)\n  Size of program headers:           56 (bytes)\n  Number of program headers:         6\n  Size of section headers:           64 (bytes)\n  Number of section headers:         16\n  Section header string table index: 15\n---\n\t不是动态可执行文件\nldd_rc=1\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1b",
+    "label": "B15_wrapper_script",
+    "command": "cat ~/gitea-arm64-probe/amd64/gitea 2>&1",
+    "exit_code": 0,
+    "stdout": "#!/bin/bash\n\n###############################################################\n# This script sets defaults for gitea to run in the container #\n###############################################################\n\n# It assumes that you place this script as gitea in /usr/local/bin\n#\n# And place the original in /usr/lib/gitea with working files in /data/gitea\nGITEA=\"/app/gitea/gitea\"\nWORK_DIR=\"/data/gitea\"\nCUSTOM_PATH=\"/data/gitea\"\n\n# Provide docker defaults\nGITEA_WORK_DIR=\"${GITEA_WORK_DIR:-$WORK_DIR}\" GITEA_CUSTOM=\"${GITEA_CUSTOM:-$CUSTOM_PATH}\" exec -a \"$0\" \"$GITEA\" $CONF_ARG \"$@\"\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1b",
+    "label": "B16_os_release_passwd",
+    "command": "echo '== os-release =='; cat ~/gitea-arm64-probe/amd64/os-release 2>&1; echo '== passwd =='; cat ~/gitea-arm64-probe/amd64/passwd 2>&1; echo '== group =='; cat ~/gitea-arm64-probe/amd64/group 2>&1",
+    "exit_code": 0,
+    "stdout": "== os-release ==\ncat: /home/raticat/gitea-arm64-probe/amd64/os-release: 没有那个文件或目录\n== passwd ==\nroot:x:0:0:root:/root:/bin/sh\nbin:x:1:1:bin:/bin:/sbin/nologin\ndaemon:x:2:2:daemon:/sbin:/sbin/nologin\nlp:x:4:7:lp:/var/spool/lpd:/sbin/nologin\nsync:x:5:0:sync:/sbin:/bin/sync\nshutdown:x:6:0:shutdown:/sbin:/sbin/shutdown\nhalt:x:7:0:halt:/sbin:/sbin/halt\nmail:x:8:12:mail:/var/mail:/sbin/nologin\nnews:x:9:13:news:/usr/lib/news:/sbin/nologin\nuucp:x:10:14:uucp:/var/spool/uucppublic:/sbin/nologin\ncron:x:16:16:cron:/var/spool/cron:/sbin/nologin\nftp:x:21:21::/var/lib/ftp:/sbin/nologin\nsshd:x:22:22:sshd:/dev/null:/sbin/nologin\ngames:x:35:35:games:/usr/games:/sbin/nologin\nntp:x:123:123:NTP:/var/empty:/sbin/nologin\nguest:x:405:100:guest:/dev/null:/sbin/nologin\nnobody:x:65534:65534:nobody:/:/sbin/nologin\ncatchlog:x:100:101:catchlog:/:/sbin/nologin\ngit:x:1000:1000::/data/git:/bin/bash\n== group ==\nroot:x:0:root\nbin:x:1:root,bin,daemon\ndaemon:x:2:root,bin,daemon\nsys:x:3:root,bin\nadm:x:4:root,daemon\ntty:x:5:\ndisk:x:6:root\nlp:x:7:lp\nkmem:x:9:\nwheel:x:10:root\nfloppy:x:11:root\nmail:x:12:mail\nnews:x:13:news\nuucp:x:14:uucp\ncron:x:16:cron\naudio:x:18:\ncdrom:x:19:\ndialout:x:20:root\nftp:x:21:\nsshd:x:22:\ninput:x:23:\ntape:x:26:root\nvideo:x:27:root\nnetdev:x:28:\nkvm:x:34:kvm\ngames:x:35:\nshadow:x:42:\nwww-data:x:82:\nusers:x:100:games\nntp:x:123:\nabuild:x:300:\nutmp:x:406:\nping:x:999:\nnogroup:x:65533:\nnobody:x:65534:\ncatchlog:x:101:catchlog\ngit:x:1000:git\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1b",
+    "label": "B17_s6_tree",
+    "command": "find ~/gitea-arm64-probe/amd64/s6 -type f -exec echo '=== {} ===' \\; -exec cat {} \\; 2>&1",
+    "exit_code": 0,
+    "stdout": "=== /home/raticat/gitea-arm64-probe/amd64/s6/gitea/run ===\n#!/bin/bash\n[[ -f ./setup ]] && source ./setup\n\npushd /app/gitea >/dev/null\nexec su-exec $USER /usr/local/bin/gitea web\npopd\n=== /home/raticat/gitea-arm64-probe/amd64/s6/gitea/setup ===\n#!/bin/bash\n\nif [ ! -d /data/git/.ssh ]; then\n    mkdir -p /data/git/.ssh\nfi\n\n# Set the correct permissions on the .ssh directory and authorized_keys file,\n# or sshd will refuse to use them and lead to clone/push/pull failures.\n# It could happen when users have copied their data to a new volume and changed the file permission by accident,\n# and it would be very hard to troubleshoot unless users know how to check the logs of sshd which is started by s6.\nchmod 700 /data/git/.ssh\nif [ -f /data/git/.ssh/authorized_keys ]; then\n    chmod 600 /data/git/.ssh/authorized_keys\nfi\n\nif [ ! -f /data/git/.ssh/environment ]; then\n    echo \"GITEA_CUSTOM=$GITEA_CUSTOM\" >| /data/git/.ssh/environment\n    chmod 600 /data/git/.ssh/environment\n\nelif ! grep -q \"^GITEA_CUSTOM=$GITEA_CUSTOM$\" /data/git/.ssh/environment; then\n    sed -i /^GITEA_CUSTOM=/d /data/git/.ssh/environment\n    echo \"GITEA_CUSTOM=$GITEA_CUSTOM\" >> /data/git/.ssh/environment\nfi\n\nif [ ! -f ${GITEA_CUSTOM}/conf/app.ini ]; then\n    mkdir -p ${GITEA_CUSTOM}/conf\n\n    # Set INSTALL_LOCK to true only if SECRET_KEY is not empty and\n    # INSTALL_LOCK is empty\n    if [ -n \"$SECRET_KEY\" ] && [ -z \"$INSTALL_LOCK\" ]; then\n        INSTALL_LOCK=true\n    fi\n\n    # Substitute the environment variables in the template\n    APP_NAME=${APP_NAME:-\"Gitea: Git with a cup of tea\"} \\\n    RUN_MODE=${RUN_MODE:-\"prod\"} \\\n    DOMAIN=${DOMAIN:-\"localhost\"} \\\n    SSH_DOMAIN=${SSH_DOMAIN:-\"localhost\"} \\\n    HTTP_PORT=${HTTP_PORT:-\"3000\"} \\\n    ROOT_URL=${ROOT_URL:-\"\"} \\\n    DISABLE_SSH=${DISABLE_SSH:-\"false\"} \\\n    SSH_PORT=${SSH_PORT:-\"22\"} \\\n    SSH_LISTEN_PORT=${SSH_LISTEN_PORT:-\"${SSH_PORT}\"} \\\n    LFS_START_SERVER=${LFS_START_SERVER:-\"false\"} \\\n    DB_TYPE=${DB_TYPE:-\"sqlite3\"} \\\n    DB_HOST=${DB_HOST:-\"localhost:3306\"} \\\n    DB_NAME=${DB_NAME:-\"gitea\"} \\\n    DB_USER=${DB_USER:-\"root\"} \\\n    DB_PASSWD=${DB_PASSWD:-\"\"} \\\n    INSTALL_LOCK=${INSTALL_LOCK:-\"false\"} \\\n    DISABLE_REGISTRATION=${DISABLE_REGISTRATION:-\"false\"} \\\n    REQUIRE_SIGNIN_VIEW=${REQUIRE_SIGNIN_VIEW:-\"false\"} \\\n    SECRET_KEY=${SECRET_KEY:-\"\"} \\\n    envsubst < /etc/templates/app.ini > ${GITEA_CUSTOM}/conf/app.ini\n\n    chown ${USER}:git ${GITEA_CUSTOM}/conf/app.ini\nfi\n\n# Replace app.ini settings with env variables in the form GITEA__SECTION_NAME__KEY_NAME\nenvironment-to-ini --config ${GITEA_CUSTOM}/conf/app.ini\n\n# only chown if current owner is not already the gitea ${USER}. No recursive check to save time\nif ! [[ $(ls -ld /data/gitea | awk '{print $3}') = ${USER} ]]; then chown -R ${USER}:git /data/gitea; fi\nif ! [[ $(ls -ld /app/gitea  | awk '{print $3}') = ${USER} ]]; then chown -R ${USER}:git /app/gitea;  fi\nif ! [[ $(ls -ld /data/git   | awk '{print $3}') = ${USER} ]]; then chown -R ${USER}:git /data/git;   fi\nchmod 0755 /data/gitea /app/gitea /data/git\n=== /home/raticat/gitea-arm64-probe/amd64/s6/gitea/finish ===\n#!/bin/bash\ns6-svscanctl -t /etc/s6/\n=== /home/raticat/gitea-arm64-probe/amd64/s6/openssh/run ===\n#!/bin/bash\n[[ -f ./setup ]] && source ./setup\n\npushd /root >/dev/null\nexec su-exec root /usr/sbin/sshd -D -e 2>&1\npopd\n=== /home/raticat/gitea-arm64-probe/amd64/s6/openssh/setup ===\n#!/bin/bash\n\nif [ ! -d /data/ssh ]; then\n    mkdir -p /data/ssh\nfi\n\nif [ ! -f /data/ssh/ssh_host_ed25519_key ]; then\n    echo \"Generating /data/ssh/ssh_host_ed25519_key...\"\n    ssh-keygen -t ed25519 -f /data/ssh/ssh_host_ed25519_key -N \"\" > /dev/null\nfi\n\nif [ ! -f /data/ssh/ssh_host_rsa_key ]; then\n    echo \"Generating /data/ssh/ssh_host_rsa_key...\"\n    ssh-keygen -t rsa -b 3072 -f /data/ssh/ssh_host_rsa_key -N \"\" > /dev/null\nfi\n\nif [ ! -f /data/ssh/ssh_host_ecdsa_key ]; then\n    echo \"Generating /data/ssh/ssh_host_ecdsa_key...\"\n    ssh-keygen -t ecdsa -b 256 -f /data/ssh/ssh_host_ecdsa_key -N \"\" > /dev/null\nfi\n\nif [ -e /data/ssh/ssh_host_ed25519_cert ]; then\n  SSH_ED25519_CERT=${SSH_ED25519_CERT:-\"/data/ssh/ssh_host_ed25519_cert\"}\nfi\n\nif [ -e /data/ssh/ssh_host_rsa_cert ]; then\n  SSH_RSA_CERT=${SSH_RSA_CERT:-\"/data/ssh/ssh_host_rsa_cert\"}\nfi\n\nif [ -e /data/ssh/ssh_host_ecdsa_cert ]; then\n  SSH_ECDSA_CERT=${SSH_ECDSA_CERT:-\"/data/ssh/ssh_host_ecdsa_cert\"}\nfi\n\n# In case someone wants to sign the `{keyname}.pub` key by `ssh-keygen -s ca -I identity ...` to\n# make use of the ssh-key certificate authority feature (see ssh-keygen CERTIFICATES section),\n# the generated key file name is `{keyname}-cert.pub`\nif [ -e /data/ssh/ssh_host_ed25519_key-cert.pub ]; then\n  SSH_ED25519_CERT=${SSH_ED25519_CERT:-\"/data/ssh/ssh_host_ed25519_key-cert.pub\"}\nfi\n\nif [ -e /data/ssh/ssh_host_rsa_key-cert.pub ]; then\n  SSH_RSA_CERT=${SSH_RSA_CERT:-\"/data/ssh/ssh_host_rsa_key-cert.pub\"}\nfi\n\nif [ -e /data/ssh/ssh_host_ecdsa_key-cert.pub ]; then\n  SSH_ECDSA_CERT=${SSH_ECDSA_CERT:-\"/data/ssh/ssh_host_ecdsa_key-cert.pub\"}\nfi\n\nif [ -d /etc/ssh ]; then\n    SSH_PORT=${SSH_PORT:-\"22\"} \\\n    SSH_LISTEN_PORT=${SSH_LISTEN_PORT:-\"${SSH_PORT}\"} \\\n    SSH_ED25519_CERT=\"${SSH_ED25519_CERT:+\"HostCertificate \"}${SSH_ED25519_CERT}\" \\\n    SSH_RSA_CERT=\"${SSH_RSA_CERT:+\"HostCertificate \"}${SSH_RSA_CERT}\" \\\n    SSH_ECDSA_CERT=\"${SSH_ECDSA_CERT:+\"HostCertificate \"}${SSH_ECDSA_CERT}\" \\\n    SSH_MAX_STARTUPS=\"${SSH_MAX_STARTUPS:+\"MaxStartups \"}${SSH_MAX_STARTUPS}\" \\\n    SSH_MAX_SESSIONS=\"${SSH_MAX_SESSIONS:+\"MaxSessions \"}${SSH_MAX_SESSIONS}\" \\\n    SSH_INCLUDE_FILE=\"${SSH_INCLUDE_FILE:+\"Include \"}${SSH_INCLUDE_FILE}\" \\\n    SSH_LOG_LEVEL=${SSH_LOG_LEVEL:-\"INFO\"} \\\n    envsubst < /etc/templates/sshd_config > /etc/ssh/sshd_config\n\n    chmod 0644 /etc/ssh/sshd_config\nfi\n\nchown root:root /data/ssh/*\nchmod 0700 /data/ssh\nchmod 0600 /data/ssh/*\n=== /home/raticat/gitea-arm64-probe/amd64/s6/openssh/finish ===\n#!/bin/bash\n# $1 = exit code of the run script, $2 = signal\nif [ \"$1\" -ne 0 ]; then\n  # avoid immediately restarting the sshd service, which may cause CPU 100% if the error (permission, configuration) is not fixed\n  echo \"openssh failed with exit code $1 - waiting a short delay before attempting a restart\"\n  sleep 3\nfi\nexit 0\n=== /home/raticat/gitea-arm64-probe/amd64/s6/.s6-svscan/finish ===\n#!/bin/bash\nexit 0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1c",
+    "label": "B18_copy_apk",
+    "command": "docker cp gitea-amd64-probe:/usr/lib/os-release ~/gitea-arm64-probe/amd64/os-release 2>&1; echo rc1=$?; docker cp gitea-amd64-probe:/lib/apk/db/installed ~/gitea-arm64-probe/amd64/apk-installed 2>&1; echo rc2=$?; ls -l ~/gitea-arm64-probe/amd64/os-release ~/gitea-arm64-probe/amd64/apk-installed",
+    "exit_code": 0,
+    "stdout": "rc1=0\nrc2=0\n-rw-r--r-- 1 raticat raticat 97299 11月16日 03:08 /home/raticat/gitea-arm64-probe/amd64/apk-installed\n-rw-r--r-- 1 raticat raticat   188 11月 5日 17:17 /home/raticat/gitea-arm64-probe/amd64/os-release\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1c",
+    "label": "B19_os_release",
+    "command": "cat ~/gitea-arm64-probe/amd64/os-release 2>&1",
+    "exit_code": 0,
+    "stdout": "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.24.4\nPRETTY_NAME=\"Alpine Linux v3.24\"\nHOME_URL=\"https://alpinelinux.org/\"\nBUG_REPORT_URL=\"https://gitlab.alpinelinux.org/alpine/aports/-/issues\"\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1c",
+    "label": "B20_apk_key_pkgs",
+    "command": "grep -E '^P:(musl|busybox|alpine-base|bash|ca-certificates|curl|gettext|git|linux-pam|openssh|s6|sqlite|su-exec|gnupg|sqlite-libs|apk-tools)' ~/gitea-arm64-probe/amd64/apk-installed 2>&1; echo '---versions---'; for p in musl busybox openssh s6 su-exec git sqlite-libs; do awk -v p=\"$p\" '/^P:/{pkg=substr($0,3)} /^V:/{if(pkg==p) print pkg\" \"substr($0,3)}' ~/gitea-arm64-probe/amd64/apk-installed; done",
+    "exit_code": 0,
+    "stdout": "P:alpine-baselayout\nP:alpine-baselayout-data\nP:apk-tools\nP:bash\nP:busybox\nP:busybox-binsh\nP:ca-certificates\nP:ca-certificates-bundle\nP:curl\nP:gettext\nP:gettext-envsubst\nP:gettext-libs\nP:git\nP:git-init-template\nP:gnupg\nP:gnupg-dirmngr\nP:gnupg-gpgconf\nP:gnupg-keyboxd\nP:gnupg-utils\nP:gnupg-wks-client\nP:linux-pam\nP:musl\nP:musl-utils\nP:openssh\nP:openssh-client-common\nP:openssh-client-default\nP:openssh-keygen\nP:openssh-server\nP:openssh-server-common\nP:openssh-sftp-server\nP:s6\nP:s6-ipcserver\nP:s6-libs\nP:sqlite\nP:sqlite-libs\nP:su-exec\n---versions---\nmusl 1.2.6-r3\nbusybox 1.37.0-r31\nopenssh 10.3_p1-r2\ns6 2.15.0.0-r0\nsu-exec 0.3-r0\ngit 2.54.1-r0\nsqlite-libs 3.53.4-r0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1c",
+    "label": "B21_kernel_refs_in_scripts",
+    "command": "grep -inE 'modprobe|insmod|sysctl|mount |/proc|/sys|namespace|landlock|seccomp|cgroup|device|/dev/' ~/gitea-arm64-probe/amd64/entrypoint -R ~/gitea-arm64-probe/amd64/s6 2>&1; echo grep_rc=$?",
+    "exit_code": 0,
+    "stdout": "/home/raticat/gitea-arm64-probe/amd64/s6/gitea/run:4:pushd /app/gitea >/dev/null\n/home/raticat/gitea-arm64-probe/amd64/s6/openssh/run:4:pushd /root >/dev/null\n/home/raticat/gitea-arm64-probe/amd64/s6/openssh/setup:9:    ssh-keygen -t ed25519 -f /data/ssh/ssh_host_ed25519_key -N \"\" > /dev/null\n/home/raticat/gitea-arm64-probe/amd64/s6/openssh/setup:14:    ssh-keygen -t rsa -b 3072 -f /data/ssh/ssh_host_rsa_key -N \"\" > /dev/null\n/home/raticat/gitea-arm64-probe/amd64/s6/openssh/setup:19:    ssh-keygen -t ecdsa -b 256 -f /data/ssh/ssh_host_ecdsa_key -N \"\" > /dev/null\ngrep_rc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "B1c",
+    "label": "B22_data_tree_in_image",
+    "command": "docker export gitea-amd64-probe | tar -tf - 2>/dev/null | grep -E '^\\./data' | head -20; echo list_rc=$?",
+    "exit_code": 0,
+    "stdout": "list_rc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C1",
+    "label": "C01_pre_state",
+    "command": "docker images gitea/gitea 2>&1; echo '---'; docker inspect -f 'Id={{.Id}} Arch={{.Architecture}} Os={{.Os}} RepoDigests={{json .RepoDigests}}' gitea/gitea:28.4.0 2>&1",
+    "exit_code": 0,
+    "stdout": "REPOSITORY    TAG       IMAGE ID       CREATED       SIZE\ngitea/gitea   latest    5227fd00e6dd   11 days ago   191MB\ngitea/gitea   28.4.0    c64bcdead6a0   11 days ago   187MB\n---\nId=sha256:c64bcdead6a0e64b16cc8e87bd36908d7fd9065226bc18bd8ae2ccc3e4c59356 Arch=amd64 Os=linux RepoDigests=[\"gitea/gitea@sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309\"]\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C1",
+    "label": "C02_manifest_inspect_direct",
+    "command": "timeout 25 docker manifest inspect gitea/gitea:28.4.0 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "rc=124\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C1",
+    "label": "C03_pull_arm64",
+    "command": "docker pull --platform linux/arm64 gitea/gitea:28.4.0 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "28.4.0: Pulling from gitea/gitea\nDigest: sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309\nStatus: Downloaded newer image for gitea/gitea:28.4.0\ndocker.io/gitea/gitea:28.4.0\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C1",
+    "label": "C04_post_inspect",
+    "command": "docker inspect -f 'Id={{.Id}} Arch={{.Architecture}} Os={{.Os}} User=[{{.Config.User}}] Entrypoint={{json .Config.Entrypoint}} Cmd={{json .Config.Cmd}} Env={{json .Config.Env}} Volumes={{json .Config.Volumes}} RepoDigests={{json .RepoDigests}} Size={{.Size}}' gitea/gitea:28.4.0 2>&1",
+    "exit_code": 0,
+    "stdout": "Id=sha256:5227fd00e6dd3edce857b11fd1afc6a8d2c379118e51e2c83ed6a6d122c50a9f Arch=arm64 Os=linux User=[] Entrypoint=[\"/usr/bin/entrypoint\"] Cmd=[\"/usr/bin/s6-svscan\",\"/etc/s6\"] Env=[\"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\"USER=git\",\"GITEA_CUSTOM=/data/gitea\"] Volumes={\"/data\":{}} RepoDigests=[] Size=190838243\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C1",
+    "label": "C05_post_layers",
+    "command": "docker inspect -f 'Layers={{len .RootFS.Layers}}' gitea/gitea:28.4.0 2>&1; docker inspect -f '{{range .RootFS.Layers}}{{println .}}{{end}}' gitea/gitea:28.4.0 2>&1",
+    "exit_code": 0,
+    "stdout": "Layers=5\nsha256:3d971ddbca237031066ab6609a11ae2e9e5b109da24d5c5d94d2e584dd94bd54\nsha256:4c85821cad44f9a1a1784c1d3fb6d6adb31832546553dba00358d6a02dabe67d\nsha256:3db7a8dd03ab2975d50276e02d82b13ee0bcae1be395f77fac6a560ae6fddc43\nsha256:4578ac8a9d5acf2664f25c8d983efebea19f9b4a49f1caba41d1476d6b5590ab\nsha256:c70f39300e2c7e83fb0cd3c69cb40da722267a8dc41438232c0563c10d845da5\n\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C1",
+    "label": "C06_history_arm64",
+    "command": "docker history gitea/gitea:28.4.0 --no-trunc --format '{{.Size}} | {{.CreatedBy}}' 2>&1",
+    "exit_code": 0,
+    "stdout": "0B | CMD [\"/usr/bin/s6-svscan\" \"/etc/s6\"]\n0B | ENTRYPOINT [\"/usr/bin/entrypoint\"]\n0B | VOLUME [/data]\n0B | ENV GITEA_CUSTOM=/data/gitea\n0B | ENV USER=git\n112MB | COPY /go/src/gitea.dev/gitea /app/gitea/gitea # buildkit\n10.1kB | COPY /tmp/local / # buildkit\n3.29kB | RUN /bin/sh -c addgroup     -S -g 1000     git &&   adduser     -S -H -D     -h /data/git     -s /bin/bash     -u 1000     -G git     git &&   echo \"git:*\" | chpasswd -e # buildkit\n70.5MB | RUN /bin/sh -c apk --no-cache upgrade && apk --no-cache add     bash     ca-certificates     curl     gettext     git     linux-pam     openssh     s6     sqlite     su-exec     gnupg # buildkit\n0B | EXPOSE [22/tcp 3000/tcp]\n0B | CMD [\"/bin/sh\"]\n8.66MB | ADD alpine-minirootfs-3.24.4-aarch64.tar.gz / # buildkit\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C1",
+    "label": "C07_post_images",
+    "command": "docker images gitea/gitea 2>&1",
+    "exit_code": 0,
+    "stdout": "REPOSITORY    TAG       IMAGE ID       CREATED       SIZE\ngitea/gitea   28.4.0    5227fd00e6dd   11 days ago   191MB\ngitea/gitea   latest    5227fd00e6dd   11 days ago   191MB\ngitea/gitea   <none>    c64bcdead6a0   11 days ago   187MB\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C2",
+    "label": "D01_create_arm64",
+    "command": "docker create --name gitea-arm64-probe gitea/gitea:28.4.0 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "WARNING: The requested image's platform (linux/arm64) does not match the detected host platform (linux/amd64/v3) and no specific platform was requested\n4f0bb2de2a13786e2469a025d3370c8c39e4a008e91fb870b6a95b1ad050120c\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C2",
+    "label": "D02_copy_arm64",
+    "command": "docker cp gitea-arm64-probe:/app/gitea/gitea ~/gitea-arm64-probe/arm64/gitea-app 2>&1; echo rc1=$?; docker cp gitea-arm64-probe:/usr/local/bin/gitea ~/gitea-arm64-probe/arm64/gitea 2>&1; echo rc2=$?; docker cp gitea-arm64-probe:/usr/bin/entrypoint ~/gitea-arm64-probe/arm64/entrypoint 2>&1; echo rc3=$?; docker cp gitea-arm64-probe:/usr/lib/os-release ~/gitea-arm64-probe/arm64/os-release 2>&1; echo rc4=$?; docker cp gitea-arm64-probe:/etc/passwd ~/gitea-arm64-probe/arm64/passwd 2>&1; echo rc5=$?; docker cp gitea-arm64-probe:/etc/group ~/gitea-arm64-probe/arm64/group 2>&1; echo rc6=$?; docker cp gitea-arm64-probe:/lib/apk/db/installed ~/gitea-arm64-probe/arm64/apk-installed 2>&1; echo rc7=$?; docker cp gitea-arm64-probe:/etc/s6 ~/gitea-arm64-probe/arm64/s6 2>&1; echo rc8=$?; ls -l ~/gitea-arm64-probe/arm64/",
+    "exit_code": 0,
+    "stdout": "rc1=0\nrc2=0\nrc3=0\nrc4=0\nrc5=0\nrc6=0\nrc7=0\nrc8=0\n总计 109180\n-rw-r--r-- 1 raticat raticat     97389 11月16日 03:09 apk-installed\n-rwxr-xr-x 1 raticat raticat      1146 11月16日 03:08 entrypoint\n-rwxr-xr-x 1 raticat raticat       581 11月16日 03:08 gitea\n-rwxr-xr-x 1 raticat raticat 111673504 11月16日 04:01 gitea-app\n-rw-r--r-- 1 raticat raticat       549 11月16日 03:09 group\n-rw-r--r-- 1 raticat raticat       188 11月 5日 17:17 os-release\n-rw-r--r-- 1 raticat raticat       783 11月16日 03:09 passwd\ndrwxr-xr-x 5 raticat raticat      4096 11月16日 03:08 s6\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C2",
+    "label": "D03_file_readelf_arm64",
+    "command": "file ~/gitea-arm64-probe/arm64/gitea-app 2>&1; echo '---'; readelf -h ~/gitea-arm64-probe/arm64/gitea-app 2>&1 | head -22",
+    "exit_code": 0,
+    "stdout": "/home/raticat/gitea-arm64-probe/arm64/gitea-app: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, Go BuildID=V-L5LVGzvmspR4QFtokJ/NZu3ixCyyvfGLxzedlf9/Cl92BwsCRT3wQyGGea-2/ES-20MiDgE0YkTUB17w6, BuildID[sha1]=7142f61f3a6d7e2b2b32ec84a27f0a89a1e0b06f, stripped\n---\nELF 头：\n  Magic：  7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00 \n  类别:                              ELF64\n  数据:                              2 补码，小端序 (little endian)\n  Version:                           1 (current)\n  OS/ABI:                            UNIX - System V\n  ABI 版本:                          0\n  类型:                              EXEC (可执行文件)\n  系统架构:                          AArch64\n  版本:                              0x1\n  入口点地址：              0xa3df0\n  程序头起点：              64 (bytes into file)\n  Start of section headers:          400 (bytes into file)\n  标志：             0x0\n  Size of this header:               64 (bytes)\n  Size of program headers:           56 (bytes)\n  Number of program headers:         6\n  Size of section headers:           64 (bytes)\n  Number of section headers:         16\n  Section header string table index: 15\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C2",
+    "label": "D04_compare_binaries",
+    "command": "ls -l ~/gitea-arm64-probe/amd64/gitea-app ~/gitea-arm64-probe/arm64/gitea-app 2>&1; echo '---'; sha256sum ~/gitea-arm64-probe/amd64/gitea-app ~/gitea-arm64-probe/arm64/gitea-app 2>&1",
+    "exit_code": 0,
+    "stdout": "-rwxr-xr-x 1 raticat raticat 120303776 11月16日 03:17 /home/raticat/gitea-arm64-probe/amd64/gitea-app\n-rwxr-xr-x 1 raticat raticat 111673504 11月16日 04:01 /home/raticat/gitea-arm64-probe/arm64/gitea-app\n---\na5d5b768f0e7f288acd1dc8ed056ed36898c6c050ff28d3d03fec510b54b71c7  /home/raticat/gitea-arm64-probe/amd64/gitea-app\n966718d4da7c7be7dca942b8860d6f1a08114270b2eeb2f7d0bd6a52ba38450d  /home/raticat/gitea-arm64-probe/arm64/gitea-app\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C2",
+    "label": "D05_arm64_os_apk",
+    "command": "cat ~/gitea-arm64-probe/arm64/os-release 2>&1; echo '---apk versions---'; for p in musl busybox openssh s6 su-exec git sqlite-libs; do awk -v p=\"$p\" '/^P:/{pkg=substr($0,3)} /^V:/{if(pkg==p) print pkg\" \"substr($0,3)}' ~/gitea-arm64-probe/arm64/apk-installed; done",
+    "exit_code": 0,
+    "stdout": "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.24.4\nPRETTY_NAME=\"Alpine Linux v3.24\"\nHOME_URL=\"https://alpinelinux.org/\"\nBUG_REPORT_URL=\"https://gitlab.alpinelinux.org/alpine/aports/-/issues\"\n---apk versions---\nmusl 1.2.6-r3\nbusybox 1.37.0-r31\nopenssh 10.3_p1-r2\ns6 2.15.0.0-r0\nsu-exec 0.3-r0\ngit 2.54.1-r0\nsqlite-libs 3.53.4-r0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C2",
+    "label": "D06_diff_s6_entrypoint",
+    "command": "diff -r ~/gitea-arm64-probe/amd64/s6 ~/gitea-arm64-probe/arm64/s6 2>&1; echo diff_s6_rc=$?; echo '---'; diff ~/gitea-arm64-probe/amd64/entrypoint ~/gitea-arm64-probe/arm64/entrypoint 2>&1; echo diff_ep_rc=$?",
+    "exit_code": 0,
+    "stdout": "diff_s6_rc=0\n---\ndiff_ep_rc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C2",
+    "label": "D07_passwd_group_arm64",
+    "command": "cat ~/gitea-arm64-probe/arm64/passwd 2>&1 | grep -E 'git|root'; echo '---'; cat ~/gitea-arm64-probe/arm64/group 2>&1 | grep -E 'git|root'",
+    "exit_code": 0,
+    "stdout": "root:x:0:0:root:/root:/bin/sh\ngit:x:1000:1000::/data/git:/bin/bash\n---\nroot:x:0:root\nbin:x:1:root,bin,daemon\ndaemon:x:2:root,bin,daemon\nsys:x:3:root,bin\nadm:x:4:root,daemon\ndisk:x:6:root\nwheel:x:10:root\nfloppy:x:11:root\ndialout:x:20:root\ntape:x:26:root\nvideo:x:27:root\ngit:x:1000:git\n",
+    "stderr": ""
+  },
+  {
+    "phase": "C2",
+    "label": "D08_interpreter_check",
+    "command": "readelf -l ~/gitea-arm64-probe/arm64/gitea-app 2>&1 | grep -iE 'interpreter|static' ; echo grep_rc=$?; ldd ~/gitea-arm64-probe/arm64/gitea-app 2>&1; echo ldd_rc=$?",
+    "exit_code": 0,
+    "stdout": "grep_rc=1\n\t不是动态可执行文件\nldd_rc=1\n",
+    "stderr": ""
+  },
+  {
+    "phase": "D",
+    "label": "E01_disk_before",
+    "command": "df -h / | tail -1",
+    "exit_code": 0,
+    "stdout": "/dev/sda2       139G  114G   18G   87% /\n",
+    "stderr": ""
+  },
+  {
+    "phase": "D",
+    "label": "E02_login_local_harbor",
+    "command": "echo 'Zsypp521!' | docker login 192.168.66.10:30002 -u dev --password-stdin 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "WARNING! Your password will be stored unencrypted in /home/raticat/.docker/config.json.\nConfigure a credential helper to remove this warning. See\nhttps://docs.docker.com/engine/reference/commandline/login/#credentials-store\n\nLogin Succeeded\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "D",
+    "label": "E03_tag_local",
+    "command": "docker tag gitea/gitea:28.4.0 192.168.66.10:30002/myapps/gitea:28.4.0-arm64 2>&1; echo rc=$?; docker images | grep gitea",
+    "exit_code": 0,
+    "stdout": "rc=0\ngitea/gitea                                                     28.4.0                         5227fd00e6dd   11 days ago     191MB\ngitea/gitea                                                     latest                         5227fd00e6dd   11 days ago     191MB\n192.168.66.10:30002/myapps/gitea                                28.4.0-arm64                   5227fd00e6dd   11 days ago     191MB\ngitea/gitea                                                     <none>                         c64bcdead6a0   11 days ago     187MB\n",
+    "stderr": ""
+  },
+  {
+    "phase": "D",
+    "label": "E04_push_local_harbor",
+    "command": "docker push 192.168.66.10:30002/myapps/gitea:28.4.0-arm64 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "The push refers to repository [192.168.66.10:30002/myapps/gitea]\nc70f39300e2c: Preparing\n4578ac8a9d5a: Preparing\n3db7a8dd03ab: Preparing\n4c85821cad44: Preparing\n3d971ddbca23: Preparing\n3db7a8dd03ab: Pushed\n4578ac8a9d5a: Pushed\n3d971ddbca23: Pushed\n4c85821cad44: Pushed\nc70f39300e2c: Pushed\n28.4.0-arm64: digest: sha256:ca60f51eaaad9c1e0275692cbeb63a0749326412b2b9e3d1d973f93f43da2c5d size: 1367\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "D",
+    "label": "E05_manifest_from_harbor",
+    "command": "timeout 30 docker manifest inspect 192.168.66.10:30002/myapps/gitea:28.4.0-arm64 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "no such manifest: 192.168.66.10:30002/myapps/gitea:28.4.0-arm64\nrc=1\n",
+    "stderr": ""
+  },
+  {
+    "phase": "D",
+    "label": "E06_save_single_arch",
+    "command": "docker save gitea/gitea:28.4.0 -o ~/gitea-arm64-probe/gitea-28.4.0-arm64.tar 2>&1; echo rc=$?; ls -l ~/gitea-arm64-probe/gitea-28.4.0-arm64.tar",
+    "exit_code": 0,
+    "stdout": "rc=0\n-rw------- 1 raticat raticat 191862272 11月27日 18:09 /home/raticat/gitea-arm64-probe/gitea-28.4.0-arm64.tar\n",
+    "stderr": ""
+  },
+  {
+    "phase": "D",
+    "label": "E07_save_manifest_json",
+    "command": "tar -xOf ~/gitea-arm64-probe/gitea-28.4.0-arm64.tar manifest.json 2>&1; echo '---config arch---'; CFG=$(tar -xOf ~/gitea-arm64-probe/gitea-28.4.0-arm64.tar manifest.json | python3 -c 'import sys,json;print(json.load(sys.stdin)[0][\"Config\"])'); echo config=$CFG; tar -xOf ~/gitea-arm64-probe/gitea-28.4.0-arm64.tar $CFG | python3 -c 'import sys,json;c=json.load(sys.stdin);print(\"architecture=\",c[\"architecture\"],\"os=\",c[\"os\"],\"User=\",repr(c[\"config\"].get(\"User\")),\"Entrypoint=\",c[\"config\"].get(\"Entrypoint\"))'",
+    "exit_code": 0,
+    "stdout": "[{\"Config\":\"blobs/sha256/5227fd00e6dd3edce857b11fd1afc6a8d2c379118e51e2c83ed6a6d122c50a9f\",\"RepoTags\":[\"gitea/gitea:28.4.0\"],\"Layers\":[\"blobs/sha256/3d971ddbca237031066ab6609a11ae2e9e5b109da24d5c5d94d2e584dd94bd54\",\"blobs/sha256/4c85821cad44f9a1a1784c1d3fb6d6adb31832546553dba00358d6a02dabe67d\",\"blobs/sha256/3db7a8dd03ab2975d50276e02d82b13ee0bcae1be395f77fac6a560ae6fddc43\",\"blobs/sha256/4578ac8a9d5acf2664f25c8d983efebea19f9b4a49f1caba41d1476d6b5590ab\",\"blobs/sha256/c70f39300e2c7e83fb0cd3c69cb40da722267a8dc41438232c0563c10d845da5\"],\"LayerSources\":{\"sha256:3d971ddbca237031066ab6609a11ae2e9e5b109da24d5c5d94d2e584dd94bd54\":{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"size\":8939008,\"digest\":\"sha256:3d971ddbca237031066ab6609a11ae2e9e5b109da24d5c5d94d2e584dd94bd54\"},\"sha256:3db7a8dd03ab2975d50276e02d82b13ee0bcae1be395f77fac6a560ae6fddc43\":{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"size\":9728,\"digest\":\"sha256:3db7a8dd03ab2975d50276e02d82b13ee0bcae1be395f77fac6a560ae6fddc43\"},\"sha256:4578ac8a9d5acf2664f25c8d983efebea19f9b4a49f1caba41d1476d6b5590ab\":{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"size\":27136,\"digest\":\"sha256:4578ac8a9d5acf2664f25c8d983efebea19f9b4a49f1caba41d1476d6b5590ab\"},\"sha256:4c85821cad44f9a1a1784c1d3fb6d6adb31832546553dba00358d6a02dabe67d\":{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"size\":71188992,\"digest\":\"sha256:4c85821cad44f9a1a1784c1d3fb6d6adb31832546553dba00358d6a02dabe67d\"},\"sha256:c70f39300e2c7e83fb0cd3c69cb40da722267a8dc41438232c0563c10d845da5\":{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"size\":111676416,\"digest\":\"sha256:c70f39300e2c7e83fb0cd3c69cb40da722267a8dc41438232c0563c10d845da5\"}}}]\n---config arch---\nconfig=blobs/sha256/5227fd00e6dd3edce857b11fd1afc6a8d2c379118e51e2c83ed6a6d122c50a9f\narchitecture= arm64 os= linux User= None Entrypoint= ['/usr/bin/entrypoint']\n",
+    "stderr": ""
+  },
+  {
+    "phase": "D",
+    "label": "E08_tool_check",
+    "command": "command -v skopeo 2>&1; echo skopeo_rc=$?; docker buildx version 2>&1; echo buildx_rc=$?",
+    "exit_code": 0,
+    "stdout": "skopeo_rc=1\ngithub.com/docker/buildx 0.13.1+ds1 0.13.1+ds1-3\nbuildx_rc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "D",
+    "label": "E09_cleanup_tar",
+    "command": "rm -f ~/gitea-arm64-probe/gitea-28.4.0-arm64.tar && echo tar_removed; df -h / | tail -1",
+    "exit_code": 0,
+    "stdout": "tar_removed\n/dev/sda2       139G  114G   18G   87% /\n",
+    "stderr": ""
+  },
+  {
+    "phase": "F",
+    "label": "F01_get_manifest",
+    "command": "curl -s -u dev:Zsypp521! -H 'Accept: application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' -D /tmp/gitea_mf.hdr http://192.168.66.10:30002/v2/myapps/gitea/manifests/28.4.0-arm64 -o /tmp/gitea_mf.json; echo rc=$?; echo '== headers =='; cat /tmp/gitea_mf.hdr; echo '== body =='; head -c 1500 /tmp/gitea_mf.json; echo",
+    "exit_code": 0,
+    "stdout": "rc=0\n== headers ==\nHTTP/1.1 200 OK\r\nServer: nginx\r\nDate: Fri, 27 Nov 2026 10:10:14 GMT\r\nContent-Type: application/vnd.docker.distribution.manifest.v2+json\r\nContent-Length: 1367\r\nConnection: keep-alive\r\nDocker-Content-Digest: sha256:ca60f51eaaad9c1e0275692cbeb63a0749326412b2b9e3d1d973f93f43da2c5d\r\nDocker-Distribution-Api-Version: registry/2.0\r\nEtag: \"sha256:ca60f51eaaad9c1e0275692cbeb63a0749326412b2b9e3d1d973f93f43da2c5d\"\r\nSet-Cookie: sid=e173ec2a98774cda30a8d785a7b6852a; Path=/; HttpOnly\r\nX-Request-Id: f91071f7-05ff-4188-8449-8b4f15580577\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n\r\n== body ==\n{\n   \"schemaVersion\": 2,\n   \"mediaType\": \"application/vnd.docker.distribution.manifest.v2+json\",\n   \"config\": {\n      \"mediaType\": \"application/vnd.docker.container.image.v1+json\",\n      \"size\": 2807,\n      \"digest\": \"sha256:5227fd00e6dd3edce857b11fd1afc6a8d2c379118e51e2c83ed6a6d122c50a9f\"\n   },\n   \"layers\": [\n      {\n         \"mediaType\": \"application/vnd.docker.image.rootfs.diff.tar.gzip\",\n         \"size\": 4190595,\n         \"digest\": \"sha256:b90627b8f4292fd3cb63f0f27f0b11c37f04ba88ef3b78d4948ea0ace18c85e9\"\n      },\n      {\n         \"mediaType\": \"application/vnd.docker.image.rootfs.diff.tar.gzip\",\n         \"size\": 21910066,\n         \"digest\": \"sha256:cf44c373cdef4c58c6c0f3e6608c08996f1b1374baed035d9f8895f0c6f2b091\"\n      },\n      {\n         \"mediaType\": \"application/vnd.docker.image.rootfs.diff.tar.gzip\",\n         \"size\": 909,\n         \"digest\": \"sha256:e8325683a161be4d96cc8b4ab05a6073fdb811250800246c808f50d143b22839\"\n      },\n      {\n         \"mediaType\": \"application/vnd.docker.image.rootfs.diff.tar.gzip\",\n         \"size\": 4138,\n         \"digest\": \"sha256:becfe47b2cbc9c70f37d8b83ac7d5c7597847325d5c533e18003c70b79c7d735\"\n      },\n      {\n         \"mediaType\": \"application/vnd.docker.image.rootfs.diff.tar.gzip\",\n         \"size\": 43284687,\n         \"digest\": \"sha256:f17c6f67b67a33c9d0c11477d2d1ba94844cbf1fb64e1bf358d2675b163f83f3\"\n      }\n   ]\n}\n",
+    "stderr": ""
+  },
+  {
+    "phase": "F",
+    "label": "F02_config_arch",
+    "command": "CFG=$(python3 -c 'import json;m=json.load(open(\"/tmp/gitea_mf.json\"));print(m.get(\"config\",{}).get(\"digest\",\"\"))'); echo config=$CFG; curl -s -u dev:Zsypp521! http://192.168.66.10:30002/v2/myapps/gitea/blobs/$CFG -o /tmp/gitea_cfg.json; echo blob_rc=$?; python3 -c 'import json;c=json.load(open(\"/tmp/gitea_cfg.json\"));print(\"architecture=\",c[\"architecture\"],\"os=\",c[\"os\"],\"User=\",repr(c[\"config\"].get(\"User\")),\"Entrypoint=\",c[\"config\"].get(\"Entrypoint\"),\"Env=\",c[\"config\"].get(\"Env\"))'",
+    "exit_code": 0,
+    "stdout": "config=sha256:5227fd00e6dd3edce857b11fd1afc6a8d2c379118e51e2c83ed6a6d122c50a9f\nblob_rc=0\narchitecture= arm64 os= linux User= None Entrypoint= ['/usr/bin/entrypoint'] Env= ['PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'USER=git', 'GITEA_CUSTOM=/data/gitea']\n",
+    "stderr": ""
+  },
+  {
+    "phase": "F",
+    "label": "F03_accept_list_check",
+    "command": "curl -s -o /dev/null -w 'list_accept_http=%{http_code}\\n' -u dev:Zsypp521! -H 'Accept: application/vnd.docker.distribution.manifest.list.v2+json' http://192.168.66.10:30002/v2/myapps/gitea/manifests/28.4.0-arm64",
+    "exit_code": 0,
+    "stdout": "list_accept_http=200\n",
+    "stderr": ""
+  },
+  {
+    "phase": "G",
+    "label": "G01_musl_linker",
+    "command": "docker export gitea-arm64-probe | tar -tf - 2>/dev/null | grep -E 'ld-musl|lib/.*\\.so' | sort -u | head -30",
+    "exit_code": 0,
+    "stdout": "lib/ld-musl-aarch64.so.1\nlib/libc.musl-aarch64.so.1\nusr/lib/engines-3/afalg.so\nusr/lib/engines-3/capi.so\nusr/lib/engines-3/loader_attic.so\nusr/lib/engines-3/padlock.so\nusr/lib/libapk.so.3.0.0\nusr/lib/libassuan.so.9\nusr/lib/libassuan.so.9.0.2\nusr/lib/libbrotlicommon.so.1\nusr/lib/libbrotlicommon.so.1.2.1\nusr/lib/libbrotlidec.so.1\nusr/lib/libbrotlidec.so.1.2.1\nusr/lib/libbrotlienc.so.1\nusr/lib/libbrotlienc.so.1.2.1\nusr/lib/libbz2.so.1\nusr/lib/libbz2.so.1.0.8\nusr/lib/libcares.so.2\nusr/lib/libcares.so.2.19.8\nusr/lib/libcrypto.so.3\nusr/lib/libcurl.so.4\nusr/lib/libcurl.so.4.8.0\nusr/lib/libedit.so.0\nusr/lib/libedit.so.0.0.77\nusr/lib/libexecline.so.2.9\nusr/lib/libexecline.so.2.9.9.1\nusr/lib/libexpat.so.1\nusr/lib/libexpat.so.1.13.1\nusr/lib/libffi.so.8\nusr/lib/libffi.so.8.2.0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "G",
+    "label": "G02_templates_dir",
+    "command": "docker export gitea-arm64-probe | tar -tf - 2>/dev/null | grep -E '^\\./etc/templates' | head -20",
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "phase": "G",
+    "label": "G03_config_caps",
+    "command": "docker inspect -f 'CapAdd={{json .Config.CapAdd}} CapDrop={{json .Config.CapDrop}} SecurityOpt={{json .Config.SecurityOpt}} User=[{{.Config.User}}]' gitea/gitea:28.4.0 2>&1",
+    "exit_code": 1,
+    "stdout": "\ntemplate parsing error: template: :1:21: executing \"\" at <.Config.CapAdd>: map has no entry for key \"CapAdd\"\n",
+    "stderr": ""
+  },
+  {
+    "phase": "G",
+    "label": "G04_app_dirs",
+    "command": "docker export gitea-arm64-probe | tar -tf - 2>/dev/null | grep -E '^\\./(app|usr/local/bin|usr/sbin|data)' | sort -u | head -30",
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "phase": "G",
+    "label": "G05_sbin_binaries",
+    "command": "docker export gitea-arm64-probe | tar -tf - 2>/dev/null | grep -E '^\\./usr/sbin/' | sort -u | head -30",
+    "exit_code": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "phase": "G",
+    "label": "G06_busybox_musl_check",
+    "command": "docker cp gitea-arm64-probe:/bin/busybox ~/gitea-arm64-probe/arm64/busybox 2>&1; echo rc=$?; readelf -l ~/gitea-arm64-probe/arm64/busybox 2>&1 | grep -i interpreter; file ~/gitea-arm64-probe/arm64/busybox 2>&1",
+    "exit_code": 0,
+    "stdout": "rc=0\n      [Requesting program interpreter: /lib/ld-musl-aarch64.so.1]\n/home/raticat/gitea-arm64-probe/arm64/busybox: ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV), dynamically linked, interpreter /lib/ld-musl-aarch64.so.1, BuildID[sha1]=a38113c45acdaffb9890daecb985c4fbcb4647a3, stripped\n",
+    "stderr": ""
+  },
+  {
+    "phase": "G2",
+    "label": "G07_templates_dir",
+    "command": "docker export gitea-arm64-probe | tar -tf - 2>/dev/null | grep -E '^etc/templates' | sort -u",
+    "exit_code": 0,
+    "stdout": "etc/templates/\netc/templates/app.ini\netc/templates/sshd_config\n",
+    "stderr": ""
+  },
+  {
+    "phase": "G2",
+    "label": "G08_app_dirs",
+    "command": "docker export gitea-arm64-probe | tar -tf - 2>/dev/null | grep -E '^(app|usr/local/bin|usr/sbin|data)/' | sort -u | head -40",
+    "exit_code": 0,
+    "stdout": "app/\napp/gitea/\napp/gitea/gitea\ndata/\nusr/local/bin/\nusr/local/bin/environment-to-ini\nusr/local/bin/gitea\nusr/sbin/\nusr/sbin/addgnupghome\nusr/sbin/addgroup\nusr/sbin/add-shell\nusr/sbin/adduser\nusr/sbin/applygnupgdefaults\nusr/sbin/arping\nusr/sbin/brctl\nusr/sbin/chpasswd\nusr/sbin/chroot\nusr/sbin/crond\nusr/sbin/delgroup\nusr/sbin/deluser\nusr/sbin/ether-wake\nusr/sbin/faillock\nusr/sbin/fbset\nusr/sbin/killall5\nusr/sbin/loadfont\nusr/sbin/mkhomedir_helper\nusr/sbin/nanddump\nusr/sbin/nandwrite\nusr/sbin/nbd-client\nusr/sbin/ntpd\nusr/sbin/pam_namespace_helper\nusr/sbin/pam_timestamp_check\nusr/sbin/partprobe\nusr/sbin/pwhistory_helper\nusr/sbin/rdate\nusr/sbin/rdev\nusr/sbin/readahead\nusr/sbin/remove-shell\nusr/sbin/rfkill\nusr/sbin/sendmail\n",
+    "stderr": ""
+  },
+  {
+    "phase": "G2",
+    "label": "G09_config_json",
+    "command": "docker inspect -f '{{json .Config}}' gitea/gitea:28.4.0 2>&1 | python3 -m json.tool",
+    "exit_code": 0,
+    "stdout": "{\n    \"Hostname\": \"\",\n    \"Domainname\": \"\",\n    \"User\": \"\",\n    \"AttachStdin\": false,\n    \"AttachStdout\": false,\n    \"AttachStderr\": false,\n    \"ExposedPorts\": {\n        \"22/tcp\": {},\n        \"3000/tcp\": {}\n    },\n    \"Tty\": false,\n    \"OpenStdin\": false,\n    \"StdinOnce\": false,\n    \"Env\": [\n        \"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\",\n        \"USER=git\",\n        \"GITEA_CUSTOM=/data/gitea\"\n    ],\n    \"Cmd\": [\n        \"/usr/bin/s6-svscan\",\n        \"/etc/s6\"\n    ],\n    \"ArgsEscaped\": true,\n    \"Image\": \"\",\n    \"Volumes\": {\n        \"/data\": {}\n    },\n    \"WorkingDir\": \"/\",\n    \"Entrypoint\": [\n        \"/usr/bin/entrypoint\"\n    ],\n    \"OnBuild\": null,\n    \"Labels\": null\n}\n",
+    "stderr": ""
+  },
+  {
+    "phase": "G2",
+    "label": "G10_data_in_layer",
+    "command": "docker export gitea-arm64-probe | tar -tf - 2>/dev/null | grep -E '^data' | sort -u | head -20; echo grep_rc=$?",
+    "exit_code": 0,
+    "stdout": "data/\ngrep_rc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H",
+    "label": "H01_pre_state",
+    "command": "echo '== images =='; docker images gitea/gitea 2>&1; echo '== our probe containers =='; docker ps -a --filter name=gitea- --format '{{.Names}} | {{.Image}} | {{.Status}}' 2>&1; echo '== disk =='; df -h / | tail -1",
+    "exit_code": 0,
+    "stdout": "== images ==\nREPOSITORY    TAG       IMAGE ID       CREATED       SIZE\ngitea/gitea   28.4.0    5227fd00e6dd   11 days ago   191MB\ngitea/gitea   latest    5227fd00e6dd   11 days ago   191MB\ngitea/gitea   <none>    c64bcdead6a0   11 days ago   187MB\n== our probe containers ==\ngitea-arm64-probe | gitea/gitea:28.4.0 | Created\ngitea-amd64-probe | c64bcdead6a0 | Created\n== disk ==\n/dev/sda2       139G  114G   18G   87% /\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H",
+    "label": "H02_remove_probe_containers",
+    "command": "docker rm gitea-amd64-probe gitea-arm64-probe 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "gitea-amd64-probe\ngitea-arm64-probe\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H",
+    "label": "H03_untag_local_harbor",
+    "command": "docker rmi 192.168.66.10:30002/myapps/gitea:28.4.0-arm64 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "Untagged: 192.168.66.10:30002/myapps/gitea:28.4.0-arm64\nUntagged: 192.168.66.10:30002/myapps/gitea@sha256:ca60f51eaaad9c1e0275692cbeb63a0749326412b2b9e3d1d973f93f43da2c5d\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H",
+    "label": "H04_harbor_api_delete_tag",
+    "command": "curl -s -o /tmp/h_del.out -w 'http=%{http_code}\\n' -u dev:Zsypp521! -X DELETE http://192.168.66.10:30002/v2.0/projects/myapps/repositories/gitea/tags/28.4.0-arm64; echo body=; cat /tmp/h_del.out; echo",
+    "exit_code": 0,
+    "stdout": "http=405\nbody=\n<html>\r\n<head><title>405 Not Allowed</title></head>\r\n<body>\r\n<center><h1>405 Not Allowed</h1></center>\r\n<hr><center>nginx/1.30.4</center>\r\n</body>\r\n</html>\r\n\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H",
+    "label": "H05_restore_amd64",
+    "command": "docker pull --platform linux/amd64 gitea/gitea:28.4.0 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "28.4.0: Pulling from gitea/gitea\nDigest: sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309\nStatus: Downloaded newer image for gitea/gitea:28.4.0\ndocker.io/gitea/gitea:28.4.0\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H",
+    "label": "H06_verify_amd64",
+    "command": "docker inspect -f 'Id={{.Id}} Arch={{.Architecture}} Os={{.Os}} RepoDigests={{json .RepoDigests}} Size={{.Size}}' gitea/gitea:28.4.0 2>&1",
+    "exit_code": 0,
+    "stdout": "Id=sha256:c64bcdead6a0e64b16cc8e87bd36908d7fd9065226bc18bd8ae2ccc3e4c59356 Arch=amd64 Os=linux RepoDigests=[\"gitea/gitea@sha256:aa90e8f00b755b0d665214ab9c14447ea44d3190dbe6b6d0cb46cd9c4f55d309\"] Size=186966666\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H",
+    "label": "H07_clean_big_elfs",
+    "command": "rm -f ~/gitea-arm64-probe/amd64/gitea-app ~/gitea-arm64-probe/arm64/gitea-app ~/gitea-arm64-probe/arm64/busybox && echo big_elfs_removed; ls -lR ~/gitea-arm64-probe/ 2>&1 | head -40",
+    "exit_code": 0,
+    "stdout": "big_elfs_removed\n/home/raticat/gitea-arm64-probe/:\n总计 8\ndrwxrwxr-x 3 raticat raticat 4096 11月27日 18:12 amd64\ndrwxrwxr-x 3 raticat raticat 4096 11月27日 18:12 arm64\n\n/home/raticat/gitea-arm64-probe/amd64:\n总计 120\n-rw-r--r-- 1 raticat raticat 97299 11月16日 03:08 apk-installed\n-rwxr-xr-x 1 raticat raticat  1146 11月16日 03:08 entrypoint\n-rwxr-xr-x 1 raticat raticat   581 11月16日 03:08 gitea\n-rw-r--r-- 1 raticat raticat   549 11月16日 03:08 group\n-rw-r--r-- 1 raticat raticat   188 11月 5日 17:17 os-release\n-rw-r--r-- 1 raticat raticat   783 11月16日 03:08 passwd\ndrwxr-xr-x 5 raticat raticat  4096 11月16日 03:08 s6\n\n/home/raticat/gitea-arm64-probe/amd64/s6:\n总计 8\ndrwxr-xr-x 2 raticat raticat 4096 11月16日 03:08 gitea\ndrwxr-xr-x 2 raticat raticat 4096 11月16日 03:08 openssh\n\n/home/raticat/gitea-arm64-probe/amd64/s6/gitea:\n总计 12\n-rwxr-xr-x 1 raticat raticat   37 11月16日 03:08 finish\n-rwxr-xr-x 1 raticat raticat  125 11月16日 03:08 run\n-rwxr-xr-x 1 raticat raticat 2797 11月16日 03:08 setup\n\n/home/raticat/gitea-arm64-probe/amd64/s6/openssh:\n总计 12\n-rwxr-xr-x 1 raticat raticat  328 11月16日 03:08 finish\n-rwxr-xr-x 1 raticat raticat  120 11月16日 03:08 run\n-rwxr-xr-x 1 raticat raticat 2429 11月16日 03:08 setup\n\n/home/raticat/gitea-arm64-probe/arm64:\n总计 120\n-rw-r--r-- 1 raticat raticat 97389 11月16日 03:09 apk-installed\n-rwxr-xr-x 1 raticat raticat  1146 11月16日 03:08 entrypoint\n-rwxr-xr-x 1 raticat raticat   581 11月16日 03:08 gitea\n-rw-r--r-- 1 raticat raticat   549 11月16日 03:09 group\n-rw-r--r-- 1 raticat raticat   188 11月 5日 17:17 os-release\n-rw-r--r-- 1 raticat raticat   783 11月16日 03:09 passwd\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H",
+    "label": "H08_post_state",
+    "command": "echo '== images gitea =='; docker images gitea/gitea 2>&1; echo '== any gitea probe container left =='; docker ps -a --filter name=gitea- --format '{{.Names}} | {{.Image}} | {{.Status}}' 2>&1; echo '(空=已清)'; echo '== disk =='; df -h / | tail -1",
+    "exit_code": 0,
+    "stdout": "== images gitea ==\nREPOSITORY    TAG       IMAGE ID       CREATED       SIZE\ngitea/gitea   latest    5227fd00e6dd   11 days ago   191MB\ngitea/gitea   28.4.0    c64bcdead6a0   11 days ago   187MB\n== any gitea probe container left ==\n(空=已清)\n== disk ==\n/dev/sda2       139G  114G   18G   87% /\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H2",
+    "label": "H09_residual_harbor_tag",
+    "command": "curl -s -o /tmp/h_chk.out -w 'http=%{http_code}\\n' -u dev:Zsypp521! -H 'Accept: application/vnd.docker.distribution.manifest.v2+json' http://192.168.66.10:30002/v2/myapps/gitea/manifests/28.4.0-arm64; echo body_head=; head -c 300 /tmp/h_chk.out; echo",
+    "exit_code": 0,
+    "stdout": "http=200\nbody_head=\n{\n   \"schemaVersion\": 2,\n   \"mediaType\": \"application/vnd.docker.distribution.manifest.v2+json\",\n   \"config\": {\n      \"mediaType\": \"application/vnd.docker.container.image.v1+json\",\n      \"size\": 2807,\n      \"digest\": \"sha256:5227fd00e6dd3edce857b11fd1afc6a8d2c379118e51e2c83ed6a6d122c50a9f\"\n   },\n   \n",
+    "stderr": ""
+  },
+  {
+    "phase": "H2",
+    "label": "H10_dangling_images",
+    "command": "docker images -f dangling=true 2>&1 | head -20",
+    "exit_code": 0,
+    "stdout": "REPOSITORY   TAG       IMAGE ID       CREATED       SIZE\n<none>       <none>    f3edec928dc5   2 days ago    254MB\npostgres     <none>    cadebe7c0843   3 weeks ago   435MB\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H2",
+    "label": "H11_containers_count",
+    "command": "docker ps -a -q 2>&1 | wc -l; docker ps -a --format '{{.Names}}' 2>&1 | head -30",
+    "exit_code": 0,
+    "stdout": "14\ndsh-minio\ncondescending_ritchie\nlc-app\nlc-mongo\nplumb-pg\nbuildx_buildkit_dsh-multi0\ndsh-api-api-1\ndsh-api-worker-1\ndsh-api-postgres-1\ndsh-api-redis-1\nagentcore-pg\nfunny_sutherland\nunruffled_heyrovsky\ncrazy_williams\n",
+    "stderr": ""
+  },
+  {
+    "phase": "H2",
+    "label": "H12_no_k8s_change",
+    "command": "ls -la /etc/rancher/k3s 2>&1 | head; echo '---'; which kubectl crictl 2>&1; echo rc=$?",
+    "exit_code": 0,
+    "stdout": "总计 20\ndrwxr-xr-x 2 root root 4096 10月24日 18:08 .\ndrwxr-xr-x 4 root root 4096 10月24日 01:29 ..\n-rw-r--r-- 1 root root 2949 11月27日 17:54 k3s.yaml\n-rw-r--r-- 1 root root  332 10月24日 18:11 registries.yaml\n-rw-r--r-- 1 root root  108 10月24日 18:08 registries.yaml.bak\n---\n/usr/local/bin/kubectl\n/usr/local/bin/crictl\nrc=0\n",
+    "stderr": ""
+  },
+  {
+    "phase": "Z",
+    "label": "Z01_final_images",
+    "command": "docker images gitea/gitea 2>&1; echo '---'; docker inspect -f '28.4.0: Id={{.Id}} Arch={{.Architecture}} Size={{.Size}}' gitea/gitea:28.4.0 2>&1",
+    "exit_code": 0,
+    "stdout": "REPOSITORY    TAG       IMAGE ID       CREATED       SIZE\ngitea/gitea   latest    5227fd00e6dd   11 days ago   191MB\ngitea/gitea   28.4.0    c64bcdead6a0   11 days ago   187MB\n---\n28.4.0: Id=sha256:c64bcdead6a0e64b16cc8e87bd36908d7fd9065226bc18bd8ae2ccc3e4c59356 Arch=amd64 Size=186966666\n",
+    "stderr": ""
+  },
+  {
+    "phase": "Z",
+    "label": "Z02_final_probe_containers",
+    "command": "docker ps -a --filter name=gitea- --format '{{.Names}} | {{.Image}} | {{.Status}}' 2>&1; echo '(空=已清)'",
+    "exit_code": 0,
+    "stdout": "(空=已清)\n",
+    "stderr": ""
+  },
+  {
+    "phase": "Z",
+    "label": "Z03_final_disk",
+    "command": "df -h / | tail -1",
+    "exit_code": 0,
+    "stdout": "/dev/sda2       139G  114G   18G   87% /\n",
+    "stderr": ""
+  }
+]

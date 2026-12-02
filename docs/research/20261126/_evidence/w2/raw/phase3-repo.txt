@@ -1,0 +1,30 @@
+===== token_whoami | exit_code=0 | 0.09s =====
+$ curl -s -H 'Authorization: token c0bf8ed66994c54c547404802539e8cd4562bbe2' http://192.168.66.10:30083/api/v1/user
+[stdout]
+{"message":"token does not have at least one of required scope(s), required=[read:user], token scope=write:repository","url":"http://192.168.66.10:30083/api/swagger"}
+
+===== repo_create | exit_code=0 | 0.11s =====
+$ curl -s -u 'admin:Admin@2026!' -X POST http://192.168.66.10:30083/api/v1/user/repos -H 'Content-Type: application/json' -d '{"name": "lfs-demo", "private": true, "auto_init": false}'
+[stdout]
+{"id":1,"owner":{"id":1,"login":"admin","type":"User","login_name":"","source_id":0,"full_name":"","email":"admin@gitea.local","avatar_url":"http://192.168.66.10:30083/avatars/6ce907a5cda249893605aedb299eff3e6b264ba63a75b358fc1fc0cddf59281b","html_url":"http://192.168.66.10:30083/admin","language":"","is_admin":false,"last_login":"0001-01-01T00:00:00Z","created":"2026-11-27T18:24:04+08:00","restricted":false,"active":false,"prohibit_login":false,"location":"","website":"","description":"","visibility":"public","followers_count":0,"following_count":0,"starred_repos_count":0,"username":"admin"},"name":"lfs-demo","full_name":"admin/lfs-demo","description":"","empty":true,"private":true,"fork":false,"template":false,"mirror":false,"size":23,"language":"","languages_url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo/languages","html_url":"http://192.168.66.10:30083/admin/lfs-demo","url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo","link":"","ssh_url":"git@localhost:admin/lfs-demo.git","clone_url":"http://192.168.66.10:30083/admin/lfs-demo.git","original_url":"","website":"","stars_count":0,"forks_count":0,"watchers_count":1,"branch_count":0,"open_issues_count":0,"open_pr_counter":0,"release_counter":0,"default_branch":"main","archived":false,"created_at":"2026-11-27T18:24:36+08:00","updated_at":"2026-11-27T18:24:36+08:00","archived_at":"1970-01-01T08:00:00+08:00","permissions":{"admin":true,"push":true,"pull":true},"has_code":true,"has_issues":true,"internal_tracker":{"enable_time_tracker":true,"allow_only_contributors_to_track_time":true,"enable_issue_dependencies":true},"has_wiki":true,"has_pull_requests":true,"has_projects":true,"projects_mode":"all","has_releases":true,"has_packages":true,"has_actions":false,"ignore_whitespace_conflicts":false,"allow_merge_commits":true,"allow_rebase":true,"allow_rebase_explicit":true,"allow_squash_merge":true,"allow_fast_forward_only_merge":true,"allow_merge_update":true,"allow_rebase_update":true,"allow_manual_merge":false,"autodetect_manual_merge":false,"default_delete_branch_after_merge":false,"default_merge_style":"merge","default_update_style":"merge","default_allow_maintainer_edit":true,"avatar_url":"","internal":false,"mirror_interval":"","object_format_name":"sha1","mirror_updated":"0001-01-01T00:00:00Z","mirror_last_sync_at":"0001-01-01T00:00:00Z","topics":[],"licenses":[]}
+
+===== repo_json | exit_code=0 | 0.07s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo
+[stdout]
+{"id":1,"owner":{"id":1,"login":"admin","type":"User","login_name":"","source_id":0,"full_name":"","email":"admin@gitea.local","avatar_url":"http://192.168.66.10:30083/avatars/6ce907a5cda249893605aedb299eff3e6b264ba63a75b358fc1fc0cddf59281b","html_url":"http://192.168.66.10:30083/admin","language":"","is_admin":false,"last_login":"0001-01-01T00:00:00Z","created":"2026-11-27T18:24:04+08:00","restricted":false,"active":false,"prohibit_login":false,"location":"","website":"","description":"","visibility":"public","followers_count":0,"following_count":0,"starred_repos_count":0,"username":"admin"},"name":"lfs-demo","full_name":"admin/lfs-demo","description":"","empty":true,"private":true,"fork":false,"template":false,"mirror":false,"size":23,"language":"","languages_url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo/languages","html_url":"http://192.168.66.10:30083/admin/lfs-demo","url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo","link":"","ssh_url":"git@localhost:admin/lfs-demo.git","clone_url":"http://192.168.66.10:30083/admin/lfs-demo.git","original_url":"","website":"","stars_count":0,"forks_count":0,"watchers_count":1,"branch_count":0,"open_issues_count":0,"open_pr_counter":0,"release_counter":0,"default_branch":"main","archived":false,"created_at":"2026-11-27T18:24:36+08:00","updated_at":"2026-11-27T18:24:36+08:00","archived_at":"1970-01-01T08:00:00+08:00","permissions":{"admin":true,"push":true,"pull":true},"has_code":true,"has_issues":true,"internal_tracker":{"enable_time_tracker":true,"allow_only_contributors_to_track_time":true,"enable_issue_dependencies":true},"has_wiki":true,"has_pull_requests":true,"has_projects":true,"projects_mode":"all","has_releases":true,"has_packages":true,"has_actions":false,"ignore_whitespace_conflicts":false,"allow_merge_commits":true,"allow_rebase":true,"allow_rebase_explicit":true,"allow_squash_merge":true,"allow_fast_forward_only_merge":true,"allow_merge_update":true,"allow_rebase_update":true,"allow_manual_merge":false,"autodetect_manual_merge":false,"default_delete_branch_after_merge":false,"default_merge_style":"merge","default_update_style":"merge","default_allow_maintainer_edit":true,"avatar_url":"","internal":false,"mirror_interval":"","object_format_name":"sha1","mirror_updated":"0001-01-01T00:00:00Z","mirror_last_sync_at":"0001-01-01T00:00:00Z","topics":[],"licenses":[]}
+
+===== lfs_dirs | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'ls -la /data/git/lfs 2>&1; echo ---; ls -laR /data/gitea/lfs 2>&1 | head -n 20; echo ---; find /data -maxdepth 4 -type d -name lfs 2>&1'
+[stdout]
+ls: /data/git/lfs: No such file or directory
+---
+ls: /data/gitea/lfs: No such file or directory
+---
+
+===== appini_lfs | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'grep -n -i lfs /data/gitea/conf/app.ini'
+[stdout]
+24:LFS_START_SERVER = false
+63:[lfs]
+64:PATH = /data/git/lfs
+

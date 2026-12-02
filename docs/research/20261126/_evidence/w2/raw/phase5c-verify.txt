@@ -1,0 +1,114 @@
+===== batch_default_after_clean | exit_code=0 | 0.05s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation":"upload","transfers":["basic"],"objects":[{"oid":"1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18","size":2048}]}'
+[stdout]
+Not Found
+
+HTTP_CODE=404
+
+===== retained_object | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'find /data/git/lfs -type f -exec ls -la {} \; 2>&1'
+[stdout]
+-rw-r--r--    1 git      git           2048 Nov 27 10:29 /data/git/lfs/1f/89/bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18
+
+===== tzdata_check | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'ls /usr/share/zoneinfo/Asia/Shanghai 2>&1; date; echo TZ=$TZ'
+[stdout]
+ls: /usr/share/zoneinfo/Asia/Shanghai: No such file or directory
+Fri Nov 27 10:36:13 UTC 2026
+TZ=Asia/Shanghai
+
+===== app_log_timezone | exit_code=0 | 0.12s =====
+$ kubectl logs -n gitea gitea-0 --tail=20 2>&1 | head -n 12
+[stdout]
+2026/11/27 18:35:25 cmd/web.go:343:listen() [I] AppURL(ROOT_URL): http://192.168.66.10:30083/
+2026/11/27 18:35:25 modules/graceful/server.go:53:NewServer() [I] Starting new Web server: tcp:0.0.0.0:3000 on PID: 17
+2026/11/27 18:35:41 .../src/net/http/server.go:2362:HandlerFunc.ServeHTTP() [I] PING DATABASE postgres
+2026/11/27 18:35:41 HTTPRequest [I] router: completed GET /api/healthz for 10.42.0.1:38520, 200 OK in 1.6ms @ healthcheck/check.go:76(healthcheck.Check)
+2026/11/27 18:35:44 HTTPRequest [I] router: completed GET /api/v1/user/repos for 10.42.0.1:58682, 200 OK in 31.9ms @ user/repo.go:89(user.ListMyRepos)
+2026/11/27 18:35:44 HTTPRequest [I] router: completed GET /user/login for 10.42.0.1:57267, 200 OK in 7.9ms @ auth/auth.go:276(auth.SignIn)
+2026/11/27 18:35:44 .../src/net/http/server.go:2362:HandlerFunc.ServeHTTP() [I] PING DATABASE postgres
+2026/11/27 18:35:44 HTTPRequest [I] router: completed GET /api/healthz for 10.42.0.1:49914, 200 OK in 0.2ms @ healthcheck/check.go:76(healthcheck.Check)
+2026/11/27 18:35:44 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:26152, 401 Unauthorized in 1.3ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:35:44 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:26152, 200 OK in 21.8ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:35:44 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/git-upload-pack for 10.42.0.1:26152, 200 OK in 6.9ms @ repo/githttp.go:430(repo.ServiceUploadPack)
+2026/11/27 18:35:51 .../src/net/http/server.go:2362:HandlerFunc.ServeHTTP() [I] PING DATABASE postgres
+
+===== pvc_all_list | exit_code=0 | 0.12s =====
+$ kubectl get pvc -A 2>&1
+[stdout]
+NAMESPACE       NAME                              STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+dify            api-storage                       Bound    pvc-ba8db8fd-7171-47b2-9c84-1c91e149ca03   20Gi       RWO            local-path     <unset>                 23d
+dify            db-postgres-data                  Bound    pvc-fcb527a3-157f-4077-b7b5-b51999b6d1ac   20Gi       RWO            local-path     <unset>                 23d
+dify            local-sandbox-home                Bound    pvc-d6e315e2-6e6b-421b-afa9-f66628312fd0   5Gi        RWO            local-path     <unset>                 23d
+dify            local-sandbox-workspace           Bound    pvc-fd8ad4ca-7a77-4398-8569-4c9e80b8a0b2   5Gi        RWO            local-path     <unset>                 23d
+dify            plugin-daemon-storage             Bound    pvc-c0da3549-f197-45b2-8566-bcd002c098b1   20Gi       RWO            local-path     <unset>                 23d
+dify            redis-data                        Bound    pvc-b34e91d7-715e-4fcc-8323-5998a5d2baef   5Gi        RWO            local-path     <unset>                 23d
+dify            weaviate-data                     Bound    pvc-9f127fa2-780e-4fc9-b737-5bfc4c380bda   10Gi       RWO            local-path     <unset>                 23d
+dsh-engine      dsh-engine-data                   Bound    pvc-b4bde07a-d535-49e9-8adb-4a110b26144b   2Gi        RWO            local-path     <unset>                 4d23h
+dsh-platform    platform-data                     Bound    pvc-871a54fb-2a7d-492b-97f1-bb96a712f132   2Gi        RWO            local-path     <unset>                 2d10h
+dsh-registry    market-data                       Bound    pvc-ceb089db-e359-4485-b9c1-33973e5c9686   10Gi       RWO            local-path     <unset>                 27d
+dsh-registry    verdaccio-data                    Bound    pvc-ee55a16e-0388-446f-a751-fa207163ce09   5Gi        RWO            local-path     <unset>                 27d
+dsh-scheduler   scheduler-data                    Bound    pvc-a755bcfc-182a-448b-ab18-0e8f85e74d31   2Gi        RWO            local-path     <unset>                 4d23h
+dsh             dsh-data                          Bound    pvc-ba6c0726-16d3-4fb9-ac2a-18d43ffade07   2Gi        RWO            local-path     <unset>                 33d
+gitea           gitea-data-gitea-0                Bound    pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9   5Gi        RWO            local-path     <unset>                 27m
+gitea           pgdata-gitea-postgres-0           Bound    pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0   5Gi        RWO            local-path     <unset>                 27m
+harbor          data-harbor-redis-0               Bound    pvc-334c894b-e929-4548-9786-6bb468564e70   1Gi        RWO            local-path     <unset>                 34d
+harbor          data-harbor-trivy-0               Bound    pvc-2683b8ae-ab47-42c8-a588-86533fa213f8   5Gi        RWO            local-path     <unset>                 34d
+harbor          database-data-harbor-database-0   Bound    pvc-7a2ae2de-ca7f-4ec7-8931-e29e2f883773   1Gi        RWO            local-path     <unset>                 34d
+harbor          harbor-jobservice                 Bound    pvc-780ac241-4d3b-4b59-a80a-9f169d180955   1Gi        RWO            local-path     <unset>                 34d
+harbor          harbor-registry                   Bound    pvc-d7a0c350-c81a-49e3-b194-103f03481869   5Gi        RWO            local-path     <unset>                 34d
+mem0            mem0-api-history-pvc              Bound    pvc-06eb82ad-827f-4b85-828c-4fa719235898   5Gi        RWO            local-path     <unset>                 31d
+mem0            mem0-postgres-pvc                 Bound    pvc-54526bc7-b527-4163-b3be-1e7e6fcc0abb   10Gi       RWO            local-path     <unset>                 31d
+portainer       portainer                         Bound    pvc-be151001-5c02-4ca6-a65f-fe42957593eb   10Gi       RWO            local-path     <unset>                 34d
+tam             tam-memory-core-data              Bound    pvc-21422495-ba3c-4d2d-9dc0-54a0875dfc50   10Gi       RWO            local-path     <unset>                 31d
+tam             tam-panel-data                    Bound    pvc-0effc1d5-5f9f-4010-936e-97dadc0cb262   10Gi       RWO            local-path     <unset>                 31d
+weknora         models-pvc                        Bound    pvc-52e5ebcd-9e00-4ed4-951f-87bfe6444c7d   10Gi       RWO            local-path     <unset>                 33d
+weknora         weknora-data-files                Bound    pvc-8d0cce4e-d091-4c0a-9f0a-6b6493bf8f3b   10Gi       RWO            local-path     <unset>                 28d
+weknora         weknora-postgres                  Bound    pvc-9a5921a5-4593-4472-b139-2b335116e13b   10Gi       RWO            local-path     <unset>                 28d
+weknora         weknora-redis                     Bound    pvc-418d8b57-9ccc-429e-8bab-8b1a446856ec   1Gi        RWO            local-path     <unset>                 28d
+zhunsheng       zs-db-data-zs-db-0                Bound    pvc-78c35612-1bc0-4196-b9df-74213d985577   20Gi       RWO            local-path     <unset>                 11d
+
+===== existing_ns_pods | exit_code=0 | 0.14s =====
+$ kubectl get pods -A 2>&1 | grep -v gitea | head -n 40
+[stdout]
+NAMESPACE       NAME                                      READY   STATUS                   RESTARTS          AGE
+dify            agent-backend-b8ddc6888-x2xdg             1/1     Running                  12 (20h ago)      4d7h
+dify            agent-ssrf-proxy-775ff74cdf-49vlr         0/1     Error                    0                 3d18h
+dify            agent-ssrf-proxy-775ff74cdf-572rd         1/1     Running                  11 (20h ago)      3d17h
+dify            agent-ssrf-proxy-775ff74cdf-lfxp5         0/1     Error                    1 (3d18h ago)     4d7h
+dify            api-7f56c584b4-fszsj                      0/1     Unknown                  1 (3d18h ago)     4d7h
+dify            api-7f56c584b4-mh8hl                      1/1     Running                  11 (41m ago)      3d17h
+dify            api-7f56c584b4-t4rpm                      0/1     Completed                0                 3d18h
+dify            api-websocket-86dffbf5fb-45pvc            0/1     Completed                1 (3d18h ago)     4d7h
+dify            api-websocket-86dffbf5fb-gxtsf            0/1     Error                    0                 3d18h
+dify            api-websocket-86dffbf5fb-sdz78            1/1     Running                  11 (41m ago)      3d17h
+dify            db-postgres-78d4dcf55-57tcn               0/1     Completed                1 (3d18h ago)     4d7h
+dify            db-postgres-78d4dcf55-tqntb               1/1     Running                  11 (20h ago)      3d17h
+dify            local-sandbox-6cf56444c5-48m5q            1/1     Running                  11 (20h ago)      3d17h
+dify            local-sandbox-6cf56444c5-nt9g5            0/1     Completed                0                 3d18h
+dify            local-sandbox-6cf56444c5-z5gkp            0/1     ContainerStatusUnknown   1 (3d18h ago)     4d7h
+dify            nginx-8c559fc94-gr4tl                     1/1     Running                  11 (20h ago)      3d17h
+dify            nginx-8c559fc94-tjjjc                     0/1     Error                    1 (3d18h ago)     4d7h
+dify            plugin-daemon-9549c9797-h2zhj             0/1     Completed                1 (3d18h ago)     4d7h
+dify            plugin-daemon-9549c9797-njjbg             1/1     Running                  11 (20h ago)      3d17h
+dify            redis-5c776bc9df-2sdcc                    1/1     Running                  11 (20h ago)      3d17h
+dify            redis-5c776bc9df-hn5pk                    0/1     Completed                1 (3d18h ago)     4d7h
+dify            sandbox-55fcf9b967-2wgs8                  1/1     Running                  11 (20h ago)      3d17h
+dify            sandbox-55fcf9b967-sczwr                  0/1     Error                    0                 3d18h
+dify            sandbox-55fcf9b967-tl4pv                  0/1     Error                    1 (3d18h ago)     4d7h
+dify            ssrf-proxy-566ddd9bcc-bsg4j               0/1     Error                    0                 3d18h
+dify            ssrf-proxy-566ddd9bcc-j7grc               1/1     Running                  11 (20h ago)      3d17h
+dify            ssrf-proxy-566ddd9bcc-m6h66               0/1     Error                    1 (3d18h ago)     4d7h
+dify            weaviate-5b8dd888f-g9gff                  1/1     Running                  11 (41m ago)      3d17h
+dify            weaviate-5b8dd888f-rrztd                  0/1     Completed                1 (3d18h ago)     4d7h
+dify            web-6d88d96897-6k57g                      0/1     Error                    0                 3d18h
+dify            web-6d88d96897-jxz9p                      1/1     Running                  11 (20h ago)      3d17h
+dify            web-6d88d96897-sx5q4                      0/1     Error                    1 (3d18h ago)     4d7h
+dify            worker-6cf59994d9-7ztzz                   1/1     Running                  11 (41m ago)      3d17h
+dify            worker-6cf59994d9-kqt97                   0/1     Error                    1 (3d18h ago)     4d7h
+dify            worker-6cf59994d9-p5cmc                   0/1     Error                    0                 3d18h
+dify            worker-beat-575ffd87c8-hc5xs              1/1     Running                  11 (41m ago)      3d17h
+dify            worker-beat-575ffd87c8-pbk9s              0/1     Error                    0                 3d18h
+dify            worker-beat-575ffd87c8-vnks5              0/1     Error                    1 (3d18h ago)     4d7h
+dsh-engine      dsh-engine-test-6b4598f79b-k9xqw          1/1     Running                  11 (20h ago)      3d17h
+

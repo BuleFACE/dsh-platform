@@ -1,0 +1,343 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 1500" font-family="&quot;Microsoft YaHei&quot;, &quot;PingFang SC&quot;, sans-serif">
+  <defs>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#7a8a9a"/>
+    </marker>
+    <marker id="au" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#c9a227"/>
+    </marker>
+  </defs>
+  <style>
+    .band { fill:#f6f9fc; stroke:#a9bccf; stroke-width:1.2; }
+    .done { fill:#d9ead3; stroke:#3c7d33; stroke-width:1.6; }
+    .part { fill:#fdf3d7; stroke:#c08a00; stroke-width:1.6; stroke-dasharray:7 4; }
+    .todo { fill:#f1f1f1; stroke:#9a9a9a; stroke-width:1.6; stroke-dasharray:2 4; }
+    .th  { font-size:17px; font-weight:700; fill:#1f3a5f; }
+    .tsub{ font-size:12.5px; fill:#5a7188; }
+    .tt  { font-size:15px; font-weight:600; fill:#1c2b3a; }
+    .tn  { font-size:12px; fill:#44546a; }
+    .tw  { font-size:11.5px; fill:#a15c00; }
+    .tsm { font-size:11.5px; fill:#5a6a7a; }
+    .flow{ stroke:#7a8a9a; stroke-width:2; fill:none; }
+    .trunkflow{ stroke:#c9a227; stroke-width:3.5; fill:none; }
+    .link{ stroke:#b45309; stroke-width:2; fill:none; stroke-dasharray:6 4; }
+  </style>
+
+  <rect x="0" y="0" width="2400" height="1500" fill="#ffffff"/>
+
+  <!-- ===================== 标题与图例 ===================== -->
+  <text x="40" y="52" font-size="30" font-weight="700" fill="#16283c">DSH Agent 总体架构图 — 目标态全景与建设状态</text>
+  <text x="40" y="86" font-size="14" fill="#55677a">五层架构 · 规范事件骨干主链路 · 四库四作用域 · 部署与可靠性底座 ｜ 状态依据生态独立评审结论（2026-11-30）诚实标注 · 制图 2026-12-01 ｜ 修订：base＋薄网关口径、四库状态校正与内容表填充</text>
+
+  <g>
+    <rect x="1540" y="16" width="820" height="88" rx="8" fill="#ffffff" stroke="#cccccc"/>
+    <text x="1560" y="40" font-size="13" font-weight="700" fill="#333333">图例</text>
+    <rect x="1610" y="48" width="26" height="16" class="done"/>
+    <text x="1642" y="61" font-size="12.5" fill="#333333">已建成（有证据）</text>
+    <rect x="1800" y="48" width="26" height="16" class="part"/>
+    <text x="1832" y="61" font-size="12.5" fill="#333333">部分建成 / 未接线</text>
+    <rect x="2030" y="48" width="26" height="16" class="todo"/>
+    <text x="2062" y="61" font-size="12.5" fill="#333333">尚未建成</text>
+    <line x1="1560" y1="82" x2="1596" y2="82" class="flow" marker-end="url(#ag)"/>
+    <text x="1604" y="87" font-size="12" fill="#333333">请求 / 控制流</text>
+    <line x1="1760" y1="82" x2="1796" y2="82" class="trunkflow" marker-end="url(#au)"/>
+    <text x="1804" y="87" font-size="12" fill="#333333">事件主链路（自下而上）</text>
+    <line x1="2010" y1="82" x2="2046" y2="82" class="link" marker-end="url(#au)"/>
+    <text x="2054" y="87" font-size="12" fill="#333333">未接线 / 虚线为衔接关系</text>
+  </g>
+
+  <!-- ===================== 客户端与门户层 ===================== -->
+  <rect x="40" y="120" width="1460" height="160" rx="10" class="band"/>
+  <text x="56" y="146" class="th">客户端与门户层</text>
+  <text x="220" y="146" class="tsub">用户可见入口 · 各形态复用同一前端契约</text>
+
+  <g><rect x="56" y="160" width="336" height="100" rx="6" class="done"/>
+    <text x="70" y="186" class="tt">Web 门户</text>
+    <text x="70" y="210" class="tn">会话 · 市场 · 工作台入口</text>
+    <text x="70" y="230" class="tn">基于开源聊天前端二开 · 清单已交付</text></g>
+  <g><rect x="420" y="160" width="336" height="100" rx="6" class="part"/>
+    <text x="434" y="186" class="tt">管理后台</text>
+    <text x="434" y="210" class="tn">组织 · 策略 · 审批 · 审计 · 成本</text>
+    <text x="434" y="230" class="tw">部分页面就绪 · 治理闭环未完成</text></g>
+  <g><rect x="784" y="160" width="336" height="100" rx="6" class="done"/>
+    <text x="798" y="186" class="tt">桌面开发态</text>
+    <text x="798" y="210" class="tn">本地引擎 · 面向开发者</text>
+    <text x="798" y="230" class="tn">生产化后置，仅保留开发形态</text></g>
+  <g><rect x="1148" y="160" width="336" height="100" rx="6" class="todo"/>
+    <text x="1162" y="186" class="tt">Agent SDK 接入（无界面集成）</text>
+    <text x="1162" y="210" class="tn">外部程序化集成入口</text>
+    <text x="1162" y="230" class="tn">仍处雏形 · 对外契约未冻结</text></g>
+
+  <!-- 层间流：请求下行 / 事件上行 -->
+  <line x1="250" y1="282" x2="250" y2="294" class="flow" marker-end="url(#ag)"/>
+  <line x1="1200" y1="294" x2="1200" y2="282" class="trunkflow" marker-end="url(#au)"/>
+
+  <!-- ===================== 平台编排层 ===================== -->
+  <rect x="40" y="296" width="1460" height="220" rx="10" class="band"/>
+  <text x="56" y="322" class="th">平台编排层 · platform-core</text>
+  <text x="330" y="322" class="tsub">控制面＋数据面 · 鉴权一律在服务端强制</text>
+
+  <g><rect x="56" y="340" width="224" height="120" rx="6" class="part"/>
+    <text x="70" y="366" class="tt">身份与会话归属</text>
+    <text x="70" y="390" class="tn">组织 / 租户 · 会话绑定</text>
+    <text x="70" y="410" class="tw">仍靠进程内存·重启即丢</text>
+    <text x="70" y="430" class="tw">数据库持久化未建成</text></g>
+  <g><rect x="297" y="340" width="224" height="120" rx="6" class="todo"/>
+    <text x="311" y="366" class="tt">策略与审批</text>
+    <text x="311" y="390" class="tn">策略决策 · 高危动作审批</text>
+    <text x="311" y="410" class="tn">统一审批服务未实现</text></g>
+  <g><rect x="538" y="340" width="224" height="120" rx="6" class="part"/>
+    <text x="552" y="366" class="tt">审计</text>
+    <text x="552" y="390" class="tn">操作与事件审计 · 留存清理</text>
+    <text x="552" y="410" class="tw">双通道设计 · 实现不完整</text></g>
+  <g><rect x="779" y="340" width="224" height="120" rx="6" class="part"/>
+    <text x="793" y="366" class="tt">任务与调度</text>
+    <text x="793" y="390" class="tn">会话 Pod 调度 · 资源配额</text>
+    <text x="793" y="410" class="tw">清单骨架就绪 · 暖池迁移中</text></g>
+  <g><rect x="1020" y="340" width="224" height="120" rx="6" class="part"/>
+    <text x="1034" y="366" class="tt">四库网关</text>
+    <text x="1034" y="388" class="tn">记忆/知识/规则/参数统一入口</text>
+    <text x="1034" y="408" class="tn">引擎禁止直连四库</text>
+    <text x="1034" y="428" class="tw">网关与服务已有代码 · 写路径未齐</text></g>
+  <g><rect x="1261" y="340" width="224" height="120" rx="6" class="part"/>
+    <text x="1275" y="366" class="tt">引擎桥（平台薄网关）</text>
+    <text x="1275" y="388" class="tn">engine-bridge 薄驱动 · 监督/取消</text>
+    <text x="1275" y="408" class="tw">两套规范 schema 并存</text>
+    <text x="1275" y="428" class="tw">启动仍 headless · 待改 base</text></g>
+  <text x="56" y="486" class="tsm">接口纪律：所有写操作带幂等键 · 所有事件带追踪号/组织/会话/身份主体 · 提示词不是安全边界 · 配置与策略全部版本化</text>
+
+  <line x1="250" y1="518" x2="250" y2="530" class="flow" marker-end="url(#ag)"/>
+  <line x1="1200" y1="530" x2="1200" y2="518" class="trunkflow" marker-end="url(#au)"/>
+
+  <!-- ===================== 引擎运行时层 ===================== -->
+  <rect x="40" y="532" width="1460" height="210" rx="10" class="band"/>
+  <text x="56" y="558" class="th">引擎运行时层 · DSH base 引擎＋平台薄网关</text>
+  <text x="430" y="558" class="tsub">base profile 启动 · 由平台编排层的引擎桥（薄网关/薄驱动）接入 · 引擎不持有用户身份</text>
+
+  <g><rect x="56" y="574" width="440" height="96" rx="6" class="done"/>
+    <text x="70" y="600" class="tt">DSH base 引擎</text>
+    <text x="70" y="624" class="tn">agent loop · 工具编排 · 上下文消费</text>
+    <text x="70" y="644" class="tn">重启不依赖本地持久状态</text></g>
+  <g><rect x="526" y="574" width="440" height="96" rx="6" class="part"/>
+    <text x="540" y="600" class="tt">会话运行空间（session-pod）</text>
+    <text x="540" y="624" class="tn">一人一独立运行空间 · 沙箱 · 工作区</text>
+    <text x="540" y="644" class="tw">暖池 → 会话 Pod 迁移进行中</text></g>
+  <g><rect x="996" y="574" width="440" height="96" rx="6" class="part"/>
+    <text x="1010" y="600" class="tt">引擎事件接缝（event-seam）</text>
+    <text x="1010" y="624" class="tn">原生事件出口 · 归一化框架就绪</text>
+    <text x="1010" y="644" class="tw">未接到主链路：启用即丢弃</text></g>
+  <text x="56" y="696" font-size="12.5" font-weight="600" fill="#33475b">硬约束：① 一人一独立运行空间（session-pod 隔离）　② 引擎不认识用户 — 进程环境不得出现 uid / org / 用户令牌</text>
+  <text x="56" y="718" font-size="12.5" fill="#33475b">③ 引擎无状态 — 会话状态由事件重放恢复、工作区由对象存储/仓库恢复；模型仅按部署配置访问外部端点</text>
+
+  <line x1="250" y1="744" x2="250" y2="756" class="flow" marker-end="url(#ag)"/>
+  <line x1="1200" y1="756" x2="1200" y2="744" class="trunkflow" marker-end="url(#au)"/>
+
+  <!-- ===================== 执行器层 ===================== -->
+  <rect x="40" y="758" width="1460" height="160" rx="10" class="band"/>
+  <text x="56" y="784" class="th">执行器层 · 三种执行形态</text>
+  <text x="330" y="784" class="tsub">共享同一信封 · 同一工具清单 · 同一审批/审计契约</text>
+
+  <g><rect x="56" y="800" width="440" height="88" rx="6" class="done"/>
+    <text x="70" y="826" class="tt">本机执行（桌面）</text>
+    <text x="70" y="850" class="tn">本地引擎 · 本地目录工作区</text>
+    <text x="70" y="870" class="tn">单机 / 离线 / 低延迟 · 当前为开发态</text></g>
+  <g><rect x="526" y="800" width="440" height="88" rx="6" class="todo"/>
+    <text x="540" y="826" class="tt">云端引擎 ＋ 远程 PC</text>
+    <text x="540" y="850" class="tn">云端会话 Pod ＋ 用户 PC 执行代理</text>
+    <text x="540" y="870" class="tn">仅执行受签名的工具请求 · 不持平台凭据</text></g>
+  <g><rect x="996" y="800" width="440" height="88" rx="6" class="todo"/>
+    <text x="1010" y="826" class="tt">云电脑 Pod ＋ sidecar</text>
+    <text x="1010" y="850" class="tn">云端桌面 Pod · sidecar 仅做桌面协议桥</text>
+    <text x="1010" y="870" class="tn">非 root · 网络最小化</text></g>
+
+  <line x1="250" y1="920" x2="250" y2="932" class="flow" marker-end="url(#ag)"/>
+  <line x1="1200" y1="932" x2="1200" y2="920" class="trunkflow" marker-end="url(#au)"/>
+
+  <!-- ===================== 存储与外部能力层 ===================== -->
+  <rect x="40" y="934" width="1460" height="206" rx="10" class="band"/>
+  <text x="56" y="960" class="th">存储与外部能力层</text>
+  <text x="250" y="960" class="tsub">规范历史的唯一真相在事件流；其余均为投影或外部依赖</text>
+
+  <g><rect x="56" y="976" width="224" height="104" rx="6" class="part"/>
+    <text x="70" y="1002" class="tt">关系库 PostgreSQL</text>
+    <text x="70" y="1026" class="tn">审计/四库/身份/会话归属</text>
+    <text x="70" y="1046" class="tw">清单已交付 · 归属未落库</text></g>
+  <g><rect x="297" y="976" width="224" height="104" rx="6" class="done"/>
+    <text x="311" y="1002" class="tt">文档库 MongoDB</text>
+    <text x="311" y="1026" class="tn">门户认证 / 配置 / 索引</text>
+    <text x="311" y="1046" class="tn">随门户交付 · 真机在用</text></g>
+  <g><rect x="538" y="976" width="224" height="104" rx="6" class="part"/>
+    <text x="552" y="1002" class="tt">对象与文件 MinIO/Gitea</text>
+    <text x="552" y="1026" class="tn">归档 · 工作区 · profile</text>
+    <text x="552" y="1046" class="tw">MinIO 已交付 · Gitea 缺</text></g>
+  <g><rect x="779" y="976" width="224" height="104" rx="6" class="part"/>
+    <text x="793" y="1002" class="tt">事件流 NATS JetStream</text>
+    <text x="793" y="1026" class="tn">规范会话历史 · 唯一真相</text>
+    <text x="793" y="1046" class="tw">部署交付链不完整·无清单</text></g>
+  <g><rect x="1020" y="976" width="224" height="104" rx="6" class="part"/>
+    <text x="1034" y="1002" class="tt">外部模型端点</text>
+    <text x="1034" y="1026" class="tn">部署方提供 · 按部署配置调用</text>
+    <text x="1034" y="1046" class="tw">端点/密钥配置化未收口</text></g>
+  <g><rect x="1261" y="976" width="224" height="104" rx="6" class="todo"/>
+    <text x="1275" y="1002" class="tt">外部工具 / MCP</text>
+    <text x="1275" y="1026" class="tn">经平台工具网关统一接入</text>
+    <text x="1275" y="1046" class="tn">网关与工具清单未建成</text></g>
+  <text x="56" y="1108" class="tsm">数据所有权：事件流持有会话历史唯一真相；关系库持有归属/审计/四库；快照与缓存都是可重建的派生投影，不作第二真相。</text>
+
+  <!-- ===================== 规范事件骨干主链路（右侧竖干） ===================== -->
+  <rect x="1540" y="120" width="820" height="680" rx="10" fill="#fdfbf3" stroke="#c9a227" stroke-width="1.4"/>
+  <text x="1560" y="150" class="th" fill="#6b5310">规范事件骨干 · 主链路</text>
+  <text x="1560" y="172" class="tsub" fill="#8a7433">一条会话事件自下而上：引擎 → 规范化 → 事件流 → 分发 → 对外协议 → 客户端</text>
+
+  <g><rect x="1580" y="190" width="740" height="72" rx="6" class="part"/>
+    <text x="1596" y="216" class="tt">对外实时协议 · AG-UI 投影</text>
+    <text x="1596" y="240" class="tn">SSE / WebSocket · 断线重连 · 按游标续读</text></g>
+  <line x1="1950" y1="286" x2="1950" y2="266" class="trunkflow" marker-end="url(#au)"/>
+  <g><rect x="1580" y="288" width="740" height="84" rx="6" class="part"/>
+    <text x="1596" y="314" class="tt">分发层 · 只读投影</text>
+    <text x="1596" y="338" class="tn">快照 ＋ 增量 ＋ 游标 · 重启可从事件流重建</text>
+    <text x="1596" y="358" class="tn">不作真相源 · 不创造领域状态</text></g>
+  <line x1="1950" y1="396" x2="1950" y2="376" class="trunkflow" marker-end="url(#au)"/>
+  <g><rect x="1580" y="398" width="740" height="94" rx="6" class="part"/>
+    <text x="1596" y="424" class="tt">事件流 · NATS JetStream（存储层同组件）</text>
+    <text x="1596" y="448" class="tn">按会话主题 · 事件号幂等 · 可回放</text>
+    <text x="1596" y="468" class="tn">单写者租约 ＋ 写者纪元 · 防脑裂</text></g>
+  <line x1="1950" y1="516" x2="1950" y2="496" class="trunkflow" marker-end="url(#au)"/>
+  <g><rect x="1580" y="518" width="740" height="150" rx="6" class="part"/>
+    <text x="1596" y="544" class="tt">规范化 · 统一信封（单写者）</text>
+    <text x="1596" y="566" class="tn">把引擎原生事件规范为统一信封，字段包括：</text>
+    <text x="1596" y="588" font-size="11.5" fill="#44546a">事件号 · 序号 · schema 版本 · 追踪号 · 因果关系</text>
+    <text x="1596" y="607" font-size="11.5" fill="#44546a">身份主体 · 组织 · 敏感级 · 载荷引用/内联</text>
+    <text x="1596" y="626" font-size="11.5" fill="#44546a">幂等键 · 写者纪元 · 前序哈希</text>
+    <text x="1596" y="650" class="tw">当前缺口：桥/存储/分发存在两套 schema，需收敛为唯一信封</text></g>
+  <line x1="1950" y1="692" x2="1950" y2="672" class="trunkflow" marker-end="url(#au)"/>
+  <g><rect x="1580" y="694" width="740" height="72" rx="6" class="part"/>
+    <text x="1596" y="720" class="tt">引擎事件接缝（原生事件出口）</text>
+    <text x="1596" y="744" class="tw">插件已建成，尚未接到主链路：默认无出口时归一结果丢弃</text></g>
+  <text x="1560" y="786" font-size="12" font-weight="600" fill="#8a6d1a">注：AG-UI 只是对外投影协议，不是内部真相源；规范历史的唯一真相在事件流。</text>
+
+  <!-- 衔接：引擎事件接缝 → 主链路（当前断开） -->
+  <path d="M 1436 622 C 1512 622, 1500 730, 1574 730" class="link" marker-end="url(#au)"/>
+  <text x="1444" y="690" font-size="11.5" font-weight="600" fill="#b45309">当前未接线</text>
+  <!-- 衔接：主链路 → 客户端层 -->
+  <line x1="1580" y1="226" x2="1508" y2="226" class="trunkflow" marker-end="url(#au)"/>
+  <text x="1510" y="250" font-size="10.5" fill="#8a7433">至客户端</text>
+
+  <!-- ===================== 四库 × 四作用域 ===================== -->
+  <rect x="1540" y="820" width="820" height="320" rx="10" fill="#fdf3d7" stroke="#c08a00" stroke-width="1.6" stroke-dasharray="7 4"/>
+  <text x="1560" y="850" font-size="16" font-weight="700" fill="#7a5c00">四库 × 四作用域（部分建成 · 内容表已定案）</text>
+  <text x="1560" y="872" class="tn" fill="#6b5a20">机制与每格读写规则已定案 · fourlib 服务/网关/PG 迁移/只读管理页已有代码 · 写路径与按作用域授权未齐</text>
+
+  <!-- 表头：作用域（口语名 + scope key） -->
+  <rect x="1560" y="886" width="84" height="40" fill="#ececec" stroke="#c5c5c5"/>
+  <rect x="1644" y="886" width="174" height="40" fill="#ececec" stroke="#c5c5c5"/>
+  <rect x="1818" y="886" width="174" height="40" fill="#ececec" stroke="#c5c5c5"/>
+  <rect x="1992" y="886" width="174" height="40" fill="#ececec" stroke="#c5c5c5"/>
+  <rect x="2166" y="886" width="174" height="40" fill="#ececec" stroke="#c5c5c5"/>
+  <text x="1602" y="911" font-size="12.5" font-weight="600" fill="#555555" text-anchor="middle">库</text>
+  <text x="1731" y="903" font-size="12.5" font-weight="600" fill="#555555" text-anchor="middle">自己名下</text>
+  <text x="1731" y="919" font-size="10.5" fill="#7a7a7a" text-anchor="middle">user</text>
+  <text x="1905" y="903" font-size="12.5" font-weight="600" fill="#555555" text-anchor="middle">小组</text>
+  <text x="1905" y="919" font-size="10.5" fill="#7a7a7a" text-anchor="middle">assistant</text>
+  <text x="2079" y="903" font-size="12.5" font-weight="600" fill="#555555" text-anchor="middle">项目</text>
+  <text x="2079" y="919" font-size="10.5" fill="#7a7a7a" text-anchor="middle">project</text>
+  <text x="2253" y="903" font-size="12.5" font-weight="600" fill="#555555" text-anchor="middle">全公司</text>
+  <text x="2253" y="919" font-size="10.5" fill="#7a7a7a" text-anchor="middle">platform</text>
+
+  <!-- 记忆 -->
+  <rect x="1560" y="926" width="84" height="42" fill="#f3f3f3" stroke="#c5c5c5"/>
+  <rect x="1644" y="926" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <rect x="1818" y="926" width="174" height="42" fill="#f4f4f4" stroke="#c5c5c5"/>
+  <rect x="1992" y="926" width="174" height="42" fill="#f4f4f4" stroke="#c5c5c5"/>
+  <rect x="2166" y="926" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <text x="1602" y="952" font-size="13" font-weight="700" fill="#555555" text-anchor="middle">记忆</text>
+  <text x="1731" y="942" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 自动攒</text>
+  <text x="1731" y="957" font-size="11.5" fill="#2f4356" text-anchor="middle">可标没用</text>
+  <text x="1905" y="952" font-size="11.5" fill="#8c8c8c" text-anchor="middle">❌</text>
+  <text x="2079" y="952" font-size="11.5" fill="#8c8c8c" text-anchor="middle">❌</text>
+  <text x="2253" y="942" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 仅管理员导入</text>
+  <text x="2253" y="957" font-size="11.5" fill="#2f4356" text-anchor="middle">（新增，见下）</text>
+
+  <!-- 知识 -->
+  <rect x="1560" y="968" width="84" height="42" fill="#f3f3f3" stroke="#c5c5c5"/>
+  <rect x="1644" y="968" width="174" height="42" fill="#f4f4f4" stroke="#c5c5c5"/>
+  <rect x="1818" y="968" width="174" height="42" fill="#f4f4f4" stroke="#c5c5c5"/>
+  <rect x="1992" y="968" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <rect x="2166" y="968" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <text x="1602" y="994" font-size="13" font-weight="700" fill="#555555" text-anchor="middle">知识</text>
+  <text x="1731" y="984" font-size="11.5" fill="#8c8c8c" text-anchor="middle">❌ 个人东西</text>
+  <text x="1731" y="999" font-size="11.5" fill="#8c8c8c" text-anchor="middle">走记忆</text>
+  <text x="1905" y="994" font-size="11.5" fill="#8c8c8c" text-anchor="middle">❌ 本期不开</text>
+  <text x="2079" y="984" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 用户点“沉淀”</text>
+  <text x="2079" y="999" font-size="11.5" fill="#2f4356" text-anchor="middle">运营员审批</text>
+  <text x="2253" y="994" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 管理员直接录入</text>
+
+  <!-- 规则 -->
+  <rect x="1560" y="1010" width="84" height="42" fill="#f3f3f3" stroke="#c5c5c5"/>
+  <rect x="1644" y="1010" width="174" height="42" fill="#f4f4f4" stroke="#c5c5c5"/>
+  <rect x="1818" y="1010" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <rect x="1992" y="1010" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <rect x="2166" y="1010" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <text x="1602" y="1036" font-size="13" font-weight="700" fill="#555555" text-anchor="middle">规则</text>
+  <text x="1731" y="1026" font-size="11.5" fill="#8c8c8c" text-anchor="middle">❌ 个人喜好</text>
+  <text x="1731" y="1041" font-size="11.5" fill="#8c8c8c" text-anchor="middle">归记忆</text>
+  <text x="1905" y="1026" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 提案</text>
+  <text x="1905" y="1041" font-size="11.5" fill="#2f4356" text-anchor="middle">预设作者审</text>
+  <text x="2079" y="1026" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 提案</text>
+  <text x="2079" y="1041" font-size="11.5" fill="#2f4356" text-anchor="middle">运营员审</text>
+  <text x="2253" y="1026" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 提案</text>
+  <text x="2253" y="1041" font-size="11.5" fill="#2f4356" text-anchor="middle">超管审</text>
+
+  <!-- 参数 -->
+  <rect x="1560" y="1052" width="84" height="42" fill="#f3f3f3" stroke="#c5c5c5"/>
+  <rect x="1644" y="1052" width="174" height="42" fill="#f4f4f4" stroke="#c5c5c5"/>
+  <rect x="1818" y="1052" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <rect x="1992" y="1052" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <rect x="2166" y="1052" width="174" height="42" fill="#ffffff" stroke="#c5c5c5"/>
+  <text x="1602" y="1078" font-size="13" font-weight="700" fill="#555555" text-anchor="middle">参数</text>
+  <text x="1731" y="1078" font-size="11.5" fill="#8c8c8c" text-anchor="middle">❌</text>
+  <text x="1905" y="1068" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 预设作者配</text>
+  <text x="1905" y="1083" font-size="11.5" fill="#2f4356" text-anchor="middle">留记录</text>
+  <text x="2079" y="1068" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 运营员配</text>
+  <text x="2079" y="1083" font-size="11.5" fill="#2f4356" text-anchor="middle">留记录</text>
+  <text x="2253" y="1068" font-size="11.5" fill="#2f4356" text-anchor="middle">✅ 超管配</text>
+  <text x="2253" y="1083" font-size="11.5" fill="#2f4356" text-anchor="middle">留记录</text>
+
+  <text x="1560" y="1114" font-size="11.5" fill="#6b5a20">✅＝本期开放 · ❌＝本期不开（内容口径，不代表实现状态）；个人素材与个人喜好一律归记忆，不另设个人知识/规则/参数。</text>
+  <text x="1560" y="1132" font-size="11.5" fill="#888888">新增：平台作用域记忆仅管理员导入。每格读写/合并/校验规则已定案，写路径与按作用域授权尚未完成。</text>
+
+  <!-- ===================== 部署与可靠性底座 ===================== -->
+  <rect x="40" y="1156" width="2320" height="314" rx="10" fill="#f4f7f4" stroke="#a9bccf" stroke-width="1.2"/>
+  <text x="56" y="1188" class="th">部署与可靠性底座</text>
+  <text x="250" y="1188" class="tsub">Kubernetes（k3s）· 麒麟 ARM64 离线内网 · 全链路内网部署</text>
+
+  <g><rect x="70" y="1204" width="356" height="108" rx="6" class="done"/>
+    <text x="84" y="1230" class="tt">Kubernetes（k3s）</text>
+    <text x="84" y="1254" class="tn">引擎/桥/调度/门户/依赖栈清单已交付</text>
+    <text x="84" y="1274" class="tn">麒麟 ARM64 真机装过（旧版本基线）</text></g>
+  <g><rect x="451" y="1204" width="356" height="108" rx="6" class="part"/>
+    <text x="465" y="1230" class="tt">麒麟 ARM64 离线内网</text>
+    <text x="465" y="1254" class="tn">离线安装包 · 内网镜像 · 物理隔离</text>
+    <text x="465" y="1274" class="tw">当前版本未复验真机全链路</text></g>
+  <g><rect x="832" y="1204" width="356" height="108" rx="6" class="todo"/>
+    <text x="846" y="1230" class="tt">运行时安全基线</text>
+    <text x="846" y="1254" class="tn">非 root · 只读根 · 默认拒绝网络策略</text>
+    <text x="846" y="1274" class="tn">当前清单缺安全上下文配置</text></g>
+  <g><rect x="1213" y="1204" width="356" height="108" rx="6" class="todo"/>
+    <text x="1227" y="1230" class="tt">备份与恢复</text>
+    <text x="1227" y="1254" class="tn">目标 RTO 4 小时 / RPO 1 小时</text>
+    <text x="1227" y="1274" class="tn">备份清单与恢复演练均缺</text></g>
+  <g><rect x="1594" y="1204" width="356" height="108" rx="6" class="part"/>
+    <text x="1608" y="1230" class="tt">模型密钥注入</text>
+    <text x="1608" y="1254" class="tn">部署方 Secret 注入 · 平台不托管</text>
+    <text x="1608" y="1274" class="tw">端点/密钥配置化未收口</text></g>
+  <g><rect x="1975" y="1204" width="356" height="108" rx="6" class="part"/>
+    <text x="1989" y="1230" class="tt">版本与物料基线</text>
+    <text x="1989" y="1254" class="tn">唯一版本锁定 · SBOM · 离线包校验</text>
+    <text x="1989" y="1274" class="tw">当前多轨漂移 · 需收敛发布清单</text></g>
+
+  <text x="56" y="1344" font-size="12.5" font-weight="600" fill="#33475b">凭据边界：模型密钥由部署方以 Secret 注入；用户与工具凭据禁止进入引擎，引擎环境不得出现 uid / org / 令牌。</text>
+  <text x="56" y="1370" font-size="12.5" fill="#33475b">主链路一句话：客户端请求 → 身份与策略 → 任务调度 → 会话 Pod 引擎执行 → 事件接缝 → 规范化 → 事件流（NATS）→ 分发层 → AG-UI / SSE → 客户端实时渲染。</text>
+  <text x="56" y="1398" font-size="11" fill="#77808a">依据：目标态详细设计总纲 · 最小可用集路线图 · 生态独立评审报告 · 会话事件详细设计 ｜ 本图不含任何凭据、密钥与内网地址 ｜ 状态口径为 2026-11-30 独立评审结论。</text>
+</svg>

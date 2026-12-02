@@ -1,0 +1,29 @@
+===== repo_table_lfs_cols | exit_code=0 | 0.16s =====
+$ kubectl exec -n gitea gitea-postgres-0 -- psql -U gitea -d gitea -c "\d repository" 2>&1 | grep -i -E 'lfs|name|private|enabled'
+[stdout]
+ owner_name                            | character varying(255)  |           |          | 
+ lower_name                            | character varying(255)  |           | not null | 
+ name                                  | character varying(255)  |           | not null | 
+ is_private                            | boolean                 |           |          | 
+ lfs_size                              | bigint                  |           | not null | 0
+ is_fsck_enabled                       | boolean                 |           | not null | true
+ object_format_name                    | character varying(6)    |           | not null | 'sha1'::character varying
+    "IDX_repository_is_private" btree (is_private)
+    "IDX_repository_lower_name" btree (lower_name)
+    "IDX_repository_name" btree (name)
+    "UQE_repository_s" UNIQUE, btree (owner_id, lower_name)
+
+===== repo_lfs_columns | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-postgres-0 -- psql -U gitea -d gitea -c "select column_name from information_schema.columns where table_name='repository' and column_name ilike '%lfs%';" 2>&1
+[stdout]
+ column_name 
+-------------
+ lfs_size
+(1 row)
+
+===== settings_html_lfs | exit_code=0 | 0.06s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/admin/lfs-demo/settings | grep -i -o -E '.{40}lfs.{60}' | head -n 20
+
+===== admin_config_lfs | exit_code=0 | 0.07s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/admin/config | grep -i -o -E '.{30}lfs.{50}' | head -n 20
+

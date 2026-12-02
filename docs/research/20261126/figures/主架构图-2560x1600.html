@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<!-- 注（2026-11-27 整改）：本图为 11-22 时期架构（P1/P2/P3 + O1 引擎适配器 + 暖池），保留留档，未重画。
+     其中 custom endpoint 接引擎适配器已被 D6 作废；现行架构见 ../架构总览-20261127.html（v3 五层）。
+     整改明细见 ../整改记录-20261127.md。 -->
+<html lang="zh-CN"><head><meta charset="utf-8">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:2560px; height:1600px; overflow:hidden; background:#0B1F3A;
+               font-family:"Microsoft YaHei","YaHei","SimHei",sans-serif; }
+  #stage { position:relative; width:2560px; height:1600px; background:#0B1F3A; }
+  .title { position:absolute; left:32px; top:14px; font-size:56px; font-weight:bold; color:#FFFFFF; }
+  .date  { position:absolute; right:32px; top:30px; font-size:26px; color:#FFD400; }
+  .banner { position:absolute; left:24px; top:88px; width:2512px; height:54px;
+             background:#12305C; border:2px solid #FFD400; border-radius:10px;
+             display:flex; align-items:center; padding:0 24px; }
+  .banner .tag { color:#FFD400; font-size:20px; font-weight:bold; margin-right:18px; white-space:nowrap; }
+  .banner .txt { color:#FFD400; font-size:20px; font-weight:bold; }
+  .band { position:absolute; background:#12305C; border:1px solid #3C6FA8; border-radius:12px; }
+  .band-title { position:absolute; left:24px; font-size:34px; font-weight:bold; color:#FFD400; }
+  .band-note { position:absolute; right:24px; font-size:18px; color:#FFFFFF; }
+  .side-box { position:absolute; background:#12305C; border:1.5px solid #FFD400; border-radius:12px; }
+  .side-title { font-size:24px; font-weight:bold; color:#FFD400; }
+  .side-sub { font-size:18px; color:#FFFFFF; margin-top:4px; }
+  .seam { position:absolute; background:#0B1F3A; border-left:1px dashed #3C6FA8;
+           display:flex; align-items:center; justify-content:center;
+           font-size:18px; color:#FFFFFF; text-align:center; line-height:1.4; }
+  .node { position:absolute; background:#0F2A4E; border:1.5px solid #3C6FA8; border-radius:10px;
+           padding:8px 12px; overflow:hidden; }
+  .nt { font-size:22px; font-weight:bold; color:#FFFFFF; margin-bottom:4px; }
+  .nb { font-size:18px; color:#FFFFFF; line-height:1.28; }
+  #overlay { position:absolute; left:0; top:0; width:2560px; height:1600px; pointer-events:none; }
+  .panel { position:absolute; background:#0F2A4E; border:1.5px solid #3C6FA8; border-radius:12px; }
+  .panel-title { font-size:22px; font-weight:bold; color:#FFD400; margin-bottom:10px; }
+  .legend-row { display:flex; align-items:center; margin:4px 0; font-size:18px; color:#FFFFFF; line-height:1.2; }
+  .swatch { width:46px; height:0; margin-right:14px; }
+  .bitem { font-size:18px; color:#FFFFFF; line-height:1.4; margin:0 0 10px 0; }
+  .note-bar { position:absolute; background:#0F2A4E; border:1.5px solid #FFD400; border-radius:10px; padding:0 16px; display:flex; align-items:center; }
+  .note-title { font-size:18px; font-weight:bold; color:#FFD400; margin-bottom:4px; }
+  .note-body { font-size:15px; color:#FFFFFF; line-height:1.35; }
+  .desk-box { background:#0B1F3A; border:1.5px solid #3C6FA8; border-radius:8px;
+               display:flex; align-items:center; justify-content:center; text-align:center;
+               font-size:18px; color:#FFFFFF; padding:6px; }
+</style></head>
+<body><div id="stage">
+
+  <div class="title">DSH Agent 产品化重构 · 总体架构（L1 用户 · L2 编排 · L3 引擎 · L4 旁路）</div>
+  <div class="date">2026-11-27 口径 v2</div>
+
+  <div class="banner">
+    <span class="tag">数据流硬约束</span>
+    <span class="txt">编排层只向引擎交付 5 项（task / sessionId / cwd / agentPreset / home + 凭据路径）；上下文组装全部发生在引擎内（agent loop / system-prompt 行 / compaction / tools）</span>
+  </div>
+
+  <!-- L1 -->
+  <div class="band" style="left:24px;top:154px;width:2512px;height:156px"></div>
+  <div class="band-title" style="top:162px">L1 交互与用户层</div>
+
+  <!-- L2 左右两支（左薄右厚） -->
+  <div class="band" style="left:24px;top:322px;width:2512px;height:242px;border:1px solid transparent"></div>
+  <div class="band-title" style="top:328px">L2 会话编排层</div>
+  <div class="band-note" style="top:336px">两支职责相同 · 同一套代码：会话生命周期 / profile 物化与插件版本 / uid→home 映射 / 凭据下发 / patch 行下发</div>
+
+  <div class="side-box" style="left:24px;top:372px;width:876px;height:192px">
+    <div style="padding:10px 16px 0 16px">
+      <div class="side-title">桌面侧会话编排</div>
+      <div class="side-sub">进程内 · 与引擎同机 · 无 Pod / 无 Deployment</div>
+    </div>
+  </div>
+  <div class="side-box" style="left:1104px;top:362px;width:1432px;height:202px">
+    <div style="padding:10px 16px 0 16px">
+      <div class="side-title">集群侧会话编排</div>
+      <div class="side-sub">常驻 Deployment · 完全无状态 · 不挂用户卷</div>
+    </div>
+  </div>
+  <div class="seam" style="left:900px;top:372px;width:204px;height:192px">同一套<br>代码</div>
+
+  <!-- L3 -->
+  <div class="band" style="left:120px;top:576px;width:2416px;height:430px;border:2px solid #3C6FA8"></div>
+  <div class="band-title" style="left:136px;top:584px;font-size:28px">L3 引擎执行层</div>
+
+  <!-- L4 -->
+  <div class="band" style="left:24px;top:1048px;width:2512px;height:138px"></div>
+  <div class="band-title" style="top:1054px">L4 外部与旁路</div>
+
+  
+    <div class="node" style="left:48px;top:200px;width:776px;height:102px">
+      <div class="nt">P1　LibreChat 前端</div>
+      <div class="nb">React 18.2 fork · 会话界面 / 市场页 / 管理页 / UI 插件宿主（插槽 + manifest 校验）</div>
+    </div>
+
+    <div class="node" style="left:860px;top:200px;width:776px;height:102px">
+      <div class="nt">P2　用户管理后端</div>
+      <div class="nb">鉴权与用户 · 用户配置 · 白名单 · 审计 · <s>custom endpoint（模型指向适配器）</s>〔已作废，见 架构总览-20261127.html〕</div>
+    </div>
+
+    <div class="node" style="left:1672px;top:200px;width:776px;height:102px">
+      <div class="nt">P3　MongoDB</div>
+      <div class="nb">消息 / thinking / tool_call / tool_result 全量 · 预设表 · 用户与会话配置</div>
+    </div>
+
+    <div class="node" style="left:48px;top:408px;width:418px;height:72px">
+      <div class="nt">O1　引擎适配器</div>
+      <div class="nb">facade；收敛 task、cwd、preset</div>
+    </div>
+
+    <div class="node" style="left:480px;top:408px;width:418px;height:72px">
+      <div class="nt">O2　会话编排器</div>
+      <div class="nb">起本机进程 · home 指本地目录 · 递 task</div>
+    </div>
+
+    <div class="node" style="left:48px;top:488px;width:272px;height:70px">
+      <div class="nt">O4　四库网关</div>
+      <div class="nb">ScopeContext 四端口</div>
+    </div>
+
+    <div class="node" style="left:336px;top:488px;width:272px;height:70px">
+      <div class="nt">O5　任务中心</div>
+      <div class="nb">安装 / 卸载 + 长任务</div>
+    </div>
+
+    <div class="node" style="left:624px;top:488px;width:272px;height:70px">
+      <div class="nt">O6　MCP 准入</div>
+      <div class="nb">session token · 工具交集</div>
+    </div>
+
+    <div class="node" style="left:1128px;top:402px;width:448px;height:72px">
+      <div class="nt">O1　引擎适配器</div>
+      <div class="nb">facade；收敛 task、cwd、preset</div>
+    </div>
+
+    <div class="node" style="left:1592px;top:402px;width:448px;height:72px">
+      <div class="nt">O2　会话编排器</div>
+      <div class="nb">生命周期 · uid→home 映射 · 凭据下发</div>
+    </div>
+
+    <div class="node" style="left:2056px;top:402px;width:448px;height:72px">
+      <div class="nt">O3　调度器</div>
+      <div class="nb">暖池 ×8 + 会话 Pod；allocate / status</div>
+    </div>
+
+    <div class="node" style="left:1128px;top:482px;width:448px;height:76px">
+      <div class="nt">O4　四库网关</div>
+      <div class="nb">ScopeContext 四端口；层级合并 · 模板渲染</div>
+    </div>
+
+    <div class="node" style="left:1592px;top:482px;width:448px;height:76px">
+      <div class="nt">O5　任务中心</div>
+      <div class="nb">安装 / 更新 / 卸载 + 长任务；进度 · 重试</div>
+    </div>
+
+    <div class="node" style="left:2056px;top:482px;width:448px;height:76px">
+      <div class="nt">O6　MCP 准入</div>
+      <div class="nb">短期 session token · 三级工具交集 · 审计</div>
+    </div>
+
+    <div class="node" style="left:144px;top:614px;width:480px;height:78px">
+      <div class="nt">E0　引擎实例（一 home 一进程）</div>
+      <div class="nb">边界是 home；内存态易失 · 持久态在 home</div>
+    </div>
+
+    <div class="node" style="left:660px;top:614px;width:360px;height:78px">
+      <div class="nt">E1　薄驱动插件</div>
+      <div class="nb">create / resume；presets.mount</div>
+    </div>
+
+    <div class="node" style="left:144px;top:700px;width:700px;height:92px">
+      <div class="nt">E2　dsh-base bundle</div>
+      <div class="nb">内核行集合：agent / agent-loop / llm / mcp-client / session* / tools / system-prompt / fs / shell / sandbox / attachment / compaction</div>
+    </div>
+
+    <div class="node" style="left:870px;top:700px;width:420px;height:92px">
+      <div class="nt">E3　预设 realm</div>
+      <div class="nb">registry + patch + 嵌套插件树</div>
+    </div>
+
+    <div class="node" style="left:1316px;top:700px;width:560px;height:92px">
+      <div class="nt">E4　插件运行时</div>
+      <div class="nb">cordis loader；注册 pre-step、turn-stopping 钩子</div>
+    </div>
+
+    <div class="node" style="left:144px;top:796px;width:573px;height:76px">
+      <div class="nt">E5　agent loop</div>
+      <div class="nb">派生消息序列 · 跑 step · 调 LLM · 工具循环 · 发事件</div>
+    </div>
+
+    <div class="node" style="left:737px;top:796px;width:573px;height:76px">
+      <div class="nt">E6　system-prompt 行</div>
+      <div class="nb">persona / instructions / time-context / 拼装系统提示</div>
+    </div>
+
+    <div class="node" style="left:1330px;top:796px;width:573px;height:76px">
+      <div class="nt">E7　compaction</div>
+      <div class="nb">窗口压缩 · 工具结果裁剪 · 图片外移</div>
+    </div>
+
+    <div class="node" style="left:1923px;top:796px;width:573px;height:76px">
+      <div class="nt">E8　tools 面</div>
+      <div class="nb">工具注册与执行；MCP 工具经唯一入口 MCPHub</div>
+    </div>
+
+    <div class="node" style="left:144px;top:880px;width:573px;height:68px">
+      <div class="nt">E9　会话持久化</div>
+      <div class="nb">JSONL + 投影 + SQLite 查询；冷读恢复（落 home）</div>
+    </div>
+
+    <div class="node" style="left:737px;top:880px;width:573px;height:68px">
+      <div class="nt">E10　凭据</div>
+      <div class="nb">.credentials.yaml · chokidar 热重载 · 轮换不重启</div>
+    </div>
+
+    <div class="node" style="left:1330px;top:880px;width:573px;height:68px">
+      <div class="nt">E11　home 目录</div>
+      <div class="nb">profile + sessions/ + 凭据；集群 PVC，桌面本地目录</div>
+    </div>
+
+    <div class="node" style="left:1923px;top:880px;width:573px;height:68px">
+      <div class="nt">E12　cwd / workspace</div>
+      <div class="nb">cwd / workspace；集群 PVC 挂 /workspace；路径全局统一</div>
+    </div>
+
+    <div class="node" style="left:48px;top:1064px;width:400px;height:104px">
+      <div class="nt">X1　MCPHub</div>
+      <div class="nb">云端 MCP 网关 · 唯一入口 · 权限 / 配额 / 审计（HTTP/WS）</div>
+    </div>
+
+    <div class="node" style="left:472px;top:1064px;width:380px;height:104px">
+      <div class="nt">X2　四库后端</div>
+      <div class="nb">knowledge / rule / param / memory 四类 HTTP 服务</div>
+    </div>
+
+    <div class="node" style="left:876px;top:1064px;width:380px;height:104px">
+      <div class="nt">X3　内网市场服务</div>
+      <div class="nb">静态 index.json + 图标 · O5 读索引 · 用户侧只读</div>
+    </div>
+
+    <div class="node" style="left:1280px;top:1064px;width:380px;height:104px">
+      <div class="nt">X4　Verdaccio</div>
+      <div class="nb">npm 内网源；插件 tarball 来源</div>
+    </div>
+
+    <div class="node" style="left:1684px;top:1064px;width:380px;height:104px">
+      <div class="nt">X5　模型端点</div>
+      <div class="nb">内网 LLM API；E5 流式调用</div>
+    </div>
+
+    <div class="node" style="left:2088px;top:1064px;width:420px;height:104px">
+      <div class="nt">X6　k3s + local-path + Harbor</div>
+      <div class="nb">O3 经 API 建删 Pod；镜像来自 Harbor</div>
+    </div>
+
+  <svg id="overlay" viewBox="0 0 2560 1600"><defs>
+<marker id="mc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M 0 0 L 10 5 L 0 10 z" fill="#2DD4BF"/></marker>
+<marker id="mg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M 0 0 L 10 5 L 0 10 z" fill="#9AA7B8"/></marker>
+<marker id="mw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M 0 0 L 10 5 L 0 10 z" fill="#FFFFFF"/></marker>
+<marker id="mp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M 0 0 L 10 5 L 0 10 z" fill="#A78BFA"/></marker>
+<marker id="mb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M 0 0 L 10 5 L 0 10 z" fill="#4E86C6"/></marker>
+<marker id="my" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+  <path d="M 0 0 L 10 5 L 0 10 z" fill="#FFD400"/></marker>
+</defs>
+<path d="M 436.0 200.0 L 436.0 176.0 L 1248.0 176.0 L 1248.0 200.0" fill="none" stroke="#2DD4BF" stroke-width="3" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="749.6" y="161.0" width="184.7" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="842.0" y="182.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A1 · HTTP（REST）+ SSE</text>
+<path d="M 1248.0 200.0 L 1248.0 160.0 L 2060.0 160.0 L 2060.0 200.0" fill="none" stroke="#4E86C6" stroke-width="3" marker-end="url(#mb)" marker-start="url(#mb)" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1586.4" y="153.0" width="135.2" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="1654.0" y="174.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A16 · MongoDB 驱动</text>
+<path d="M 1248.0 302.0 L 1248.0 340.0 L 1352.0 340.0 L 1352.0 402.0" fill="none" stroke="#2DD4BF" stroke-width="3" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1352.0" cy="402.0" r="5" fill="#2DD4BF" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="1111.8" y="323.0" width="376.4" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="1300.0" y="344.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A2 · HTTP POST /v1/chat/completions + SSE</text>
+<path d="M 1352.0 402.0 L 1352.0 384.0 L 1816.0 384.0 L 1816.0 402.0" fill="none" stroke="#2DD4BF" stroke-width="3" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1445.3" y="363.0" width="277.4" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="1584.0" y="384.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A3 · 进程内（桌面）/ HTTP（集群）</text>
+<path d="M 1816.0 402.0 L 1816.0 384.0 L 2280.0 384.0 L 2280.0 402.0" fill="none" stroke="#2DD4BF" stroke-width="3" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1879.6" y="363.0" width="336.8" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="2048.0" y="384.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A4 · HTTP allocate / release / status</text>
+<path d="M 2280.0 474.0 L 2280.0 566.0 L 1816.0 566.0 L 1816.0 474.0" fill="none" stroke="#2DD4BF" stroke-width="3" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1924.2" y="583.0" width="247.7" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="2048.0" y="604.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A5 · Pod Service / Endpoints</text>
+<path d="M 1592.0 438.0 L 1560.0 438.0 L 1560.0 572.0 L 384.0 572.0 L 384.0 614.0" fill="none" stroke="#FFD400" stroke-width="5" marker-end="url(#my)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="384.0" cy="614.0" r="5" fill="#FFD400" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="625.5" y="587.0" width="749.0" height="26" rx="15" fill="#12305C" stroke="#FFD400" stroke-width="2"/>
+<text x="1000.0" y="606.0" text-anchor="middle" font-size="18" fill="#FFD400" font-family="Microsoft YaHei">A6 · 5 项交付：task 字符串 / sessionId / cwd / agentPreset / home 路径 + 凭据路径</text>
+<path d="M 689.0 480.0 L 904.0 480.0 L 904.0 576.0 L 28.0 576.0 L 28.0 914.0 L 1330.0 914.0" fill="none" stroke="#9AA7B8" stroke-width="3" marker-end="url(#mg)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1330.0" cy="914.0" r="5" fill="#9AA7B8" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="4.0" y="619.5" width="32" height="200.9" rx="16" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="20.0" y="720.0" text-anchor="middle" dominant-baseline="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei" transform="rotate(-90 20.0 720.0)">A7 · 文件写入 + chokidar</text>
+<path d="M 689.0 480.0 L 924.0 480.0 L 924.0 574.0 L 52.0 574.0 L 52.0 934.0 L 1330.0 914.0" fill="none" stroke="#9AA7B8" stroke-width="3" marker-end="url(#mg)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1330.0" cy="914.0" r="5" fill="#9AA7B8" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="40.0" y="697.4" width="32" height="125.3" rx="16" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="56.0" y="760.0" text-anchor="middle" dominant-baseline="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei" transform="rotate(-90 56.0 760.0)">A8 · 文件 + pnpm</text>
+<path d="M 2280.0 474.0 L 2280.0 576.0 L 2500.0 576.0 L 2500.0 1056.0 L 2298.0 1056.0 L 2298.0 1064.0" fill="none" stroke="#A78BFA" stroke-width="3" marker-end="url(#mp)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="2298.0" cy="1064.0" r="5" fill="#A78BFA" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="2484.0" y="612.6" width="32" height="174.8" rx="16" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="2500.0" y="700.0" text-anchor="middle" dominant-baseline="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei" transform="rotate(-90 2500.0 700.0)">A9 · K8s API（HTTPS）</text>
+<path d="M 1352.0 558.0 L 1352.0 570.0 L 340.0 570.0 L 340.0 1070.0 L 662.0 1070.0 L 662.0 1064.0" fill="none" stroke="#2DD4BF" stroke-width="3" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="662.0" cy="1064.0" r="5" fill="#2DD4BF" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="76.0" y="735.5" width="32" height="128.9" rx="16" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="92.0" y="800.0" text-anchor="middle" dominant-baseline="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei" transform="rotate(-90 92.0 800.0)">A10 · HTTP + JSON</text>
+<path d="M 1596.0 792.0 L 1556.0 650.0 L 1180.0 650.0 L 1352.0 558.0" fill="none" stroke="#2DD4BF" stroke-width="3" stroke-dasharray="10 7" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1158.2" y="625.0" width="283.7" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="1300.0" y="646.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A11 · HTTP + JSON（ScopeContext）</text>
+<path d="M 2209.5 872.0 L 2169.0 632.0 L 1420.0 632.0 L 1352.0 558.0" fill="none" stroke="#2DD4BF" stroke-width="3" stroke-dasharray="10 7" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M 2280.0 558.0 L 2280.0 976.0 L 340.0 976.0 L 340.0 1070.0 L 448.0 1070.0 L 448.0 1116.0" fill="none" stroke="#2DD4BF" stroke-width="3" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="448.0" cy="1116.0" r="5" fill="#2DD4BF" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="2070.2" y="956.0" width="59.6" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="2100.0" y="977.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A12 · HTTP</text>
+<path d="M 2209.5 872.0 L 2169.0 976.0 L 340.0 976.0 L 340.0 1070.0 L 662.0 1070.0 L 662.0 1064.0" fill="none" stroke="#2DD4BF" stroke-width="3" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="662.0" cy="1064.0" r="5" fill="#2DD4BF" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="1328.5" y="956.0" width="343.1" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="1500.0" y="977.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A13 · JSON-RPC 2.0 over HTTP/SSE（MCP）</text>
+<path d="M 1816.0 558.0 L 1816.0 612.0 L 2470.0 612.0 L 2470.0 914.0 L 1903.0 914.0" fill="none" stroke="#9AA7B8" stroke-width="3" marker-end="url(#mg)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1903.0" cy="914.0" r="5" fill="#9AA7B8" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="2454.0" y="607.6" width="32" height="184.7" rx="16" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="2470.0" y="700.0" text-anchor="middle" dominant-baseline="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei" transform="rotate(-90 2470.0 700.0)">A14 · 文件 + CLI + HTTP</text>
+<path d="M 1850.0 558.0 L 1850.0 624.0 L 2440.0 624.0 L 2440.0 1056.0 L 1066.0 1056.0 L 1066.0 1064.0" fill="none" stroke="#9AA7B8" stroke-width="3" marker-end="url(#mg)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1066.0" cy="1064.0" r="5" fill="#9AA7B8" stroke="#0B1F3A" stroke-width="1.5"/>
+<path d="M 1880.0 558.0 L 1880.0 636.0 L 2410.0 636.0 L 2410.0 1056.0 L 1470.0 1056.0 L 1470.0 1064.0" fill="none" stroke="#9AA7B8" stroke-width="3" marker-end="url(#mg)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1470.0" cy="1064.0" r="5" fill="#9AA7B8" stroke="#0B1F3A" stroke-width="1.5"/>
+<path d="M 430.5 872.0 L 390.0 976.0 L 1874.0 976.0 L 1874.0 1064.0" fill="none" stroke="#2DD4BF" stroke-width="3" marker-end="url(#mc)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1874.0" cy="1064.0" r="5" fill="#2DD4BF" stroke="#0B1F3A" stroke-width="1.5"/>
+<rect x="625.6" y="956.0" width="148.7" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="700.0" y="977.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A15 · HTTP(S) + SSE</text>
+<path d="M 430.5 948.0 L 390.0 964.0 L 2169.0 964.0 L 2209.5 948.0" fill="none" stroke="#9AA7B8" stroke-width="3" marker-end="url(#mg)"  stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1057.2" y="949.0" width="85.7" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="1100.0" y="970.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A17 · 文件 IO</text>
+<path d="M 1576.0 948.0 L 1616.5 948.0" fill="none" stroke="#9AA7B8" stroke-width="3" marker-end="url(#mg)"  stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1616.5" cy="948.0" r="5" fill="#9AA7B8" stroke="#0B1F3A" stroke-width="1.5"/>
+<path d="M 840.0 692.0 L 800.0 694.0 L 384.0 694.0 L 494.0 700.0" fill="none" stroke="#FFFFFF" stroke-width="3" marker-end="url(#mw)" marker-start="url(#mw)" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="1062.0" y="655.0" width="236.0" height="30" rx="15" fill="#0F2A4E" stroke="#3C6FA8" stroke-width="1.5"/>
+<text x="1180.0" y="676.0" text-anchor="middle" font-size="18" fill="#FFFFFF" font-family="Microsoft YaHei">A18 · 进程内函数调用（非网络）</text>
+<path d="M 384.0 694.0 L 1040.0 694.0 L 1080.0 700.0" fill="none" stroke="#FFFFFF" stroke-width="3" marker-end="url(#mw)" marker-start="url(#mw)" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M 1040.0 694.0 L 1556.0 694.0 L 1596.0 700.0" fill="none" stroke="#FFFFFF" stroke-width="3" marker-end="url(#mw)" marker-start="url(#mw)" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="1580" y="580" text-anchor="start" font-size="18" font-weight="bold" fill="#FFD400" font-family="Microsoft YaHei">uid 不出 L2</text></svg>
+
+  <!-- 双入口注记条：置于叠加层之后，不透明底盖住穿过的走线；单行短注，不与卡片同高 -->
+  <div class="note-bar" style="left:48px;top:1012px;width:2464px;height:30px">
+    <div class="note-body" style="margin:0;font-size:13px;line-height:1.2;white-space:nowrap">双入口写 node_modules（必须串行化）：入口一 plugin-manager 自助装插件、hmr 重组不重启；入口二 L2 平台侧物化（首次开通 / 批量下发 / 版本回滚 / 离线导入 / 白名单拒绝），须在引擎启动前完成；同一份 node_modules，下发时引擎不得在写，自助时平台侧不得介入。</div>
+  </div>
+
+  <!-- 左下角图例 -->
+  <div class="panel" style="left:24px;top:1186px;width:420px;height:390px;padding:16px 22px">
+    <div class="panel-title">图例</div>
+    <div class="legend-row"><svg width="46" height="10"><line x1="0" y1="5" x2="46" y2="5" stroke="#FFFFFF" stroke-width="3"/></svg>实线：已接线且有契约</div>
+    <div class="legend-row"><svg width="46" height="10"><line x1="0" y1="5" x2="46" y2="5" stroke="#FFFFFF" stroke-width="3" stroke-dasharray="10 7"/></svg>虚线：口径已定但接线未完成（A11 为唯一虚线）</div>
+    <div class="legend-row"><div class="swatch" style="border-top:3px solid #2DD4BF"></div>HTTP + SSE / JSON</div>
+    <div class="legend-row"><div class="swatch" style="border-top:3px solid #9AA7B8"></div>文件 / CLI</div>
+    <div class="legend-row"><div class="swatch" style="border-top:3px solid #FFFFFF"></div>进程内函数调用</div>
+    <div class="legend-row"><div class="swatch" style="border-top:3px solid #A78BFA"></div>K8s API</div>
+    <div class="legend-row"><div class="swatch" style="border-top:3px solid #4E86C6"></div>数据库驱动</div>
+    <div class="legend-row"><div class="swatch" style="border-top:3px solid #FFD400"></div>黄色主箭头：L2 → L3 交付边界</div>
+  </div>
+
+  <!-- 引擎边界面板（黄色框线） -->
+  <div class="panel" style="left:468px;top:1186px;width:1300px;height:390px;padding:16px 24px;border:2px solid #FFD400">
+    <div class="panel-title">引擎边界</div>
+    <div class="bitem">① 引擎不认识“用户”：只认识一个 home 目录 + 一份凭据文件 + 一个 cwd + 一个 task；uid→home 的映射是 L2 的事。</div><div class="bitem">② L2 → L3 只交付 5 项：task 字符串、sessionId、cwd、agentPreset、home 路径 + 凭据路径。</div><div class="bitem">③ 上下文由引擎自己长出来（派生消息序列 / 拼 system prompt / 压缩 / 调工具）；L2 若自己拼好上下文再喂进去，会绕过 system-prompt 插件与全部 agent/pre-step 钩子。</div><div class="bitem">④ 实例化边界是 home，不是用户：一个 home 同时只能被一个进程打开（SQLite 锁 / 凭据单文件 / workspaceRoot 均进程级）。</div><div class="bitem">⑤ 引擎内存态易失、持久态全在 home；任意挂同一 home 的实例都能接管该 home 的会话（JSONL 冷恢复）→ Pod 是 home 的无状态外壳。</div><div class="bitem">⑥ 集群 Pod 内挂载路径必须全局统一（realpath 是 workspace 唯一键）。</div>
+    <div class="bitem" style="color:#FFD400;font-weight:bold;margin-top:6px">层界判据：必须在引擎启动之前完成的，归 L2；必须在推理过程中完成的，归 L3；需要跨实例全局视图的，归 L2。</div>
+  </div>
+
+  <!-- 右下角桌面形态短链路 -->
+  <div class="panel" style="left:1792px;top:1186px;width:744px;height:390px;padding:16px 22px">
+    <div class="panel-title">桌面形态：无 Pod，编排与引擎同机，home 退化为本地目录</div>
+    <div style="display:flex;align-items:center;gap:16px;margin-top:30px">
+      <div class="desk-box" style="width:150px;height:110px">门户<br>（L1）</div>
+      <div style="color:#FFFFFF;font-size:24px">→</div>
+      <div class="desk-box" style="width:190px;height:110px">编排<br>（L2，进程内）</div>
+      <div style="color:#FFFFFF;font-size:24px">→</div>
+      <div class="desk-box" style="width:150px;height:110px">引擎进程<br>（L3）</div>
+      <div style="color:#FFFFFF;font-size:24px">→</div>
+      <div class="desk-box" style="width:150px;height:110px">本地目录<br>（home / cwd）</div>
+    </div>
+  </div>
+
+</div></body></html>

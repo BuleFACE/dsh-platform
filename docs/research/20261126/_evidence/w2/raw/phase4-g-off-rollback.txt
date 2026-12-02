@@ -1,0 +1,99 @@
+===== repo2_batch_on_fullheader | exit_code=0 | 0.08s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo2.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation": "upload", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+{"objects":[{"oid":"1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18","size":2048,"actions":{"upload":{"href":"http://192.168.66.10:30083/admin/lfs-demo2.git/info/lfs/objects/1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18/2048","header":{"Authorization":"Basic YWRtaW46ZjU1ODAzZWExZmM5YmJmNWZiZmI1ZTQwOTEyYTg1NzU2NzA5NjQ4ZA==","Transfer-Encoding":"chunked"}},"verify":{"href":"http://192.168.66.10:30083/admin/lfs-demo2.git/info/lfs/verify","header":{"Accept":"application/vnd.git-lfs+json;q=0.9, */*;q=0.8","Authorization":"Basic YWRtaW46ZjU1ODAzZWExZmM5YmJmNWZiZmI1ZTQwOTEyYTg1NzU2NzA5NjQ4ZA=="}}}}]}
+HTTP_CODE=200
+
+===== patch_explicit_off | exit_code=0 | 0.13s =====
+$ kubectl patch sts gitea -n gitea --type strategic -p '{"spec": {"template": {"spec": {"containers": [{"name": "gitea", "env": [{"name": "GITEA__database__DB_TYPE", "value": "postgres"}, {"name": "GITEA__database__HOST", "value": "gitea-postgres.gitea.svc.cluster.local"}, {"name": "GITEA__database__NAME", "value": "gitea"}, {"name": "GITEA__database__USER", "value": "gitea"}, {"name": "GITEA__database__PASSWD", "valueFrom": {"secretKeyRef": {"key": "POSTGRES_PASSWORD", "name": "gitea-secret"}}}, {"name": "GITEA__server__DOMAIN", "value": "192.168.66.10"}, {"name": "GITEA__server__ROOT_URL", "value": "http://192.168.66.10:30083/"}, {"name": "GITEA__server__DISABLE_SSH", "value": "true"}, {"name": "GITEA__server__START_SSH_SERVER", "value": "false"}, {"name": "GITEA__server__SSH_PORT", "value": "22"}, {"name": "GITEA__actions__ENABLED", "value": "false"}, {"name": "GITEA__service__DISABLE_REGISTRATION", "value": "true"}, {"name": "GITEA__service__REQUIRE_SIGNIN_VIEW", "value": "true"}, {"name": "GITEA__repository__DEFAULT_PRIVATE", "value": "private"}, {"name": "GITEA__security__INSTALL_LOCK", "value": "true"}, {"name": "GITEA__security__SECRET_KEY", "valueFrom": {"secretKeyRef": {"key": "SECRET_KEY", "name": "gitea-secret"}}}, {"name": "GITEA__security__INTERNAL_TOKEN", "valueFrom": {"secretKeyRef": {"key": "INTERNAL_TOKEN", "name": "gitea-secret"}}}, {"name": "TZ", "value": "Asia/Shanghai"}, {"name": "GITEA__lfs__ENABLED", "value": "true"}, {"name": "GITEA__server__LFS_START_SERVER", "value": "false"}]}]}}}}' 2>&1
+[stdout]
+statefulset.apps/gitea patched
+
+===== patch_explicit_off_wait | exit_code=0 | 25.46s =====
+$ for i in $(seq 1 36); do rd=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.containerStatuses[0].ready}' 2>/dev/null); if [ "$rd" = "true" ]; then exit 0; fi; sleep 5; done; exit 1
+
+===== appini_off | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'grep -n -i -E "lfs|jwt" /data/gitea/conf/app.ini'
+[stdout]
+24:LFS_START_SERVER = false
+26:LFS_JWT_SECRET = Q4Rw0aWZXiCd6SdQYyJ8Cwn8I1Gq8Nt2GKFOM_GmLX4
+64:[lfs]
+65:PATH = /data/git/lfs
+75:JWT_SECRET = 9lFh9vZGcF-z9TALuDvzRajIyjWLwYoGK4ixGDYZBIU
+
+===== batch_off_lfs-demo | exit_code=0 | 0.06s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation": "upload", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+Not Found
+
+HTTP_CODE=404
+
+===== batch_off_lfs-demo2 | exit_code=0 | 0.06s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo2.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation": "upload", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+Not Found
+
+HTTP_CODE=404
+
+===== push_off | exit_code=0 | 0.1s =====
+$ cd ~/lfs-demo && git push origin main 2>&1
+[stdout]
+Everything up-to-date
+
+===== objects_retained_off | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'find /data/git/lfs -type f 2>&1; ls -la /data/git/lfs 2>&1'
+[stdout]
+/data/git/lfs/1f/89/bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18
+total 16
+drwxr-xr-x    4 git      git           4096 Nov 27 10:29 .
+drwxr-xr-x    5 git      git           4096 Nov 27 10:29 ..
+drwxr-xr-x    3 git      git           4096 Nov 27 10:29 1f
+drwxr-xr-x    2 git      git           4096 Nov 27 10:29 tmp
+
+===== logs_off | exit_code=0 | 0.12s =====
+$ kubectl logs -n gitea gitea-0 --tail=120 2>&1 | grep -i -E 'lfs server|lfs storage|LFS server' || echo '(no LFS startup log)'
+[stdout]
+(no LFS startup log)
+
+===== patch_rollback_default | exit_code=0 | 0.12s =====
+$ kubectl patch sts gitea -n gitea --type strategic -p '{"spec": {"template": {"spec": {"containers": [{"name": "gitea", "env": [{"name": "GITEA__database__DB_TYPE", "value": "postgres"}, {"name": "GITEA__database__HOST", "value": "gitea-postgres.gitea.svc.cluster.local"}, {"name": "GITEA__database__NAME", "value": "gitea"}, {"name": "GITEA__database__USER", "value": "gitea"}, {"name": "GITEA__database__PASSWD", "valueFrom": {"secretKeyRef": {"key": "POSTGRES_PASSWORD", "name": "gitea-secret"}}}, {"name": "GITEA__server__DOMAIN", "value": "192.168.66.10"}, {"name": "GITEA__server__ROOT_URL", "value": "http://192.168.66.10:30083/"}, {"name": "GITEA__server__DISABLE_SSH", "value": "true"}, {"name": "GITEA__server__START_SSH_SERVER", "value": "false"}, {"name": "GITEA__server__SSH_PORT", "value": "22"}, {"name": "GITEA__actions__ENABLED", "value": "false"}, {"name": "GITEA__service__DISABLE_REGISTRATION", "value": "true"}, {"name": "GITEA__service__REQUIRE_SIGNIN_VIEW", "value": "true"}, {"name": "GITEA__repository__DEFAULT_PRIVATE", "value": "private"}, {"name": "GITEA__security__INSTALL_LOCK", "value": "true"}, {"name": "GITEA__security__SECRET_KEY", "valueFrom": {"secretKeyRef": {"key": "SECRET_KEY", "name": "gitea-secret"}}}, {"name": "GITEA__security__INTERNAL_TOKEN", "valueFrom": {"secretKeyRef": {"key": "INTERNAL_TOKEN", "name": "gitea-secret"}}}, {"name": "TZ", "value": "Asia/Shanghai"}, {"name": "GITEA__lfs__ENABLED", "value": "true"}]}]}}}}' 2>&1
+[stdout]
+statefulset.apps/gitea patched (no change)
+
+===== patch_rollback_default_wait | exit_code=0 | 25.46s =====
+$ for i in $(seq 1 36); do rd=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.containerStatuses[0].ready}' 2>/dev/null); if [ "$rd" = "true" ]; then exit 0; fi; sleep 5; done; exit 1
+
+===== appini_rollback | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'grep -n -i -E "lfs|jwt" /data/gitea/conf/app.ini'
+[stdout]
+24:LFS_START_SERVER = false
+26:LFS_JWT_SECRET = Q4Rw0aWZXiCd6SdQYyJ8Cwn8I1Gq8Nt2GKFOM_GmLX4
+64:[lfs]
+65:PATH = /data/git/lfs
+75:JWT_SECRET = 9lFh9vZGcF-z9TALuDvzRajIyjWLwYoGK4ixGDYZBIU
+
+===== batch_rollback_lfs-demo | exit_code=0 | 0.06s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation": "upload", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+Not Found
+
+HTTP_CODE=404
+
+===== batch_rollback_lfs-demo2 | exit_code=0 | 0.06s =====
+$ curl -s -w '\nHTTP_CODE=%{http_code}\n' -u 'admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d' -X POST 'http://192.168.66.10:30083/admin/lfs-demo2.git/info/lfs/objects/batch' -H 'Content-Type: application/vnd.git-lfs+json' -H 'Accept: application/vnd.git-lfs+json' -d '{"operation": "upload", "transfers": ["basic"], "objects": [{"oid": "1f89bec29e40aa1cc28e0d59b355e5575d73bfe246edf38aad5fc9f7e801ca18", "size": 2048}]}'
+[stdout]
+Not Found
+
+HTTP_CODE=404
+
+===== container_env_rollback | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- env | grep -i lfs || echo '(no LFS env in container)'
+[stdout]
+GITEA__lfs__ENABLED=true
+GITEA__server__LFS_START_SERVER=false
+
+===== sts_env_final | exit_code=0 | 0.11s =====
+$ kubectl get sts gitea -n gitea -o json | python3 -c "import json,sys;d=json.load(sys.stdin);print([e['name'] for e in d['spec']['template']['spec']['containers'][0]['env']])"
+[stdout]
+['GITEA__database__DB_TYPE', 'GITEA__database__HOST', 'GITEA__database__NAME', 'GITEA__database__USER', 'GITEA__database__PASSWD', 'GITEA__server__DOMAIN', 'GITEA__server__ROOT_URL', 'GITEA__server__DISABLE_SSH', 'GITEA__server__START_SSH_SERVER', 'GITEA__server__SSH_PORT', 'GITEA__actions__ENABLED', 'GITEA__service__DISABLE_REGISTRATION', 'GITEA__service__REQUIRE_SIGNIN_VIEW', 'GITEA__repository__DEFAULT_PRIVATE', 'GITEA__security__INSTALL_LOCK', 'GITEA__security__SECRET_KEY', 'GITEA__security__INTERNAL_TOKEN', 'TZ', 'GITEA__lfs__ENABLED', 'GITEA__server__LFS_START_SERVER']
+

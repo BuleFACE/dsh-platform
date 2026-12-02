@@ -1,0 +1,108 @@
+===== describe_pod | exit_code=0 | 0.11s =====
+$ kubectl describe pod gitea-0 -n gitea 2>&1 | tail -n 40
+[stdout]
+      GITEA__server__START_SSH_SERVER:       false
+      GITEA__server__SSH_PORT:               22
+      GITEA__actions__ENABLED:               false
+      GITEA__service__DISABLE_REGISTRATION:  true
+      GITEA__service__REQUIRE_SIGNIN_VIEW:   true
+      GITEA__repository__DEFAULT_PRIVATE:    private
+      GITEA__installation__INSTALL_LOCK:     true
+      GITEA__security__SECRET_KEY:           <set to the key 'SECRET_KEY' in secret 'gitea-secret'>      Optional: false
+      GITEA__security__INTERNAL_TOKEN:       <set to the key 'INTERNAL_TOKEN' in secret 'gitea-secret'>  Optional: false
+      TZ:                                    Asia/Shanghai
+    Mounts:
+      /data from data (rw)
+      /var/run/secrets/kubernetes.io/serviceaccount from kube-api-access-lpfsq (ro)
+Conditions:
+  Type           Status
+  PodScheduled   False 
+Volumes:
+  gitea-data:
+    Type:       PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)
+    ClaimName:  gitea-data-gitea-0
+    ReadOnly:   false
+  data:
+    Type:       PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)
+    ClaimName:  gitea-data
+    ReadOnly:   false
+  kube-api-access-lpfsq:
+    Type:                    Projected (a volume that contains injected data from multiple sources)
+    TokenExpirationSeconds:  3607
+    ConfigMapName:           kube-root-ca.crt
+    Optional:                false
+    DownwardAPI:             true
+QoS Class:                   Burstable
+Node-Selectors:              <none>
+Tolerations:                 node.kubernetes.io/not-ready:NoExecute op=Exists for 300s
+                             node.kubernetes.io/unreachable:NoExecute op=Exists for 300s
+Events:
+  Type     Reason            Age    From               Message
+  ----     ------            ----   ----               -------
+  Warning  FailedScheduling  7m24s  default-scheduler  0/1 nodes are available: persistentvolumeclaim "gitea-data" not found. not found
+  Warning  FailedScheduling  118s   default-scheduler  0/1 nodes are available: persistentvolumeclaim "gitea-data" not found. not found
+
+===== describe_pvc | exit_code=0 | 0.12s =====
+$ kubectl describe pvc gitea-data-gitea-0 -n gitea 2>&1 | tail -n 25
+[stdout]
+Name:          gitea-data-gitea-0
+Namespace:     gitea
+StorageClass:  local-path
+Status:        Pending
+Volume:        
+Labels:        app=gitea
+Annotations:   <none>
+Finalizers:    [kubernetes.io/pvc-protection]
+Capacity:      
+Access Modes:  
+VolumeMode:    Filesystem
+Used By:       gitea-0
+Events:
+  Type    Reason                Age                   From                         Message
+  ----    ------                ----                  ----                         -------
+  Normal  WaitForFirstConsumer  7m25s                 persistentvolume-controller  waiting for first consumer to be created before binding
+  Normal  WaitForPodScheduled   73s (x25 over 7m13s)  persistentvolume-controller  waiting for pod gitea-0 to be scheduled
+
+===== sts_yaml_check | exit_code=0 | 0.12s =====
+$ kubectl get sts gitea -n gitea -o yaml 2>&1 | grep -A 12 'volumeClaimTemplates\|volumeMounts'
+[stdout]
+      {"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"annotations":{},"labels":{"app":"gitea"},"name":"gitea","namespace":"gitea"},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"gitea"}},"serviceName":"gitea","template":{"metadata":{"labels":{"app":"gitea"}},"spec":{"containers":[{"env":[{"name":"GITEA__database__DB_TYPE","value":"postgres"},{"name":"GITEA__database__HOST","value":"gitea-postgres.gitea.svc.cluster.local"},{"name":"GITEA__database__NAME","value":"gitea"},{"name":"GITEA__database__USER","value":"gitea"},{"name":"GITEA__database__PASSWD","valueFrom":{"secretKeyRef":{"key":"POSTGRES_PASSWORD","name":"gitea-secret"}}},{"name":"GITEA__server__DOMAIN","value":"192.168.66.10"},{"name":"GITEA__server__ROOT_URL","value":"http://192.168.66.10:30083/"},{"name":"GITEA__server__DISABLE_SSH","value":"true"},{"name":"GITEA__server__START_SSH_SERVER","value":"false"},{"name":"GITEA__server__SSH_PORT","value":"22"},{"name":"GITEA__actions__ENABLED","value":"false"},{"name":"GITEA__service__DISABLE_REGISTRATION","value":"true"},{"name":"GITEA__service__REQUIRE_SIGNIN_VIEW","value":"true"},{"name":"GITEA__repository__DEFAULT_PRIVATE","value":"private"},{"name":"GITEA__installation__INSTALL_LOCK","value":"true"},{"name":"GITEA__security__SECRET_KEY","valueFrom":{"secretKeyRef":{"key":"SECRET_KEY","name":"gitea-secret"}}},{"name":"GITEA__security__INTERNAL_TOKEN","valueFrom":{"secretKeyRef":{"key":"INTERNAL_TOKEN","name":"gitea-secret"}}},{"name":"TZ","value":"Asia/Shanghai"}],"image":"gitea/gitea:28.4.0","livenessProbe":{"httpGet":{"path":"/user/login","port":3000},"initialDelaySeconds":30,"periodSeconds":20},"name":"gitea","ports":[{"containerPort":3000,"name":"http"}],"readinessProbe":{"httpGet":{"path":"/user/login","port":3000},"initialDelaySeconds":15,"periodSeconds":10},"resources":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"100m","memory":"256Mi"}},"volumeMounts":[{"mountPath":"/data","name":"gitea-data"}]}]}},"volumeClaimTemplates":[{"metadata":{"name":"gitea-data"},"spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"5Gi"}},"storageClassName":"local-path"}}]}}
+  creationTimestamp: "2026-11-27T10:08:52Z"
+  generation: 2
+  labels:
+    app: gitea
+  name: gitea
+  namespace: gitea
+  resourceVersion: "1800430"
+  uid: 7be41cc4-82e3-4772-b3ea-652e566e9169
+spec:
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+--
+        volumeMounts:
+        - mountPath: /data
+          name: gitea-data
+      dnsPolicy: ClusterFirst
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      terminationGracePeriodSeconds: 30
+  updateStrategy:
+    rollingUpdate:
+      partition: 0
+    type: RollingUpdate
+  volumeClaimTemplates:
+  - apiVersion: v1
+    kind: PersistentVolumeClaim
+    metadata:
+      name: gitea-data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 5Gi
+      storageClassName: local-path
+      volumeMode: Filesystem
+

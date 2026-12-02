@@ -764,6 +764,192 @@ C:\Windows\System32\curl.exe -H "X-Internal-Token: $BRIDGE_INTERNAL_TOKEN" `
 
 **【单测】** bind 校验链 403 `FORBIDDEN_TOOL` / 403 `FORBIDDEN_POLICY` / 404 `SESSION_NOT_FOUND` / 409 `SESSION_BUSY` / 401 覆盖见 `packages/engine-bridge/src/bind.http.test.ts`。
 
+### 3.10 产物归档：桥 → platform-core 内部端点（出站）
+
+源码：`packages/platform-core/src/archive/archive.controller.ts`、`workspace-archive.service.ts`、`archive.types.ts`；桥侧出站实现 `packages/engine-bridge/src/archive/http-archive-hook.ts`、`bridge-archivist.ts`。环境变量与部署口径见 `docs/workspace-archive-chain.md` §2。
+
+> 边界：本组端点挂在 `/internal/workspace` 下，`internal/(.*)` 已排除在全局前缀之外（`platform-core/src/main.ts`），**仅供平台内部链路调用，不进对外 OpenAI 兼容契约**；生产部署必须由网络策略隔离，不挂公网网关。
+
+#### 3.10.1 鉴权与通用规则
+
+- 所有端点校验请求头 `x-internal-token`；配置内部令牌为空（local 占位）时放行，非 local 环境 fail-closed。
+- 缺头 / 空头 / 错值一律 **401**；比较为常量时间比较。
+- 请求 / 响应 `application/json`；产物载荷经 `dataBase64`（Base64）传输。
+- `sessionId` 合法字符集：`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`（与桥 / 调度器既有口径一致）；`checksum` 为 `/^[a-f0-9]{64}$/`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/internal/workspace/archive` | 触发一次整包归档（同步执行；桥侧 turn 末异步调用） |
+| POST | `/internal/workspace/restore` | 恢复指定 / 最新完整代工作区 |
+| POST | `/internal/workspace/artifacts` | 上传单个产物（Base64，内容寻址去重） |
+| GET | `/internal/workspace/artifacts/:sessionId` | 列出会话产物元数据（不含载荷字节） |
+| GET | `/internal/workspace/artifacts/:sessionId/:checksum` | 按内容寻址下载产物字节；不存在 **404** |
+
+#### 3.10.2 `POST /internal/workspace/archive`
+
+**请求体**：
+
+```json
+{ "sessionId": "session-xxxx" }
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `sessionId` | 是 | 非空字符串；空 / 缺省 **400**「sessionId 必填」；字符集非法 **400**「sessionId 非法」 |
+
+**响应 200**（`ArchiveResult`）：
+
+```json
+{
+  "sessionId": "session-xxxx",
+  "generation": 3,
+  "mode": "full",
+  "checksum": "<sha256 hex>",
+  "files": [ { "path": "out/report.md", "namespace": "workspace", "size": 71 } ],
+  "rawBytes": 2048,
+  "archiveBytes": 512,
+  "status": "ok"
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `generation` | 代次号，从 1 起递增；同一 sessionId 单调不减 |
+| `mode` | `full` 全量工作区 + 会话状态；`partial-out-only` 超归档字节上限时仅打包 `out/` |
+| `checksum` | 归档载荷（tar.zst）sha256 hex；restore 前校验，不一致判该代损坏 |
+| `files[]` | 归档内条目：`path`（POSIX 相对路径）、`namespace`（`workspace` / `session-state`）、`size` |
+| `rawBytes` / `archiveBytes` | 打包前原始总字节 / 压缩后载荷字节 |
+| `status` | `idle` ｜ `ok` ｜ `failing`；最近一次归档 / 恢复失败置 `failing`，不阻塞 turn |
+
+#### 3.10.3 `POST /internal/workspace/restore`
+
+**请求体**：
+
+```json
+{ "sessionId": "session-xxxx", "generation": 3 }
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `sessionId` | 是 | 同 3.10.2 校验 |
+| `generation` | 否 | 正整数；缺省取最新完整代；非整数 / `<1` **400**「generation 必须为正整数」 |
+
+**响应 200**（`RestoreResult`）：
+
+```json
+{
+  "sessionId": "session-xxxx",
+  "restored": true,
+  "generation": 3,
+  "mode": "full",
+  "filesRestored": 12,
+  "fallbackUsed": false,
+  "message": "..."
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `restored` | 是否恢复成功；无可用完整代 / 全部完整代失败时为 `false` |
+| `generation` | 实际恢复的代次；未恢复为 `null` |
+| `filesRestored` | 还原条目数 |
+| `fallbackUsed` | 是否回退到上一完整代（目标代损坏 / 解压失败等） |
+| `message` | 失败 / 说明文本（可选） |
+
+> restore 只挑**完整代**（载荷 checksum 与清单 HMAC 摘要均可校验）；先写会话专属暂存目录、双向核对条目与尺寸，全部完整后原子替换目标工作区；中途失败不触碰目标目录。
+
+#### 3.10.4 `POST /internal/workspace/artifacts`
+
+**请求体**：
+
+```json
+{ "sessionId": "session-xxxx", "relPath": "out/report.md", "dataBase64": "<Base64 字节>" }
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `sessionId` | 是 | 非空；**400**「sessionId 必填」 |
+| `relPath` | 是 | 相对 cwd 的 POSIX 路径（如 `report.md`、`out/chart.png`），不带会话目录前缀；空 **400**「relPath 必填」 |
+| `dataBase64` | 是 | 文件字节的 Base64 编码；空 **400**「dataBase64 必填」 |
+
+**响应 200**（`ArchiveArtifactRef`）：
+
+```json
+{
+  "sessionId": "session-xxxx",
+  "ref": "file://.../<checksum>",
+  "checksum": "<sha256 hex>",
+  "size": 71,
+  "deduplicated": false
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `ref` | 稳定引用；本地实现为 `file://` 路径，MinIO 实现为 `s3://` 对象引用；同内容去重后引用不变 |
+| `checksum` | 内容 sha256 hex |
+| `size` | 原始字节数 |
+| `deduplicated` | `true` 表示命中既有内容条目（去重），未重复存储 |
+
+**去重语义**：按内容 sha256 寻址；同一会话内同内容不同 `relPath` 复用同一存储条目。桥侧在 Pod 生命周期内另维护会话维度 checksum 集合，命中本地集合或对端返回 `deduplicated=true` 均不再重复 POST。
+
+#### 3.10.5 `GET /internal/workspace/artifacts/:sessionId` 与 `:checksum`
+
+**清单响应 200**（`ArchiveArtifactMeta[]`，不含载荷字节）：
+
+```json
+[
+  { "relPath": "out/report.md", "checksum": "<sha256 hex>", "size": 71, "ref": "file://..." }
+]
+```
+
+- 无产物返回空列表；`sessionId` 字符集非法 **400**「sessionId 非法」。
+- 下载端点响应 `content-type: application/octet-stream`，带 `content-length` 与 `content-disposition`；`checksum` 非 64 位 hex **400**「sessionId 或 checksum 非法」；存储中不存在 **404**「产物不存在或已被清理」。
+
+#### 3.10.6 sessionId 别名解析（平台 sid ↔ 桥 sessionId，查询侧适配）
+
+- **双 id 事实**：桥归档落库使用桥侧 `sessionId`（`session-<uuid>`）；平台适配器注册表同时持有平台 sid（`s-xxxx`）与桥 sessionId（`engineRef = engineUrl#bridgeSessionId`）。两者**不是同一标识**。
+- **解析口径**：归档**读路径**（`listArtifacts` / `readArtifact`，门户清单 / 单文件 / ZIP 三者同源）收到平台 sid 时，先经 `sessionAliasResolver`（适配器 `lookupBridgeSessionId(platformSid)`）查注册表；命中且桥 id 不同 → 以桥 id 存取 ArchiveStore；未命中 → 回退原 sid（保持 local 形态兼容）。
+- **写路径不变**：`uploadArtifact` 保持桥 id 原名落库；桥侧归档键仍是桥 sessionId。平台解析只是查询侧适配，**桥侧行为与门户 `/workspace/*` 请求 / 响应契约不变**，不在桥侧加归档别名参数。
+- **注入方式**：`ArchiveServiceOptions.sessionAliasResolver` 为可选项；`archive.module.ts` 注入 `ENGINE_ADAPTER`，工厂内 duck-type 调用 `lookupBridgeSessionId`（适配器无此方法如 mock 时回退 `undefined`）；无循环依赖（EngineModule 不 import ArchiveModule）。
+- **缺口 C 关联**：注册表为内存态，platform-core Pod 重启后映射丢失，解析回退原 sid、清单为空；归档文件在 PVC 持久化不丢，按桥 sid 内部仍可取回。详见 `docs/workspace-archive-chain.md` §4.1。
+
+#### 3.10.7 桥侧出站口径（失败 / 超时 / 日志纪律）
+
+- **出站实现**：`HttpArchiveHook` 使用 Node 内置 `fetch`（无新增运行时依赖），`AbortController` 按 `DSH_ARCHIVE_TIMEOUT_MS`（缺省 8000ms）单次超时；非 2xx 抛 `HTTP <status>`，网络异常 / 超时归一为 `timeout/abort`。
+- **失败不上抛**：`archive()` / `uploadArtifact()` 异常在钩子内记脱敏 warn 后由 `BridgeArchivist` 兜底，状态置 `failing`，**绝不上抛到 runner / turn 结果**；单文件失败不中断其余文件；整包归档与产物上传两步相互独立。
+- **触发时机**：turn 开始 spawn 前 `beginTurn()` 建 cwd 基线；turn 结束（含进程 kill / 超时退出路径）fire-and-forget 调 `afterTurn()`：先归档，再 diff 上传增量产物。
+- **日志纪律**：只允许出现 `sessionId`、`relPath`、字节数、`checksum`、HTTP status；令牌明文、Base64 内容、文件内容片段均不进日志。
+- **未接线回落**：开关启用但缺地址 / 缺令牌 / 协议非法时，桥回落 `NOOP_ARCHIVE_HOOK`，启动打一行 warn（仅类别，不回显令牌）；配置键与默认值见 `docs/workspace-archive-chain.md` §2.1。
+
+#### 3.10.8 CLI 示例
+
+```powershell
+$BASE = 'http://127.0.0.1:3100'
+$PLATFORM_INTERNAL_TOKEN = '<从配置读取>'
+$headers = @{ 'x-internal-token' = $PLATFORM_INTERNAL_TOKEN; 'Content-Type' = 'application/json' }
+
+# 上传产物（dataBase64 由文件字节编码生成）
+Invoke-RestMethod -Uri "$BASE/internal/workspace/artifacts" -Method Post -Headers $headers `
+  -Body (@{ sessionId = 'session-xxxx'; relPath = 'out/report.md'; dataBase64 = '<Base64>' } | ConvertTo-Json)
+
+# 列出会话产物
+Invoke-RestMethod -Uri "$BASE/internal/workspace/artifacts/session-xxxx" -Headers @{ 'x-internal-token' = $PLATFORM_INTERNAL_TOKEN }
+```
+
+```powershell
+# curl 对照（按 checksum 下载）
+C:\Windows\System32\curl.exe -H "x-internal-token: $PLATFORM_INTERNAL_TOKEN" `
+  "$BASE/internal/workspace/artifacts/session-xxxx/<sha256 hex>" -o artifact.bin
+```
+
+#### 3.10.9 证据登记
+
+- **【实测】** 2026-11-25 测试 VM k3s：真实 turn 两产物（`report.md` 85B、`out/note.txt` 29B）经本族端点落盘；内部端点桥 sid / 平台 sid 清单均 200 两条，门户清单 / 单文件 / ZIP 四方 sha256 一致；证据 `_probe/workspace-archive/`（`e2e-portal-list.json`、`e2e-internal-list.json`、`e2e-internal-list-platformsid.json`、`e2e-download.json`、`sha256.txt`、`e2e-portal-zip.json`）。
+- **【单测】** 端点鉴权 / 入参校验 / 404、产物上传去重与清单、桥出站路径 / 请求体 / 令牌头 / 500 与超时失败口径 / 日志脱敏，见 `archive.controller.test.ts`、`http-archive-hook.test.ts`、`archivist-diff.test.ts`；别名解析命中 / 未命中回退 / list 与 download 同源见 `archive-alias.test.ts`。平台包主树 307 passed / 7 skipped、部署源 371 passed / 7 skipped（`unit-platform-core.log`）。
+- **【代码推导】** 整包归档代次管理、清单 HMAC 摘要、restore 暂存原子替换口径，依据 `workspace-archive.service.ts` 与 `archive.types.ts`。
+- **【已知缺口】** MinIO 后端路径未 live 验证；缺口 C（会话句柄 / 映射内存态，重启后丢失）尚未修复，见 §3.10.6 与链路文档 §4.1。
+
 ---
 
 ## 4. 契约④：桥 → dsh 子进程（headless）

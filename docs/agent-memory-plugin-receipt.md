@@ -4,7 +4,7 @@
 - 被测产物（as-built tgz，结论唯一依据）：`packages/dsh-plugin-agent-memory/dsh-dsh-plugin-agent-memory-0.1.2.tgz`（`@dsh/dsh-plugin-agent-memory@0.1.2`，37792 字节）
 - 验收线：E 线独立验收，不采信实现线自测结论；实现线单测仅作单元级旁证，不替代真实 loader e2e 判定。
 - 验收环境：测试 VM 192.168.66.10（Debian13，docker 26.1.5）；镜像 `192.168.66.10:30002/myapps/deepseek-harness:devtools-min-0.2.1-rc.3`，容器内 Node v24.22.1 / pnpm 12.15.0 / dsh 0.2.1-rc.3；本地 Windows Node v22.23.2；V10 `node:22-alpine` v22.23.5。未连接生产网 192.168.11.x；未改 VM 既有 Deployment/Pod/PVC；未改 `packages/` 源码与设计文档；未对仓库之外的 `dsh-api` 做任何写操作。
-- 证据根目录：`D:\DoubaoRepo\DSH产品化重构\_probe\plugin\verify\evidence\`
+- 证据根目录：`D:\DoubaoRepo\DSHAgent\_probe\plugin\verify\evidence\`
 - 验收脚本：`_probe\plugin\verify\`（`run_verify.py`、`verify_e2e_012.py`、`v1c_baseread_012.py`、`v6_baseline.py`、`v9_v10.py`、`scan_v8.py`；探针 `probe-pkg/`、`probe-mock-pkg/`；安装包内导出探针 `probe_installed_exports.mjs`）。
 
 ---
@@ -141,13 +141,13 @@ Memory Space 本轮未配置，只取得「tool 前置不满足 → 召回/写�
 
 ```powershell
 # 本地单测 / lint（Node v22）
-cd D:\DoubaoRepo\DSH产品化重构\packages\dsh-plugin-agent-memory
+cd D:\DoubaoRepo\DSHAgent\packages\dsh-plugin-agent-memory
 npx vitest run          # 期望 17 文件 103 例通过
 npx eslint --config eslint.config.mjs src tests --max-warnings=0   # 退出码 0
 
 # VM 验收（paramiko 脚本，自动连 192.168.66.10；被测 tgz 用环境变量覆盖）
-cd D:\DoubaoRepo\DSH产品化重构\_probe\plugin\verify
-$env:DSH_VERIFY_TGZ="D:\DoubaoRepo\DSH产品化重构\packages\dsh-plugin-agent-memory\dsh-dsh-plugin-agent-memory-0.1.2.tgz"
+cd D:\DoubaoRepo\DSHAgent\_probe\plugin\verify
+$env:DSH_VERIFY_TGZ="D:\DoubaoRepo\DSHAgent\packages\dsh-plugin-agent-memory\dsh-dsh-plugin-agent-memory-0.1.2.tgz"
 python scan_v8.py                 # V8 分层静态扫描 → evidence\v8-grep\
 python v9_v10.py                  # V9 --network none 离线安装 + V10 node:22-alpine
 python v1c_baseread_012.py        # base.yaml 默认值读取 A/B 对照

@@ -1,0 +1,14 @@
+# Gitea / Gitee 的 Issue 模板配置
+# blank_issues_enabled: false 表示必须选一个模板，不能提"空白 Issue"。
+# 如果觉得太严，改成 true；但小团队更容易漏信息，建议先保持 false 跑两周。
+
+blank_issues_enabled: false
+
+# 可选：在新建 Issue 页面右侧显示几个快捷链接。把 <...> 换成你自己的地址。
+# contact_links:
+#   - name: 协作规范（先看这个）
+#     url: https://<你的代码平台>/<组织>/<仓库>/src/branch/main/docs/协作规范.md
+#     about: 提 Issue 前先看 01-团队协作总规范 与 02-任务拆分与分发
+#   - name: 任务看板
+#     url: https://<你的代码平台>/<组织>/<仓库>/projects
+#     about: 任务状态以看板为准，不在聊天里口头认领

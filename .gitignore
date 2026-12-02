@@ -5,9 +5,17 @@ coverage/
 *.tsbuildinfo
 .pnpm-store/
 
-# 本地证据/探针输出，不入库
+# 本地证据 / 探针输出
 _probe/
+_inbox/
+.tmp/
 .tmp-vitest/
+.src-probe/
+.tmp-build-electron/
+
+# 日志
+logs/
+*.log
 
 # 环境与凭据：一律不提交（示例模板除外）
 .env
@@ -20,43 +28,26 @@ config/*.local.yaml
 secrets/
 **/secrets.yaml
 
-# LibreChat 二开源码（独立仓库 fork，体积大，不入本仓库）；
-# 仅保留二开必需的配置文件，便于复现与 Gitee 归档
+# 门户源码（独立仓库 librechat-dsh，体积大，不入本仓库）
+# 仅保留二开必需的配置文件，便于复现
 packages/portal/librechat/*
 !packages/portal/librechat/librechat.yaml
 !packages/portal/librechat/librechat.example.yaml
 
-# 日志
-logs/
-*.log
-
-# 本地临时目录（探针脚本、上传件、npm 缓存），不入库
-_inbox/
-.npm-cache/
-
-# 本地存档仓库（M2.6 段 1 本地实现；段 2 切 MinIO 后此目录不再产生）
+# 本机运行时 / 本地存档
+runtime/
 .archive-store/
 **/.archive-store/
+.npm-cache/
 
-# 本地临时（测试/探针）
-.tmp/
-
-# 本机便携运行时（从引擎镜像抽取的 dsh 发行物，不入库）
-runtime/
-
-# Phase0~2 历史文档与交付包副本（2026-12-02 已从版本库移除，仅本地留存）
-# 取代物：设计基线 v1（_snapshot-20261130/01-设计文档-当前版/）+ docs/开发计划-脚手架增量-26批起-*.md
+# 历史归档（2026-12-02 已移出项目目录，规则保留防回流）
+_archive/
+_archive-*/
+_snapshot-*/
+_baseline/
+_superseded/
+_fe_parts*/
+_tmp_ops/
+delivery/
 /Phase[0-2]-*.md
 /CodeReview-Phase*.md
-/delivery/
-docs/phase[0-2]-*.md
-docs/librechat-phase1.md
-docs/scheduler-phase1*.md
-docs/engine-adapter-phase1.md
-docs/portal-fork-baseline.md
-docs/local-vs-intranet-*.md
-docs/management-page-scope.md
-docs/project-code-review-*.md
-/prompts/Phase[0-2]-*.md
-/prompts/记忆与反思单插件-执行提示词.md
-/prompts/运行形态扩展-讨论结论交接说明.md

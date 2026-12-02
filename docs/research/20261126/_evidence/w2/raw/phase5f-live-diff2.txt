@@ -1,0 +1,37 @@
+===== gitea_spec2 | exit_code=1 | 0.13s =====
+$ kubectl get sts gitea -n gitea -o json | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+c=d['spec']['template']['spec']['containers'][0]
+print('mounts=',[m['name'] for m in c['volumeMounts']])
+print('vct=',[v['metadata']['name'] for v in d['spec']['volumeClaimTemplates']])
+print('env=')
+for e in c['env']:
+    val=e.get('value') or ('secret:'+e.get('valueFrom',{}).get('secretKeyRef',{}).get('key','?'))
+    print(' ', e['name'], '=', val)
+'
+[stderr]
+zsh:1: no matches found: import json,sys\nd=json.load(sys.stdin)\nc=d[spec][template][spec][containers][0]\nprint(mounts=,[m[name] for m in c[volumeMounts]])\nprint(vct=,[v[metadata][name] for v in d[spec][volumeClaimTemplates]])\nprint(env=)\nfor e in c[env]:\n    val=e.get(value) or (secret:+e.get(valueFrom,{}).get(secretKeyRef,{}).get(key,?))\n    print(
+
+===== pg_spec2 | exit_code=1 | 0.11s =====
+$ kubectl get sts gitea-postgres -n gitea -o json | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+c=d['spec']['template']['spec']['containers'][0]
+print('mounts=',[m['name'] for m in c['volumeMounts']])
+print('vct=',[v['metadata']['name'] for v in d['spec']['volumeClaimTemplates']])
+print('env=')
+for e in c['env']:
+    val=e.get('value') or ('secret:'+e.get('valueFrom',{}).get('secretKeyRef',{}).get('key','?'))
+    print(' ', e['name'], '=', val)
+'
+[stderr]
+zsh:1: no matches found: import json,sys\nd=json.load(sys.stdin)\nc=d[spec][template][spec][containers][0]\nprint(mounts=,[m[name] for m in c[volumeMounts]])\nprint(vct=,[v[metadata][name] for v in d[spec][volumeClaimTemplates]])\nprint(env=)\nfor e in c[env]:\n    val=e.get(value) or (secret:+e.get(valueFrom,{}).get(secretKeyRef,{}).get(key,?))\n    print(
+
+===== ctr_images | exit_code=0 | 0.11s =====
+$ k3s ctr -n k8s.io images ls 2>&1 | grep -E 'gitea|postgres' || true
+
+===== uname | exit_code=0 | 0.23s =====
+$ kubectl exec -n gitea gitea-0 -- uname -m; kubectl exec -n gitea gitea-postgres-0 -- uname -m
+[stdout]
+x86_64
+x86_64
+

@@ -1,7 +1,7 @@
 # 引擎镜像 v1（Phase 1 · 任务6）设计与交付说明
 
 - 日期：2026-11-22
-- 范围：DSH headless 引擎 + 引擎桥（engine-bridge）+ 基础插件层打成镜像；在测试 VM 构建、推本地 registry、部署 k3s 并完成端到端验证。
+- 范围：DSH 执行引擎 + 引擎桥（engine-bridge）+ 基础插件层打成镜像；在测试 VM 构建、推本地 registry、部署 k3s 并完成端到端验证。
 - **不做**：引擎适配器、调度器、门户二开；不改既有 `dsh` 命名空间；不连接生产 192.168.11.x。
 - 接口契约：`docs/phase1-interfaces.md` §1（引擎桥）、§6（k3s 命名）。
 - 固定引用（供暖池调度线直接使用）：镜像 tag `192.168.66.10:30002/myapps/dsh-engine:phase1-v1`，桥端口 **8100**。
@@ -357,7 +357,7 @@ curl -s -X POST http://<podIP>:8100/v1/sessions -H 'Content-Type: application/js
 
 ## 10. 证据索引
 
-目录：`D:\DoubaoRepo\DSH产品化重构\_probe\phase1\engine\`
+目录：`D:\DoubaoRepo\DSHAgent\_probe\phase1\engine\`
 
 | 证据 | 文件 |
 |---|---|

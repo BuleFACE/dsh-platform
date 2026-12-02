@@ -1,0 +1,759 @@
+===== identity | exit_code=0 | 0.06s =====
+$ id; echo '---'; uname -a; echo '---'; cat /etc/os-release; echo '---'; free -h; echo '---'; df -h /
+[stdout]
+uid=1000(raticat) gid=1000(raticat) 组=1000(raticat),24(cdrom),25(floppy),27(sudo),29(audio),30(dip),44(video),46(plugdev),100(users),101(netdev),104(bluetooth),105(docker)
+---
+Linux raticat 6.12.113+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.113-1 (2026-10-15) x86_64 GNU/Linux
+---
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+NAME="Debian GNU/Linux"
+VERSION_ID="13"
+VERSION="13 (trixie)"
+VERSION_CODENAME=trixie
+DEBIAN_VERSION_FULL=13.7
+ID=debian
+HOME_URL="https://www.debian.org/"
+SUPPORT_URL="https://www.debian.org/support"
+BUG_REPORT_URL="https://bugs.debian.org/"
+---
+               total        used        free      shared  buff/cache   available
+内存：          15Gi       6.7Gi       4.5Gi       111Mi       4.9Gi       9.0Gi
+交换：         7.7Gi          0B       7.7Gi
+---
+文件系统        大小  已用  可用 已用% 挂载点
+/dev/sda2       139G  113G   19G   86% /
+
+===== tools | exit_code=0 | 0.05s =====
+$ command -v kubectl; command -v docker; command -v k3s; command -v git; git --version 2>&1; echo '---'; ls -l /etc/rancher/k3s/k3s.yaml 2>&1
+[stdout]
+/usr/local/bin/kubectl
+/usr/bin/docker
+/usr/local/bin/k3s
+/usr/bin/git
+git version 2.47.3
+---
+-rw-r--r-- 1 root root 2949 11月27日 17:54 /etc/rancher/k3s/k3s.yaml
+
+===== apt_git_lfs | exit_code=0 | 0.07s =====
+$ apt-cache policy git-lfs 2>&1
+[stdout]
+git-lfs:
+  已安装：(无)
+  候选： 3.6.1-1+deb13u1
+  版本列表：
+     3.6.1-1+deb13u1 500
+        500 http://mirrors.tuna.tsinghua.edu.cn/debian trixie/main amd64 Packages
+
+===== ss_listen | exit_code=0 | 0.05s =====
+$ ss -ltn 2>&1
+[stdout]
+State  Recv-Q Send-Q Local Address:Port  Peer Address:Port
+LISTEN 0      5            0.0.0.0:18080      0.0.0.0:*   
+LISTEN 0      128          0.0.0.0:22         0.0.0.0:*   
+LISTEN 0      4096       127.0.0.1:6444       0.0.0.0:*   
+LISTEN 0      4096       127.0.0.1:46507      0.0.0.0:*   
+LISTEN 0      4096       127.0.0.1:10258      0.0.0.0:*   
+LISTEN 0      4096       127.0.0.1:10259      0.0.0.0:*   
+LISTEN 0      4096       127.0.0.1:10256      0.0.0.0:*   
+LISTEN 0      4096       127.0.0.1:10257      0.0.0.0:*   
+LISTEN 0      4096       127.0.0.1:10248      0.0.0.0:*   
+LISTEN 0      4096       127.0.0.1:10249      0.0.0.0:*   
+LISTEN 0      4096       127.0.0.1:10010      0.0.0.0:*   
+LISTEN 0      128             [::]:22            [::]:*   
+LISTEN 0      4096               *:10250            *:*   
+LISTEN 0      4096               *:6443             *:*   
+
+===== k8s_namespaces | exit_code=0 | 0.11s =====
+$ kubectl get ns 2>&1
+[stdout]
+NAME                         STATUS   AGE
+default                      Active   34d
+dify                         Active   23d
+dsh                          Active   33d
+dsh-engine                   Active   4d22h
+dsh-platform                 Active   2d9h
+dsh-poc                      Active   5d
+dsh-registry                 Active   29d
+dsh-scheduler                Active   4d22h
+harbor                       Active   34d
+kube-node-lease              Active   34d
+kube-public                  Active   34d
+kube-system                  Active   34d
+kubesphere-controls-system   Active   34d
+kubesphere-system            Active   34d
+mem0                         Active   31d
+portainer                    Active   33d
+tam                          Active   31d
+weknora                      Active   33d
+zhunsheng                    Active   11d
+
+===== k8s_svc_all | exit_code=0 | 0.13s =====
+$ kubectl get svc -A 2>&1
+[stdout]
+NAMESPACE           NAME                        TYPE           CLUSTER-IP      EXTERNAL-IP     PORT(S)                                         AGE
+default             kubernetes                  ClusterIP      10.43.0.1       <none>          443/TCP                                         34d
+dify                agent-backend               ClusterIP      10.43.15.114    <none>          5050/TCP                                        23d
+dify                agent-ssrf-proxy            ClusterIP      10.43.248.44    <none>          3128/TCP                                        23d
+dify                api                         ClusterIP      10.43.52.56     <none>          5001/TCP                                        23d
+dify                api-websocket               ClusterIP      10.43.58.12     <none>          5001/TCP                                        23d
+dify                db-postgres                 ClusterIP      10.43.201.228   <none>          5432/TCP                                        23d
+dify                local-sandbox               ClusterIP      10.43.250.122   <none>          5004/TCP                                        23d
+dify                nginx                       NodePort       10.43.223.176   <none>          80:30180/TCP                                    23d
+dify                plugin-daemon               ClusterIP      10.43.91.14     <none>          5002/TCP,5003/TCP                               23d
+dify                redis                       ClusterIP      10.43.140.15    <none>          6379/TCP                                        23d
+dify                sandbox                     ClusterIP      10.43.221.57    <none>          8194/TCP                                        23d
+dify                ssrf-proxy                  ClusterIP      10.43.13.85     <none>          3128/TCP                                        23d
+dify                weaviate                    ClusterIP      10.43.225.133   <none>          8080/TCP,50051/TCP                              23d
+dify                web                         ClusterIP      10.43.67.22     <none>          3000/TCP                                        23d
+dsh-engine          dsh-engine-test             NodePort       10.43.114.152   <none>          8100:30322/TCP                                  4d20h
+dsh-engine          warmpool-689c685bfd-gxlx5   NodePort       10.43.250.164   <none>          8100:32483/TCP                                  2d9h
+dsh-engine          warmpool-689c685bfd-tpjqg   NodePort       10.43.203.133   <none>          8100:30576/TCP                                  2d9h
+dsh-platform        platform-core               NodePort       10.43.88.189    <none>          3100:31300/TCP                                  2d9h
+dsh-registry        market-api                  ClusterIP      10.43.37.189    <none>          8000/TCP                                        27d
+dsh-registry        market-site                 NodePort       10.43.1.230     <none>          80:30080/TCP                                    27d
+dsh-registry        verdaccio                   NodePort       10.43.176.216   <none>          4873:30073/TCP                                  27d
+dsh-scheduler       scheduler                   NodePort       10.43.60.173    <none>          8200:30820/TCP                                  4d22h
+dsh                 dsh                         NodePort       10.43.155.186   <none>          3080:30082/TCP                                  33d
+dsh                 dsh-mcp-bridge              NodePort       10.43.179.67    <none>          30086:30086/TCP                                 29d
+harbor              harbor                      NodePort       10.43.158.0     <none>          80:30002/TCP                                    34d
+harbor              harbor-core                 ClusterIP      10.43.177.39    <none>          80/TCP                                          34d
+harbor              harbor-database             ClusterIP      10.43.142.42    <none>          5432/TCP                                        34d
+harbor              harbor-jobservice           ClusterIP      10.43.109.235   <none>          80/TCP                                          34d
+harbor              harbor-portal               ClusterIP      10.43.219.207   <none>          80/TCP                                          34d
+harbor              harbor-redis                ClusterIP      10.43.151.4     <none>          6379/TCP                                        34d
+harbor              harbor-registry             ClusterIP      10.43.140.110   <none>          5000/TCP,8080/TCP                               34d
+harbor              harbor-trivy                ClusterIP      10.43.57.251    <none>          8080/TCP                                        34d
+kube-system         kube-dns                    ClusterIP      10.43.0.10      <none>          53/UDP,53/TCP,9153/TCP                          34d
+kube-system         metrics-server              ClusterIP      10.43.240.61    <none>          443/TCP                                         34d
+kube-system         traefik                     LoadBalancer   10.43.199.117   192.168.66.10   80:31230/TCP,443:32145/TCP                      34d
+kubesphere-system   extensions-museum           ClusterIP      10.43.215.21    <none>          443/TCP                                         34d
+kubesphere-system   ks-apiserver                ClusterIP      10.43.207.162   <none>          80/TCP                                          34d
+kubesphere-system   ks-console                  NodePort       10.43.213.221   <none>          80:30880/TCP                                    34d
+kubesphere-system   ks-console-embed            ClusterIP      10.43.233.82    <none>          80/TCP                                          34d
+kubesphere-system   ks-controller-manager       ClusterIP      10.43.23.170    <none>          443/TCP                                         34d
+kubesphere-system   ks-posthog                  ClusterIP      10.43.137.169   <none>          80/TCP                                          34d
+portainer           portainer                   NodePort       10.43.70.95     <none>          9000:30777/TCP,9443:30779/TCP,30776:30776/TCP   33d
+tam                 tam-memory-core             ClusterIP      10.43.18.23     <none>          8420/TCP                                        31d
+tam                 tam-memory-hub              NodePort       10.43.105.165   <none>          8125:31250/TCP,8424:31284/TCP                   31d
+tam                 tam-memory-proxy            NodePort       10.43.22.91     <none>          8096:30096/TCP                                  31d
+weknora             app                         ClusterIP      10.43.185.206   <none>          8080/TCP                                        28d
+weknora             docreader                   ClusterIP      10.43.56.59     <none>          50051/TCP                                       28d
+weknora             faster-whisper              ClusterIP      10.43.105.116   <none>          10300/TCP                                       33d
+weknora             frontend                    NodePort       10.43.47.39     <none>          80:30081/TCP                                    28d
+weknora             postgres                    ClusterIP      10.43.117.18    <none>          5432/TCP                                        28d
+weknora             redis                       ClusterIP      10.43.128.173   <none>          6379/TCP                                        28d
+weknora             tei-embedding               ClusterIP      10.43.191.225   <none>          80/TCP                                          33d
+zhunsheng           zs-api                      ClusterIP      10.43.160.89    <none>          8000/TCP                                        11d
+zhunsheng           zs-db                       ClusterIP      None            <none>          5432/TCP                                        11d
+zhunsheng           zs-mcp                      ClusterIP      10.43.37.201    <none>          8080/TCP                                        11d
+zhunsheng           zs-web                      NodePort       10.43.73.112    <none>          8080:30888/TCP                                  11d
+
+===== k8s_pvc_all | exit_code=0 | 0.12s =====
+$ kubectl get pvc -A 2>&1
+[stdout]
+NAMESPACE       NAME                              STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE
+dify            api-storage                       Bound    pvc-ba8db8fd-7171-47b2-9c84-1c91e149ca03   20Gi       RWO            local-path     <unset>                 23d
+dify            db-postgres-data                  Bound    pvc-fcb527a3-157f-4077-b7b5-b51999b6d1ac   20Gi       RWO            local-path     <unset>                 23d
+dify            local-sandbox-home                Bound    pvc-d6e315e2-6e6b-421b-afa9-f66628312fd0   5Gi        RWO            local-path     <unset>                 23d
+dify            local-sandbox-workspace           Bound    pvc-fd8ad4ca-7a77-4398-8569-4c9e80b8a0b2   5Gi        RWO            local-path     <unset>                 23d
+dify            plugin-daemon-storage             Bound    pvc-c0da3549-f197-45b2-8566-bcd002c098b1   20Gi       RWO            local-path     <unset>                 23d
+dify            redis-data                        Bound    pvc-b34e91d7-715e-4fcc-8323-5998a5d2baef   5Gi        RWO            local-path     <unset>                 23d
+dify            weaviate-data                     Bound    pvc-9f127fa2-780e-4fc9-b737-5bfc4c380bda   10Gi       RWO            local-path     <unset>                 23d
+dsh-engine      dsh-engine-data                   Bound    pvc-b4bde07a-d535-49e9-8adb-4a110b26144b   2Gi        RWO            local-path     <unset>                 4d22h
+dsh-platform    platform-data                     Bound    pvc-871a54fb-2a7d-492b-97f1-bb96a712f132   2Gi        RWO            local-path     <unset>                 2d9h
+dsh-registry    market-data                       Bound    pvc-ceb089db-e359-4485-b9c1-33973e5c9686   10Gi       RWO            local-path     <unset>                 27d
+dsh-registry    verdaccio-data                    Bound    pvc-ee55a16e-0388-446f-a751-fa207163ce09   5Gi        RWO            local-path     <unset>                 27d
+dsh-scheduler   scheduler-data                    Bound    pvc-a755bcfc-182a-448b-ab18-0e8f85e74d31   2Gi        RWO            local-path     <unset>                 4d22h
+dsh             dsh-data                          Bound    pvc-ba6c0726-16d3-4fb9-ac2a-18d43ffade07   2Gi        RWO            local-path     <unset>                 33d
+harbor          data-harbor-redis-0               Bound    pvc-334c894b-e929-4548-9786-6bb468564e70   1Gi        RWO            local-path     <unset>                 34d
+harbor          data-harbor-trivy-0               Bound    pvc-2683b8ae-ab47-42c8-a588-86533fa213f8   5Gi        RWO            local-path     <unset>                 34d
+harbor          database-data-harbor-database-0   Bound    pvc-7a2ae2de-ca7f-4ec7-8931-e29e2f883773   1Gi        RWO            local-path     <unset>                 34d
+harbor          harbor-jobservice                 Bound    pvc-780ac241-4d3b-4b59-a80a-9f169d180955   1Gi        RWO            local-path     <unset>                 34d
+harbor          harbor-registry                   Bound    pvc-d7a0c350-c81a-49e3-b194-103f03481869   5Gi        RWO            local-path     <unset>                 34d
+mem0            mem0-api-history-pvc              Bound    pvc-06eb82ad-827f-4b85-828c-4fa719235898   5Gi        RWO            local-path     <unset>                 31d
+mem0            mem0-postgres-pvc                 Bound    pvc-54526bc7-b527-4163-b3be-1e7e6fcc0abb   10Gi       RWO            local-path     <unset>                 31d
+portainer       portainer                         Bound    pvc-be151001-5c02-4ca6-a65f-fe42957593eb   10Gi       RWO            local-path     <unset>                 33d
+tam             tam-memory-core-data              Bound    pvc-21422495-ba3c-4d2d-9dc0-54a0875dfc50   10Gi       RWO            local-path     <unset>                 31d
+tam             tam-panel-data                    Bound    pvc-0effc1d5-5f9f-4010-936e-97dadc0cb262   10Gi       RWO            local-path     <unset>                 31d
+weknora         models-pvc                        Bound    pvc-52e5ebcd-9e00-4ed4-951f-87bfe6444c7d   10Gi       RWO            local-path     <unset>                 33d
+weknora         weknora-data-files                Bound    pvc-8d0cce4e-d091-4c0a-9f0a-6b6493bf8f3b   10Gi       RWO            local-path     <unset>                 28d
+weknora         weknora-postgres                  Bound    pvc-9a5921a5-4593-4472-b139-2b335116e13b   10Gi       RWO            local-path     <unset>                 28d
+weknora         weknora-redis                     Bound    pvc-418d8b57-9ccc-429e-8bab-8b1a446856ec   1Gi        RWO            local-path     <unset>                 28d
+zhunsheng       zs-db-data-zs-db-0                Bound    pvc-78c35612-1bc0-4196-b9df-74213d985577   20Gi       RWO            local-path     <unset>                 11d
+
+===== k8s_sc | exit_code=0 | 0.11s =====
+$ kubectl get sc 2>&1
+[stdout]
+NAME                   PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      ALLOWVOLUMEEXPANSION   AGE
+local-path (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   false                  34d
+
+===== k8s_nodes | exit_code=0 | 0.12s =====
+$ kubectl get nodes -o wide 2>&1
+[stdout]
+NAME      STATUS   ROLES           AGE   VERSION        INTERNAL-IP     EXTERNAL-IP   OS-IMAGE                       KERNEL-VERSION                 CONTAINER-RUNTIME
+raticat   Ready    control-plane   34d   v1.36.5+k3s1   192.168.66.10   <none>        Debian GNU/Linux 13 (trixie)   6.12.113+deb13-amd64 (amd64)   containerd://2.3.4-k3s1.36
+
+===== k8s_pods_all | exit_code=0 | 0.15s =====
+$ kubectl get pods -A 2>&1
+[stdout]
+NAMESPACE       NAME                                      READY   STATUS                   RESTARTS          AGE
+dify            agent-backend-b8ddc6888-x2xdg             1/1     Running                  12 (19h ago)      4d6h
+dify            agent-ssrf-proxy-775ff74cdf-49vlr         0/1     Error                    0                 3d17h
+dify            agent-ssrf-proxy-775ff74cdf-572rd         1/1     Running                  11 (19h ago)      3d16h
+dify            agent-ssrf-proxy-775ff74cdf-lfxp5         0/1     Error                    1 (3d18h ago)     4d6h
+dify            api-7f56c584b4-fszsj                      0/1     Unknown                  1 (3d18h ago)     4d6h
+dify            api-7f56c584b4-mh8hl                      1/1     Running                  11 (9m52s ago)    3d16h
+dify            api-7f56c584b4-t4rpm                      0/1     Completed                0                 3d17h
+dify            api-websocket-86dffbf5fb-45pvc            0/1     Completed                1 (3d18h ago)     4d6h
+dify            api-websocket-86dffbf5fb-gxtsf            0/1     Error                    0                 3d17h
+dify            api-websocket-86dffbf5fb-sdz78            1/1     Running                  11 (9m52s ago)    3d16h
+dify            db-postgres-78d4dcf55-57tcn               0/1     Completed                1 (3d18h ago)     4d6h
+dify            db-postgres-78d4dcf55-tqntb               1/1     Running                  11 (19h ago)      3d16h
+dify            local-sandbox-6cf56444c5-48m5q            1/1     Running                  11 (19h ago)      3d16h
+dify            local-sandbox-6cf56444c5-nt9g5            0/1     Completed                0                 3d17h
+dify            local-sandbox-6cf56444c5-z5gkp            0/1     ContainerStatusUnknown   1 (3d18h ago)     4d6h
+dify            nginx-8c559fc94-gr4tl                     1/1     Running                  11 (19h ago)      3d16h
+dify            nginx-8c559fc94-tjjjc                     0/1     Error                    1 (3d18h ago)     4d6h
+dify            plugin-daemon-9549c9797-h2zhj             0/1     Completed                1 (3d18h ago)     4d6h
+dify            plugin-daemon-9549c9797-njjbg             1/1     Running                  11 (19h ago)      3d16h
+dify            redis-5c776bc9df-2sdcc                    1/1     Running                  11 (19h ago)      3d16h
+dify            redis-5c776bc9df-hn5pk                    0/1     Completed                1 (3d18h ago)     4d6h
+dify            sandbox-55fcf9b967-2wgs8                  1/1     Running                  11 (19h ago)      3d16h
+dify            sandbox-55fcf9b967-sczwr                  0/1     Error                    0                 3d17h
+dify            sandbox-55fcf9b967-tl4pv                  0/1     Error                    1 (3d18h ago)     4d6h
+dify            ssrf-proxy-566ddd9bcc-bsg4j               0/1     Error                    0                 3d17h
+dify            ssrf-proxy-566ddd9bcc-j7grc               1/1     Running                  11 (19h ago)      3d16h
+dify            ssrf-proxy-566ddd9bcc-m6h66               0/1     Error                    1 (3d18h ago)     4d6h
+dify            weaviate-5b8dd888f-g9gff                  1/1     Running                  11 (9m52s ago)    3d16h
+dify            weaviate-5b8dd888f-rrztd                  0/1     Completed                1 (3d18h ago)     4d6h
+dify            web-6d88d96897-6k57g                      0/1     Error                    0                 3d17h
+dify            web-6d88d96897-jxz9p                      1/1     Running                  11 (19h ago)      3d16h
+dify            web-6d88d96897-sx5q4                      0/1     Error                    1 (3d18h ago)     4d6h
+dify            worker-6cf59994d9-7ztzz                   1/1     Running                  11 (9m52s ago)    3d16h
+dify            worker-6cf59994d9-kqt97                   0/1     Error                    1 (3d18h ago)     4d6h
+dify            worker-6cf59994d9-p5cmc                   0/1     Error                    0                 3d17h
+dify            worker-beat-575ffd87c8-hc5xs              1/1     Running                  11 (9m52s ago)    3d16h
+dify            worker-beat-575ffd87c8-pbk9s              0/1     Error                    0                 3d17h
+dify            worker-beat-575ffd87c8-vnks5              0/1     Error                    1 (3d18h ago)     4d6h
+dsh-engine      dsh-engine-test-6b4598f79b-k9xqw          1/1     Running                  11 (19h ago)      3d16h
+dsh-engine      dsh-engine-test-6b4598f79b-zspsq          0/1     Completed                1 (3d18h ago)     4d5h
+dsh-engine      warmpool-689c685bfd-gxlx5                 1/1     Running                  11 (19h ago)      2d9h
+dsh-engine      warmpool-689c685bfd-tpjqg                 1/1     Running                  11 (19h ago)      2d9h
+dsh-engine      warmpool-6b7bdb77bf-lj4ls                 0/1     Completed                1 (3d18h ago)     4d5h
+dsh-engine      warmpool-6b7bdb77bf-pw9df                 0/1     Completed                1 (3d18h ago)     4d5h
+dsh-platform    platform-core-d9dd4c8bb-8rrgh             1/1     Running                  11 (19h ago)      2d8h
+dsh-registry    market-api-587fb5bbfb-4skv5               0/1     ContainerStatusUnknown   1 (3d18h ago)     4d6h
+dsh-registry    market-api-587fb5bbfb-scfx8               1/1     Running                  11 (9m52s ago)    3d16h
+dsh-registry    market-site-77d679d69f-jsklq              0/1     Completed                1 (3d18h ago)     4d6h
+dsh-registry    market-site-77d679d69f-pd7rm              1/1     Running                  18 (9m34s ago)    3d16h
+dsh-registry    verdaccio-555d7478cd-bpwwq                0/1     Error                    0                 3d17h
+dsh-registry    verdaccio-555d7478cd-c2fgh                1/1     Running                  11 (19h ago)      3d16h
+dsh-registry    verdaccio-555d7478cd-kh44q                0/1     Error                    1 (3d18h ago)     4d6h
+dsh-scheduler   scheduler-74b99d447-nm29l                 1/1     Running                  11 (19h ago)      2d9h
+dsh             dsh-67944f9c87-4db24                      1/1     Running                  11 (9m52s ago)    3d16h
+dsh             dsh-67944f9c87-db5rd                      0/1     Error                    1 (3d18h ago)     4d6h
+dsh             dsh-67944f9c87-v8kjc                      0/1     Error                    0                 3d17h
+harbor          harbor-core-547d79fdd8-nzkzp              0/1     Completed                1 (3d18h ago)     4d6h
+harbor          harbor-core-547d79fdd8-z7gkp              1/1     Running                  11 (19h ago)      3d16h
+harbor          harbor-core-547d79fdd8-zwnjz              0/1     Completed                0                 3d17h
+harbor          harbor-database-0                         1/1     Running                  11 (19h ago)      3d16h
+harbor          harbor-jobservice-9644cdd8c-7fl2l         1/1     Running                  29 (9m32s ago)    3d16h
+harbor          harbor-jobservice-9644cdd8c-k4g6v         0/1     Completed                7 (3d18h ago)     4d6h
+harbor          harbor-jobservice-9644cdd8c-r2rk9         0/1     Completed                4 (3d17h ago)     3d17h
+harbor          harbor-nginx-7659b76d7f-99f2r             1/1     Running                  22 (9m41s ago)    3d16h
+harbor          harbor-nginx-7659b76d7f-fz7hf             0/1     Completed                4 (3d17h ago)     4d6h
+harbor          harbor-portal-5686445cd8-b2fck            1/1     Running                  11 (19h ago)      3d16h
+harbor          harbor-portal-5686445cd8-rxmx5            0/1     Completed                0                 3d17h
+harbor          harbor-portal-5686445cd8-zhtlf            0/1     Completed                1 (3d18h ago)     4d6h
+harbor          harbor-redis-0                            1/1     Running                  11 (19h ago)      3d16h
+harbor          harbor-registry-8b665fbbd-64jbp           2/2     Running                  22 (19h ago)      3d16h
+harbor          harbor-registry-8b665fbbd-8vhb8           0/2     Error                    2 (3d18h ago)     4d6h
+harbor          harbor-registry-8b665fbbd-vzmns           0/2     ContainerStatusUnknown   2                 3d17h
+harbor          harbor-trivy-0                            1/1     Running                  11 (19h ago)      3d16h
+kube-system     coredns-7cfb7bc9c7-qvxtb                  1/1     Running                  39 (19h ago)      34d
+kube-system     local-path-provisioner-77b9867795-bmchz   1/1     Running                  37 (19h ago)      34d
+kube-system     metrics-server-6dc596dfb8-gx6gn           1/1     Running                  36 (19h ago)      34d
+kube-system     svclb-traefik-25799f27-689t2              2/2     Running                  68 (19h ago)      34d
+kube-system     traefik-7c8544f77-f6q56                   1/1     Running                  40 (19h ago)      34d
+portainer       portainer-6879fb6bfb-5p2lf                1/1     Running                  11 (19h ago)      3d16h
+portainer       portainer-6879fb6bfb-hzmmx                0/1     Error                    1 (3d18h ago)     4d6h
+tam             tam-memory-core-75b975784b-dqw94          0/1     Completed                0                 3d17h
+tam             tam-memory-core-75b975784b-fzgz5          1/1     Running                  11 (19h ago)      3d16h
+tam             tam-memory-core-75b975784b-s9cb5          0/1     Completed                1 (3d18h ago)     4d6h
+tam             tam-memory-hub-975d7789c-kcrnl            1/1     Running                  11 (19h ago)      3d16h
+tam             tam-memory-hub-975d7789c-sxzqn            0/1     Error                    1 (3d18h ago)     4d6h
+tam             tam-memory-hub-975d7789c-xc46j            0/1     Error                    0                 3d17h
+tam             tam-memory-proxy-5c764dc964-8d7wg         1/1     Running                  11 (19h ago)      3d16h
+tam             tam-memory-proxy-5c764dc964-8pk69         0/1     Completed                0                 3d17h
+tam             tam-memory-proxy-5c764dc964-986mv         0/1     Completed                1 (3d18h ago)     4d6h
+weknora         weknora-app-7b7785c854-4fgjw              0/1     Completed                5 (3d18h ago)     4d6h
+weknora         weknora-app-7b7785c854-nvcbx              1/1     Running                  25 (9m31s ago)    3d16h
+weknora         weknora-docreader-bc9d7d7f9-fk7q4         0/1     Error                    0                 3d17h
+weknora         weknora-docreader-bc9d7d7f9-l9tvp         1/1     Running                  11 (9m52s ago)    3d16h
+weknora         weknora-docreader-bc9d7d7f9-zvs7p         0/1     Error                    190 (3d17h ago)   4d6h
+weknora         weknora-frontend-847489f5d4-9tcx4         0/1     Completed                2 (3d18h ago)     4d6h
+weknora         weknora-frontend-847489f5d4-mc5fj         1/1     Running                  20 (9m36s ago)    3d16h
+weknora         weknora-postgres-56dd4d4849-n7krq         1/1     Running                  11 (19h ago)      3d16h
+weknora         weknora-postgres-56dd4d4849-vlrsh         0/1     Completed                1 (3d18h ago)     4d6h
+weknora         weknora-redis-7f487d85dc-4f9fz            1/1     Running                  11 (19h ago)      3d16h
+weknora         weknora-redis-7f487d85dc-vf6pz            0/1     Completed                1 (3d18h ago)     4d6h
+zhunsheng       zs-api-68fbc5d7b5-c8qgf                   0/1     ErrImagePull             0                 3d16h
+zhunsheng       zs-api-68fbc5d7b5-flrmk                   0/1     ImagePullBackOff         0                 3d16h
+zhunsheng       zs-api-68fbc5d7b5-gh96t                   0/1     ContainerStatusUnknown   0                 3d17h
+zhunsheng       zs-api-68fbc5d7b5-j2b4c                   0/1     ContainerStatusUnknown   0                 4d6h
+zhunsheng       zs-api-68fbc5d7b5-lpwxd                   0/1     ContainerStatusUnknown   0                 3d17h
+zhunsheng       zs-api-68fbc5d7b5-rkzpr                   0/1     ContainerStatusUnknown   0                 4d6h
+zhunsheng       zs-db-0                                   1/1     Running                  11 (19h ago)      3d16h
+zhunsheng       zs-mcp-cc4b6b96b-ccrjk                    0/1     ImagePullBackOff         0                 3d16h
+zhunsheng       zs-mcp-cc4b6b96b-h7jc9                    0/1     ContainerStatusUnknown   0                 3d17h
+zhunsheng       zs-mcp-cc4b6b96b-pfk4h                    0/1     ContainerStatusUnknown   0                 4d6h
+zhunsheng       zs-web-698b4bccc8-4jmwz                   0/1     ImagePullBackOff         0                 3d16h
+zhunsheng       zs-web-698b4bccc8-btcdl                   0/1     ContainerStatusUnknown   0                 4d6h
+zhunsheng       zs-web-698b4bccc8-j7kkl                   0/1     ContainerStatusUnknown   0                 3d17h
+
+===== docker_images | exit_code=0 | 0.06s =====
+$ docker images 2>&1
+[stdout]
+REPOSITORY                                                      TAG                            IMAGE ID       CREATED         SIZE
+192.168.66.10:30002/myapps/platform-core                        ws-archive-20261125            11fb69cc0cb5   2 days ago      254MB
+<none>                                                          <none>                         f3edec928dc5   2 days ago      254MB
+192.168.66.10:30002/myapps/dsh-scheduler                        ws-archive-20261125            d04f4333bb4c   2 days ago      183MB
+192.168.66.10:30002/myapps/dsh-engine                           ws-archive-20261125            ac3f74c045b0   2 days ago      1.16GB
+192.168.66.10:30002/myapps/dsh-engine                           phase1-v1-fix2-20261124        34a342cd7d08   2 days ago      1.16GB
+192.168.66.10:30002/myapps/dsh-engine                           phase1-v1-fix-20261124         14e2341cc932   2 days ago      1.16GB
+minio/minio                                                     RELEASE.2025-09-07T16-13-09Z   7a69411292e0   3 days ago      114MB
+192.168.66.10:30002/myapps/dsh-scheduler                        phase2-autoscale-v1            2d2eafc07e33   3 days ago      179MB
+192.168.66.10:30002/myapps/dsh-scheduler                        node24-v2                      27d11a33f9de   4 days ago      183MB
+192.168.66.10:30002/myapps/dsh-scheduler                        node24-arm64-v1                2f34372280aa   4 days ago      178MB
+dsh/minio                                                       local                          1bd9aa641a34   4 days ago      230MB
+192.168.66.10:30002/myapps/dsh-scheduler                        node24-v1                      121e6a7aced7   4 days ago      183MB
+192.168.66.10:30002/myapps/dsh-scheduler                        phase1-v1                      789e16296d08   4 days ago      179MB
+192.168.66.10:30002/myapps/warmpool-placeholder                 phase1-v1                      a5db4fabc07e   4 days ago      48.2MB
+192.168.66.10:30002/myapps/dsh-engine                           phase1-v1                      baf41bd78367   4 days ago      1.16GB
+docker.m.daocloud.io/library/mongo                              7                              11426daab9bc   7 days ago      875MB
+docker.m.daocloud.io/library/postgres                           16-alpine                      a3c40a6a77a9   8 days ago      295MB
+registry.librechat.ai/librechat-ai/librechat-rag-api-dev-lite   latest                         48ea43774edf   8 days ago      1.73GB
+dockerproxy.net/library/nginx                                   1.31.9-alpine                  7db22640b020   8 days ago      62.7MB
+nginx                                                           1.31.9-alpine                  7db22640b020   8 days ago      62.7MB
+192.168.11.50:30090/weknora/zs-web                              0.1.0                          c9fefa92e457   11 days ago     48.3MB
+zs-web                                                          0.1.0                          c9fefa92e457   11 days ago     48.3MB
+192.168.11.50:30090/weknora/zs-web                              0.1.0-arm64                    b313785bd8f7   11 days ago     49.8MB
+192.168.11.50:30090/weknora/zs-mcp                              0.1.0-arm64                    0746d00d0a40   11 days ago     191MB
+192.168.11.50:30090/weknora/zs-api                              0.1.0-arm64                    30e1dcc700d3   11 days ago     178MB
+gitea/gitea                                                     latest                         5227fd00e6dd   11 days ago     191MB
+gitea/gitea                                                     28.4.0                         c64bcdead6a0   11 days ago     187MB
+192.168.11.50:30090/weknora/zs-mcp                              0.1.0                          3f4e5d2f2e10   11 days ago     165MB
+zs-mcp                                                          0.1.0                          3f4e5d2f2e10   11 days ago     165MB
+192.168.11.50:30090/weknora/zs-api                              0.1.0                          dcc8f40d65e2   11 days ago     152MB
+192.168.11.50:30090/weknora/sandbox-python                      1.0                            8714e9c76858   11 days ago     1.29GB
+192.168.11.50:30090/weknora/sandbox-java                        1.0                            62f046ca3e57   11 days ago     609MB
+192.168.11.50:30090/weknora/sandbox-base                        1.0                            912b388f69be   11 days ago     446MB
+zs-api                                                          0.1.0                          e10e55ecf419   11 days ago     152MB
+postgres                                                        16-bookworm                    cc54950bb2a1   2 weeks ago     478MB
+zsbase/postgres                                                 16-bookworm-arm64              cc54950bb2a1   2 weeks ago     478MB
+mcp-template                                                    1.0.0                          dbf94efec468   2 weeks ago     209MB
+docker.m.daocloud.io/eclipse-temurin                            21-jdk-jammy                   883746af91e4   2 weeks ago     438MB
+docker.1ms.run/library/node                                     24-alpine                      9ca3f7b76099   2 weeks ago     167MB
+node                                                            24-alpine                      9ca3f7b76099   2 weeks ago     167MB
+node                                                            amd64-prev                     b791832e17c3   2 weeks ago     172MB
+docker.m.daocloud.io/library/node                               24-alpine                      b791832e17c3   2 weeks ago     172MB
+node                                                            22-bookworm-slim               b774d993885c   2 weeks ago     227MB
+node                                                            22                             cb7c8430c81c   2 weeks ago     1.13GB
+node                                                            22-alpine                      8049382e2048   2 weeks ago     168MB
+docker.m.daocloud.io/library/node                               22-alpine                      8049382e2048   2 weeks ago     168MB
+node                                                            24                             8cbdee932da3   2 weeks ago     1.14GB
+dsh-api                                                         1.0.0                          c46a18f54f23   2 weeks ago     218MB
+dsh-api                                                         local                          c10473ac5d92   2 weeks ago     193MB
+dsh-api                                                         offline-test                   df2019e46e38   2 weeks ago     193MB
+samanhappy/mcphub                                               latest                         18f283954530   2 weeks ago     1.41GB
+dockerproxy.net/samanhappy/mcphub                               latest                         18f283954530   2 weeks ago     1.41GB
+redis                                                           7-alpine                       bb8953020f65   2 weeks ago     39.6MB
+dockerproxy.net/library/alpine                                  3.24                           abbc135a7d39   3 weeks ago     8.66MB
+docker.m.daocloud.io/library/python                             3.11-bookworm                  9a1bb53d5a98   3 weeks ago     1.02GB
+python                                                          3.12-slim-bookworm             4703adf8fdd9   3 weeks ago     149MB
+zsbase/python                                                   3.12-slim-bookworm-arm64       4703adf8fdd9   3 weeks ago     149MB
+python                                                          3.12-slim                      78976a69c067   3 weeks ago     119MB
+postgres                                                        <none>                         cadebe7c0843   3 weeks ago     435MB
+docker.m.daocloud.io/library/debian                             bookworm-slim                  5b6c2c6cbc90   3 weeks ago     97.2MB
+moby/buildkit                                                   buildx-stable-1                e0eaf1662033   3 weeks ago     241MB
+python                                                          3.11-slim                      de8d79606bef   4 weeks ago     125MB
+paradedb-kunpeng                                                v0.25.11-pg17                  01a8440bf9df   4 weeks ago     644MB
+192.168.66.10:30002/myapps/deepseek-harness                     devtools-min-0.2.1-rc.3        027c87c416e8   4 weeks ago     1.16GB
+alpine                                                          latest                         f7bbaec1bd03   5 weeks ago     8.66MB
+python                                                          3.10-slim                      0f61d91517f6   7 weeks ago     122MB
+docker.m.daocloud.io/library/maven                              3.9-eclipse-temurin-21         c288880963ad   2 months ago    572MB
+tonistiigi/binfmt                                               latest                         15935d0512bf   5 months ago    85.3MB
+langgenius/dify-plugin-daemon                                   0.5.9-local                    e85d2cea267d   7 months ago    1.56GB
+docker.m.daocloud.io/library/alpine                             3.20                           bf8527eb54c3   7 months ago    7.81MB
+mongo                                                           8.0.20                         5ff55fb67cac   7 months ago    940MB
+dockerproxy.net/library/mongo                                   8.0.20                         5ff55fb67cac   7 months ago    940MB
+paradedb/paradedb                                               v0.22.6-pg17                   6697d496c44c   7 months ago    1.82GB
+getmeili/meilisearch                                            v1.35.1                        868debae6435   9 months ago    154MB
+dockerproxy.net/getmeili/meilisearch                            v1.35.1                        868debae6435   9 months ago    154MB
+langgenius/dify-plugin-daemon                                   0.5.3-local                    f7aae5f0fd4e   10 months ago   1.43GB
+python                                                          3.9-slim                       085da638e1b8   13 months ago   122MB
+pgvector/pgvector                                               0.8.0-pg15-trixie              a70da43c5462   15 months ago   471MB
+dockerproxy.net/pgvector/pgvector                               0.8.0-pg15-trixie              a70da43c5462   15 months ago   471MB
+zsbase/nginx                                                    1.27-alpine-arm64              96868d9fa38f   19 months ago   49.7MB
+nginx                                                           1.27-alpine                    96868d9fa38f   19 months ago   49.7MB
+192.168.11.50:30090/weknora/sandbox-go                          1.0                            9d588332d82c   22 months ago   830MB
+docker.m.daocloud.io/library/golang                             1.22-bookworm                  1679684a3366   22 months ago   830MB
+semitechnologies/weaviate                                       1.27.0                         6daefdb0f5ff   2 years ago     160MB
+python                                                          3.8-slim                       b5f62925bd0f   2 years ago     125MB
+quay.io/buildah/stable                                          v1.35                          55d9f9c1e5c2   2 years ago     669MB
+192.168.11.50:30090/weknora/sandbox-image                       1.0                            b916ff05a5d5   2 years ago     669MB
+python                                                          3.7-slim                       a255ffcb469f   3 years ago     125MB
+multiarch/qemu-user-static                                      latest                         3539aaa87393   3 years ago     305MB
+
+===== containerd_images | exit_code=0 | 0.34s =====
+$ echo pp521 | sudo -S k3s ctr images ls 2>&1 | head -n 80
+[stdout]
+[sudo] raticat 的密码：time="2026-11-27T18:04:35+08:00" level=warning msg="DEPRECATION: The `configs` property of `[plugins.\"io.containerd.grpc.v1.cri\".registry]` is deprecated since containerd v1.5 and will be removed in containerd v2.4. Use `config_path` instead."
+REF                                                                                                                         TYPE                                                      DIGEST                                                                  SIZE      PLATFORMS                                                                                                           LABELS                          
+192.168.66.10:30002/myapps/agentmemory/memory-core:latest                                                                   application/vnd.docker.distribution.manifest.v2+json      sha256:5ff973242e89d8a0d53c0a6100d53d05c4dd2b03e4b533cbc9595b93526a5306 237.7 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/agentmemory/memory-core@sha256:5ff973242e89d8a0d53c0a6100d53d05c4dd2b03e4b533cbc9595b93526a5306  application/vnd.docker.distribution.manifest.v2+json      sha256:5ff973242e89d8a0d53c0a6100d53d05c4dd2b03e4b533cbc9595b93526a5306 237.7 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/agentmemory/memory-hub:latest                                                                    application/vnd.docker.distribution.manifest.v2+json      sha256:a51feff161567979c2753eead4ba15d0e7594191b0fb1d0dc35b0cede8ebc5fc 428.7 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/agentmemory/memory-hub@sha256:a51feff161567979c2753eead4ba15d0e7594191b0fb1d0dc35b0cede8ebc5fc   application/vnd.docker.distribution.manifest.v2+json      sha256:a51feff161567979c2753eead4ba15d0e7594191b0fb1d0dc35b0cede8ebc5fc 428.7 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/agentmemory/memory-proxy:latest                                                                  application/vnd.docker.distribution.manifest.v2+json      sha256:18c8f1a444ecc23ad9276c3ba26e32df023963a11903de70bfa643bb38689ae9 178.0 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/agentmemory/memory-proxy@sha256:18c8f1a444ecc23ad9276c3ba26e32df023963a11903de70bfa643bb38689ae9 application/vnd.docker.distribution.manifest.v2+json      sha256:18c8f1a444ecc23ad9276c3ba26e32df023963a11903de70bfa643bb38689ae9 178.0 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/deepseek-harness:devtools-min-0.2.1-rc.3                                                         application/vnd.docker.distribution.manifest.v2+json      sha256:1a884554dca52d4d62754a4d2f0ab916e396149d0c6a242566d69c4b2b8b2f32 335.0 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/deepseek-harness@sha256:1a884554dca52d4d62754a4d2f0ab916e396149d0c6a242566d69c4b2b8b2f32         application/vnd.docker.distribution.manifest.v2+json      sha256:1a884554dca52d4d62754a4d2f0ab916e396149d0c6a242566d69c4b2b8b2f32 335.0 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/dsh-engine:phase1-v1                                                                             application/vnd.docker.distribution.manifest.v2+json      sha256:9ead6ed46b4e50fff2250826ab50a6309a4b5bb12024ae8c0487991f33c4eace 335.0 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/dsh-engine:ws-archive-20261125                                                                   application/vnd.oci.image.manifest.v1+json                sha256:15dd155d40dcfdde8b757875aa85c71140b43decea987c7bf8d0f85be856552c 1.1 GiB   linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/dsh-engine@sha256:9ead6ed46b4e50fff2250826ab50a6309a4b5bb12024ae8c0487991f33c4eace               application/vnd.docker.distribution.manifest.v2+json      sha256:9ead6ed46b4e50fff2250826ab50a6309a4b5bb12024ae8c0487991f33c4eace 335.0 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/dsh-scheduler:ws-archive-20261125                                                                application/vnd.oci.image.manifest.v1+json                sha256:c672fb1779be316f008f5f178797e4de18a3902189506cf1fe30214b5b785bb8 180.2 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/market-api:0.3.6-amd64                                                                           application/vnd.docker.distribution.manifest.v2+json      sha256:0d857d84152ba0cf732a79dc0c09ab084a1405e029f8f741cfca31536f1650b9 56.4 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/market-api@sha256:0d857d84152ba0cf732a79dc0c09ab084a1405e029f8f741cfca31536f1650b9               application/vnd.docker.distribution.manifest.v2+json      sha256:0d857d84152ba0cf732a79dc0c09ab084a1405e029f8f741cfca31536f1650b9 56.4 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/nginx:1.27-alpine-amd64                                                                          application/vnd.docker.distribution.manifest.v2+json      sha256:91fc9c3924b93f76adc9cd36a0bb93e53885ff8e97df10233caa45bb432789a5 20.0 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/nginx@sha256:91fc9c3924b93f76adc9cd36a0bb93e53885ff8e97df10233caa45bb432789a5                    application/vnd.docker.distribution.manifest.v2+json      sha256:91fc9c3924b93f76adc9cd36a0bb93e53885ff8e97df10233caa45bb432789a5 20.0 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/paradedb:v0.22.6-pg17                                                                            application/vnd.docker.distribution.manifest.v2+json      sha256:2727f84a39f0e0b8cbaf4d61b0f5deaa50ea7be60f389f7338ba1f6aafd202fa 485.1 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/paradedb@sha256:2727f84a39f0e0b8cbaf4d61b0f5deaa50ea7be60f389f7338ba1f6aafd202fa                 application/vnd.docker.distribution.manifest.v2+json      sha256:2727f84a39f0e0b8cbaf4d61b0f5deaa50ea7be60f389f7338ba1f6aafd202fa 485.1 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/platform-core:ws-archive-20261125                                                                application/vnd.oci.image.manifest.v1+json                sha256:283c8aaf0e32fa9f2655f9cf016e498125356538dffba6c5b220de2877f800d5 251.8 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/redis:7.0-alpine                                                                                 application/vnd.docker.distribution.manifest.v2+json      sha256:56e4f286b852235a50017612fcb0022d5f83416a3cca4db6684f69685708813a 12.9 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/redis@sha256:56e4f286b852235a50017612fcb0022d5f83416a3cca4db6684f69685708813a                    application/vnd.docker.distribution.manifest.v2+json      sha256:56e4f286b852235a50017612fcb0022d5f83416a3cca4db6684f69685708813a 12.9 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/verdaccio:5.31.1-amd64                                                                           application/vnd.docker.distribution.manifest.v2+json      sha256:98ed49665420f47cce8f3e23535a922351acb4b1bf7a2c0ebc7da89948a3a615 55.0 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/verdaccio@sha256:98ed49665420f47cce8f3e23535a922351acb4b1bf7a2c0ebc7da89948a3a615                application/vnd.docker.distribution.manifest.v2+json      sha256:98ed49665420f47cce8f3e23535a922351acb4b1bf7a2c0ebc7da89948a3a615 55.0 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/weknora-app:latest                                                                               application/vnd.docker.distribution.manifest.v2+json      sha256:cb4fe8b89c81d6e43754f7e5c685d155413c2da65ab2f98b8a62514f46c4e6b6 553.8 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/weknora-app@sha256:cb4fe8b89c81d6e43754f7e5c685d155413c2da65ab2f98b8a62514f46c4e6b6              application/vnd.docker.distribution.manifest.v2+json      sha256:cb4fe8b89c81d6e43754f7e5c685d155413c2da65ab2f98b8a62514f46c4e6b6 553.8 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/weknora-docreader:latest                                                                         application/vnd.docker.distribution.manifest.v2+json      sha256:b8760cefd930c771e8e6c73fa49144b186ad78260efcc69fdadac1e293e615b5 1.5 GiB   linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/weknora-docreader@sha256:b8760cefd930c771e8e6c73fa49144b186ad78260efcc69fdadac1e293e615b5        application/vnd.docker.distribution.manifest.v2+json      sha256:b8760cefd930c771e8e6c73fa49144b186ad78260efcc69fdadac1e293e615b5 1.5 GiB   linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/weknora-ui:latest                                                                                application/vnd.docker.distribution.manifest.v2+json      sha256:b71ce8491df32e8be8fa6518ac4e6ac1198ba3157da9814026c301f0441fadde 31.5 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+192.168.66.10:30002/myapps/weknora-ui@sha256:b71ce8491df32e8be8fa6518ac4e6ac1198ba3157da9814026c301f0441fadde               application/vnd.docker.distribution.manifest.v2+json      sha256:b71ce8491df32e8be8fa6518ac4e6ac1198ba3157da9814026c301f0441fadde 31.5 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-core:v2.15.4                                                                                      application/vnd.docker.distribution.manifest.v2+json      sha256:7d2ba5304a729887cdec7cb222a82b500278423de230ae5150c386a6c332b112 84.4 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-core@sha256:7d2ba5304a729887cdec7cb222a82b500278423de230ae5150c386a6c332b112                      application/vnd.docker.distribution.manifest.v2+json      sha256:7d2ba5304a729887cdec7cb222a82b500278423de230ae5150c386a6c332b112 84.4 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-db:v2.15.4                                                                                        application/vnd.docker.distribution.manifest.v2+json      sha256:a32d51e636d76303e086a7c5251a2c8415c6f165b2f87bafa914efd866c5403f 134.2 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-db@sha256:a32d51e636d76303e086a7c5251a2c8415c6f165b2f87bafa914efd866c5403f                        application/vnd.docker.distribution.manifest.v2+json      sha256:a32d51e636d76303e086a7c5251a2c8415c6f165b2f87bafa914efd866c5403f 134.2 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-jobservice:v2.15.4                                                                                application/vnd.docker.distribution.manifest.v2+json      sha256:f143578ef30e2be5c48873298257ed0fca31545025958c534e536a06765d2b82 95.1 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-jobservice@sha256:f143578ef30e2be5c48873298257ed0fca31545025958c534e536a06765d2b82                application/vnd.docker.distribution.manifest.v2+json      sha256:f143578ef30e2be5c48873298257ed0fca31545025958c534e536a06765d2b82 95.1 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-portal:v2.15.4                                                                                    application/vnd.docker.distribution.manifest.v2+json      sha256:01edf478505b21dba23a83c095f6ecac0c1e705690093edbab41e9a4d6754a75 69.7 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-portal@sha256:01edf478505b21dba23a83c095f6ecac0c1e705690093edbab41e9a4d6754a75                    application/vnd.docker.distribution.manifest.v2+json      sha256:01edf478505b21dba23a83c095f6ecac0c1e705690093edbab41e9a4d6754a75 69.7 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-registryctl:v2.15.4                                                                               application/vnd.docker.distribution.manifest.v2+json      sha256:30bd1ace4e3bb390d75b84673f98ddb4a69fcc6d116932ea764391df01943fb7 89.7 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/harbor-registryctl@sha256:30bd1ace4e3bb390d75b84673f98ddb4a69fcc6d116932ea764391df01943fb7               application/vnd.docker.distribution.manifest.v2+json      sha256:30bd1ace4e3bb390d75b84673f98ddb4a69fcc6d116932ea764391df01943fb7 89.7 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/nginx-photon:v2.15.4                                                                                     application/vnd.docker.distribution.manifest.v2+json      sha256:7eff0287d5ad0f35754e162c8481ced04bbde107153ce586cefb15ee74fa1311 67.5 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/nginx-photon@sha256:7eff0287d5ad0f35754e162c8481ced04bbde107153ce586cefb15ee74fa1311                     application/vnd.docker.distribution.manifest.v2+json      sha256:7eff0287d5ad0f35754e162c8481ced04bbde107153ce586cefb15ee74fa1311 67.5 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/registry-photon:v2.15.4                                                                                  application/vnd.docker.distribution.manifest.v2+json      sha256:dc0cb388a6445c69c8a0c406679290d2991c9698833d9e6e86a23bdfaf2f83c3 54.7 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/registry-photon@sha256:dc0cb388a6445c69c8a0c406679290d2991c9698833d9e6e86a23bdfaf2f83c3                  application/vnd.docker.distribution.manifest.v2+json      sha256:dc0cb388a6445c69c8a0c406679290d2991c9698833d9e6e86a23bdfaf2f83c3 54.7 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/trivy-adapter-photon:v2.15.4                                                                             application/vnd.docker.distribution.manifest.v2+json      sha256:813ca81b4a4ea0f44f5fa81cca2645eeb58d4b1f6c66b428df9d506174bb71d9 159.7 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/trivy-adapter-photon@sha256:813ca81b4a4ea0f44f5fa81cca2645eeb58d4b1f6c66b428df9d506174bb71d9             application/vnd.docker.distribution.manifest.v2+json      sha256:813ca81b4a4ea0f44f5fa81cca2645eeb58d4b1f6c66b428df9d506174bb71d9 159.7 MiB linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/valkey-photon:v2.15.4                                                                                    application/vnd.docker.distribution.manifest.v2+json      sha256:bb022e8f236f56f53cee7bb1f609595e497da67d829048e0af2284f97e6eb54f 82.8 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/goharbor/valkey-photon@sha256:bb022e8f236f56f53cee7bb1f609595e497da67d829048e0af2284f97e6eb54f                    application/vnd.docker.distribution.manifest.v2+json      sha256:bb022e8f236f56f53cee7bb1f609595e497da67d829048e0af2284f97e6eb54f 82.8 MiB  linux/amd64                                                                                                         io.cri-containerd.image=managed 
+docker.io/langgenius/dify-agent-backend:1.18.0                                                                              application/vnd.oci.image.index.v1+json                   sha256:80d638d7114bb0fbe954952e37da1f464b61969ff870c0b173963b9f2b91e06e 333.3 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-agent-backend@sha256:80d638d7114bb0fbe954952e37da1f464b61969ff870c0b173963b9f2b91e06e             application/vnd.oci.image.index.v1+json                   sha256:80d638d7114bb0fbe954952e37da1f464b61969ff870c0b173963b9f2b91e06e 333.3 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-agent-local-sandbox:1.18.0                                                                        application/vnd.oci.image.index.v1+json                   sha256:4c0bdcae2069df2bc4ba4e32547ac898cb66204378634f630d874c51ad81b1fd 188.5 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-agent-local-sandbox@sha256:4c0bdcae2069df2bc4ba4e32547ac898cb66204378634f630d874c51ad81b1fd       application/vnd.oci.image.index.v1+json                   sha256:4c0bdcae2069df2bc4ba4e32547ac898cb66204378634f630d874c51ad81b1fd 188.5 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-api:1.18.0                                                                                        application/vnd.oci.image.index.v1+json                   sha256:0120970fb4ea59aa328d63b7dda635cccc071efb8aae470cd07115a026dbffd3 873.9 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-api@sha256:0120970fb4ea59aa328d63b7dda635cccc071efb8aae470cd07115a026dbffd3                       application/vnd.oci.image.index.v1+json                   sha256:0120970fb4ea59aa328d63b7dda635cccc071efb8aae470cd07115a026dbffd3 873.9 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-plugin-daemon:0.6.10-local                                                                        application/vnd.docker.distribution.manifest.list.v2+json sha256:34412a22d1e1d1a6c73727fef88cffbcdd9be7a21bf9ad3076b4bf5c1b88fd9b 571.7 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-plugin-daemon@sha256:34412a22d1e1d1a6c73727fef88cffbcdd9be7a21bf9ad3076b4bf5c1b88fd9b             application/vnd.docker.distribution.manifest.list.v2+json sha256:34412a22d1e1d1a6c73727fef88cffbcdd9be7a21bf9ad3076b4bf5c1b88fd9b 571.7 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-sandbox:0.2.15                                                                                    application/vnd.docker.distribution.manifest.list.v2+json sha256:750e1111426ef31a9217b81c98cccfb750f17b182af3221102e420afa9f0928e 208.6 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-sandbox@sha256:750e1111426ef31a9217b81c98cccfb750f17b182af3221102e420afa9f0928e                   application/vnd.docker.distribution.manifest.list.v2+json sha256:750e1111426ef31a9217b81c98cccfb750f17b182af3221102e420afa9f0928e 208.6 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-web:1.18.0                                                                                        application/vnd.oci.image.index.v1+json                   sha256:e55a6bf1addf109c3655567663f906624f0980061efed864e0f07d23c71fa385 191.0 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/langgenius/dify-web@sha256:e55a6bf1addf109c3655567663f906624f0980061efed864e0f07d23c71fa385                       application/vnd.oci.image.index.v1+json                   sha256:e55a6bf1addf109c3655567663f906624f0980061efed864e0f07d23c71fa385 191.0 MiB linux/amd64,linux/arm64                                                                                             io.cri-containerd.image=managed 
+docker.io/library/busybox:latest                                                                                            application/vnd.oci.image.index.v1+json                   sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 2.1 MiB   linux/386,linux/amd64,linux/arm/v5,linux/arm/v6,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x io.cri-containerd.image=managed 
+docker.io/library/busybox@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4                           application/vnd.oci.image.index.v1+json                   sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 2.1 MiB   linux/386,linux/amd64,linux/arm/v5,linux/arm/v6,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x io.cri-containerd.image=managed 
+docker.io/library/nginx:latest                                                                                              application/vnd.oci.image.index.v1+json                   sha256:6a3df739b6312289e87d70947d900669c1b3087474ece5814b9c01bbf2e6dde3 61.0 MiB  linux/386,linux/amd64,linux/arm/v5,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x              io.cri-containerd.image=managed 
+docker.io/library/nginx@sha256:6a3df739b6312289e87d70947d900669c1b3087474ece5814b9c01bbf2e6dde3                             application/vnd.oci.image.index.v1+json                   sha256:6a3df739b6312289e87d70947d900669c1b3087474ece5814b9c01bbf2e6dde3 61.0 MiB  linux/386,linux/amd64,linux/arm/v5,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x              io.cri-containerd.image=managed 
+docker.io/library/postgres:15-alpine                                                                                        application/vnd.oci.image.index.v1+json                   sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d 110.1 MiB linux/386,linux/amd64,linux/arm/v6,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x              io.cri-containerd.image=managed 
+docker.io/library/postgres:16-bookworm                                                                                      application/vnd.oci.image.index.v1+json                   sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175 153.9 MiB linux/386,linux/amd64,linux/arm/v7,linux/arm64/v8,linux/ppc64le                                                     io.cri-containerd.image=managed 
+docker.io/library/postgres@sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175                          application/vnd.oci.image.index.v1+json                   sha256:ce3efec6bc404f6b15ebf5d9bed6b45a9d4655aea238d7dacc3467ccb05a1175 153.9 MiB linux/386,linux/amd64,linux/arm/v7,linux/arm64/v8,linux/ppc64le                                                     io.cri-containerd.image=managed 
+docker.io/library/postgres@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d                          application/vnd.oci.image.index.v1+json                   sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d 110.1 MiB linux/386,linux/amd64,linux/arm/v6,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x              io.cri-containerd.image=managed 
+docker.io/library/redis:6-alpine                                                                                            application/vnd.oci.image.index.v1+json                   sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881 11.1 MiB  linux/386,linux/amd64,linux/arm/v6,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x              io.cri-containerd.image=managed 
+docker.io/library/redis@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881                             application/vnd.oci.image.index.v1+json                   sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881 11.1 MiB  linux/386,linux/amd64,linux/arm/v6,linux/arm/v7,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x              io.cri-containerd.image=managed 
+docker.io/portainer/portainer-ce:2.45.3                                                                                     application/vnd.oci.image.index.v1+json                   sha256:3609c307943bca8e5c492f69ddd6965df177208b50678a4cff28391c8dd4e96e 42.8 MiB  linux/amd64,linux/arm/v7,linux/arm64,linux/ppc64le,windows/amd64                                                    io.cri-containerd.image=managed 
+docker.io/portainer/portainer-ce@sha256:3609c307943bca8e5c492f69ddd6965df177208b50678a4cff28391c8dd4e96e                    application/vnd.oci.image.index.v1+json                   sha256:3609c307943bca8e5c492f69ddd6965df177208b50678a4cff28391c8dd4e96e 42.8 MiB  linux/amd64,linux/arm/v7,linux/arm64,linux/ppc64le,windows/amd64                                                    io.cri-containerd.image=managed 
+docker.io/rancher/klipper-lb:v0.4.17                                                                                        application/vnd.oci.image.index.v1+json                   sha256:910944bb0bd94f060a82a56ca1ea1c577d3e49b3473a093a47a985f32e92d94a 5.0 MiB   linux/amd64,linux/arm/v7,linux/arm64                                                                                io.cri-containerd.image=managed 
+docker.io/rancher/klipper-lb@sha256:910944bb0bd94f060a82a56ca1ea1c577d3e49b3473a093a47a985f32e92d94a                        application/vnd.oci.image.index.v1+json                   sha256:910944bb0bd94f060a82a56ca1ea1c577d3e49b3473a093a47a985f32e92d94a 5.0 MiB   linux/amd64,linux/arm/v7,linux/arm64                                                                                io.cri-containerd.image=managed 
+docker.io/rancher/local-path-provisioner:v0.0.37                                                                            application/vnd.oci.image.index.v1+json                   sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f 14.4 MiB  linux/amd64,linux/arm/v7,linux/arm64,linux/ppc64le,linux/riscv64,linux/s390x                                        io.cri-containerd.image=managed 
+docker.io/rancher/local-path-provisioner@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f            application/vnd.oci.image.index.v1+json                   sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f 14.4 MiB  linux/amd64,linux/arm/v7,linux/arm64,linux/ppc64le,linux/riscv64,linux/s390x                                        io.cri-containerd.image=managed 
+docker.io/rancher/mirrored-coredns-coredns:1.14.7                                                                           application/vnd.docker.distribution.manifest.list.v2+json sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286 23.1 MiB  linux/amd64,linux/arm/v7,linux/arm64,linux/loong64,linux/ppc64le,linux/riscv64,linux/s390x                          io.cri-containerd.image=managed 
+docker.io/rancher/mirrored-coredns-coredns@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286          application/vnd.docker.distribution.manifest.list.v2+json sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286 23.1 MiB  linux/amd64,linux/arm/v7,linux/arm64,linux/loong64,linux/ppc64le,linux/riscv64,linux/s390x                          io.cri-containerd.image=managed 
+docker.io/rancher/mirrored-library-traefik:3.7.13                                                                           application/vnd.oci.image.index.v1+json                   sha256:f86a2cab1b5c649070c49f883c743dd32d8485a56e3368c5f93b9e91f1e91259 52.7 MiB  linux/amd64,linux/arm/v6,linux/arm64/v8,linux/ppc64le,linux/riscv64,linux/s390x                                     io.cri-containerd.image=managed 
+
+===== home_dir | exit_code=2 | 0.06s =====
+$ ls -la ~ 2>&1; echo '---'; ls -la ~/gitea-deploy 2>&1
+[stdout]
+总计 4271960
+drwx------  63 raticat raticat      12288 11月27日 18:03 .
+drwxr-xr-x   3 root    root          4096 10月24日 00:08 ..
+-rw-rw-r--   1 raticat raticat       1146 10月27日 22:53 accept2.sh
+-rw-rw-r--   1 raticat raticat        460 11月22日 17:47 arm64.log
+-rwx--x--x   1 raticat raticat         21 11月25日 02:50 askpass.sh
+-rw-------   1 raticat raticat       8040 10月24日 19:27 .bash_history
+-rw-r--r--   1 raticat raticat        220 10月24日 00:08 .bash_logout
+-rw-r--r--   1 raticat raticat       3526 10月24日 00:08 .bashrc
+drwxrwxr-x   2 raticat raticat       4096 11月22日 17:14 bin
+-rwxr-xr-x   1 raticat raticat        487 11月11日 23:44 bootstrap_compose.sh
+-rw-rw-r--   1 raticat raticat       1290 11月 3日 01:05 build-emb.log
+-rw-rw-r--   1 raticat raticat       1396 11月 3日 05:51 build-rr.log
+drwxr-xr-x   3 raticat raticat       4096 11月24日 08:23 .cache
+drwxrwxr-x   2 raticat raticat       4096 10月24日 02:34 certs
+-rw-rw-r--   1 raticat raticat        118 10月26日 00:25 check_daemon.sh
+-rw-rw-r--   1 raticat raticat        851 10月30日 00:30 check_img.sh
+-rw-rw-r--   1 raticat raticat        215 10月26日 00:13 check.sh
+-rw-rw-r--   1 raticat raticat       1103 10月27日 23:10 check-store-dirs.sh
+-rw-rw-r--   1 raticat raticat        685 10月27日 23:10 check-store-path.sh
+-rw-rw-r--   1 raticat raticat        409 10月27日 23:04 check-wg2.sh
+-rw-rw-r--   1 raticat raticat        830 10月27日 23:01 check-whale.sh
+-rw-rw-r--   1 raticat raticat       8168 10月25日 21:14 compose-guard.md
+drwxrwxr-x   3 raticat raticat       4096 10月24日 01:40 .config
+-rw-rw-r--   1 raticat raticat       2659 10月25日 22:54 cordis.patch.yml
+-rw-rw-r--   1 raticat raticat        223 10月25日 22:54 cordis.yml
+-rw-rw-r--   1 raticat raticat  341511086 10月25日 23:19 deepseek-harness-devtools-min-arm64-0.2.1-rc.3.tar.gz
+-rw-rw-r--   1 raticat raticat       1246 10月27日 23:23 diag-cores.sh
+-rw-rw-r--   1 raticat raticat       1158 10月27日 23:31 diag-dsh-core.sh
+-rw-rw-r--   1 raticat raticat       1183 10月27日 22:51 diag-final.sh
+-rw-rw-r--   1 raticat raticat       1470 10月27日 22:48 diag-hardlink.sh
+-rw-rw-r--   1 raticat raticat       1212 10月27日 23:29 diag-hoist-cfg.sh
+-rw-rw-r--   1 raticat raticat       1336 10月27日 23:18 diag-npmrc.sh
+-rw-rw-r--   1 raticat raticat        995 10月27日 23:23 diag-pkgjson.sh
+-rw-rw-r--   1 raticat raticat       1488 10月27日 22:46 diag-store.sh
+-rw-rw-r--   1 raticat raticat       1401 10月27日 23:31 diag-tools-ver.sh
+-rw-rw-r--   1 raticat raticat       1575 10月27日 22:52 diag-xattr.sh
+drwxrwxr-x   2 raticat raticat       4096 11月 3日 09:07 dify-extra-images
+-rw-rw-r--   1 raticat raticat       1145 10月25日 23:49 dify-offline-step1b.sh
+-rw-rw-r--   1 raticat raticat       1822 10月25日 23:46 dify-offline-step1.sh
+drwxrwxr-x   6 raticat raticat       4096 11月 3日 09:30 dify-plugin-offline-packager
+drwxrwxr-x   3 raticat raticat       4096 11月13日 06:01 dist
+drwx------   4 raticat raticat       4096 11月11日 23:40 .docker
+-rw-rw-r--   1 raticat raticat        921 10月30日 00:31 do_deploy.sh
+drwx------   5 raticat raticat       4096 11月 3日 22:33 .dsh
+drwxrwxr-x   3 raticat raticat       4096 10月29日 22:00 dsh
+drwxrwxr-x  10 raticat raticat       4096 11月12日 00:33 dsh-api
+drwxrwxr-x   5 raticat raticat       4096 11月12日 00:56 dsh-api-offline-1.0.0
+-rw-rw-r--   1 raticat raticat   95105202 11月12日 00:56 dsh-api-offline-1.0.0.tar.gz
+drwxrwxr-x   3 raticat raticat       4096 11月22日 19:10 dsh-engine
+drwxrwxr-x   4 raticat raticat       4096 11月 3日 23:19 dsh-executor
+drwxrwxr-x   9 raticat raticat       4096 11月22日 22:30 dsh-facts
+-rw-rw-r--   1 raticat raticat      16263 10月25日 22:54 dsh-login-guard-row.mjs
+drwxrwxr-x   3 raticat raticat       4096 10月30日 23:44 dsh-market-offline-45
+-rw-rw-r--   1 raticat raticat  377635083 10月30日 02:12 dsh-market-offline-45.tar.gz
+drwxrwxr-x   6 raticat raticat       4096 10月30日 01:57 dsh-offline-pack
+drwxrwxrwx   7 root    root          4096 11月22日 17:54 dsh-phase0
+-rw-rw-r--   1 raticat raticat      73373 11月22日 17:16 dsh-phase0.tgz
+drwxrwxr-x   2 raticat raticat       4096 10月30日 02:12 dsh-plugin-dev
+drwxr-xr-x   7 raticat raticat       4096 11月 1日 17:15 dsh-plugin-market
+-rw-rw-r--   1 raticat raticat      31567 10月30日 00:59 dsh-plugin-market-0.1.8-src.tar.gz
+-rw-rw-r--   1 raticat raticat      31814 10月30日 01:10 dsh-plugin-market-0.1.9-src.tar.gz
+-rw-rw-r--   1 raticat raticat      32817 10月30日 02:06 dsh-plugin-market-0.2.0-src.tar.gz
+drwxrwxr-x   3 raticat raticat       4096 10月30日 01:53 dsh-plugin-offline
+drwxrwxr-x   4 raticat raticat       4096 11月12日 00:18 dsh-plugin-packager
+drwx------   7 raticat raticat       4096 10月29日 23:00 dsh-plugin-registry
+drwxrwxr-x   2 raticat raticat       4096 10月25日 23:37 dsh-plugins
+drwxrwxr-x   8 raticat raticat       4096 11月24日 00:40 dsh-review
+-rw-rw-r--   1 raticat raticat       1853 10月27日 23:21 dsh.yaml
+-rw-rw-r--   1 raticat raticat      45710 10月25日 13:36 dump.yml
+drwxrwxr-x   2 raticat raticat       4096 10月27日 22:35 ext-plugins
+-rw-rw-r--   1 raticat raticat       1185 10月25日 23:54 extract_images.py
+-rw-rw-r--   1 raticat raticat        876 10月27日 23:46 fetch-pack.sh
+-rw-rw-r--   1 raticat raticat       1196 10月27日 22:46 final-accept.sh
+-rw-rw-r--   1 raticat raticat       1966 10月27日 23:44 final-verify.sh
+-rw-rw-r--   1 raticat raticat        713 10月30日 00:30 final_verify.sh
+-rw-rw-r--   1 raticat raticat        478 10月27日 23:26 fix-hoist2.sh
+-rw-rw-r--   1 raticat raticat       1530 10月27日 23:25 fix-hoist.sh
+-rw-rw-r--   1 raticat raticat       1625 10月27日 23:30 fix-isolated.sh
+-rw-rw-r--   1 raticat raticat       1283 10月27日 23:27 fix-online-install.sh
+-rw-rw-r--   1 raticat raticat       1858 10月27日 23:33 fix-override.sh
+-rw-rw-r--   1 raticat raticat       2256 10月27日 23:35 fix-workspace-yaml2.sh
+-rw-rw-r--   1 raticat raticat       1409 10月27日 23:34 fix-workspace-yaml.sh
+-rw-rw-r--   1 raticat raticat       2161 10月27日 23:36 fix-ws3.sh
+-rw-rw-r--   1 raticat raticat       2030 10月27日 23:37 fix-ws4.sh
+-rw-rw-r--   1 raticat raticat       2604 10月27日 23:38 fix-ws5.sh
+-rw-rw-r--   1 raticat raticat       2312 10月27日 23:39 fix-ws7.sh
+-rw-rw-r--   1 raticat raticat       2379 10月27日 23:41 fix-ws8.sh
+-rw-rw-r--   1 raticat raticat       1967 10月27日 23:42 fix-ws9.sh
+-rw-rw-r--   1 raticat raticat       4147 11月22日 17:09 headless_probe.py
+-rw-rw-r--   1 raticat raticat        191 10月25日 23:54 inspect_values.sh
+-rw-rw-r--   1 raticat raticat       1522 10月27日 23:19 install6b.sh
+-rw-rw-r--   1 raticat raticat       1274 10月27日 23:20 install6-inner.sh
+-rw-rw-r--   1 raticat raticat       1462 10月27日 23:18 install6.sh
+-rw-rw-r--   1 raticat raticat        900 10月27日 22:36 install-online.sh
+-rw-rw-r--   1 raticat raticat     217191 10月25日 13:07 islibaodong-dsh-login-0.3.7.tgz
+drwxr-x---   3 raticat raticat       4096 10月24日 01:32 .kube
+drwxrwxr-x   2 raticat raticat       4096 11月22日 21:34 lc
+drwxrwxr-x  27 raticat raticat       4096 11月22日 22:13 lc2
+-rw-rw-r--   1 raticat raticat   26584783 11月22日 21:34 lc-src.zip
+-rw-------   1 raticat raticat         20 10月24日 00:54 .lesshst
+drwx------   6 raticat raticat       4096 11月24日 08:23 .local
+-rw-rw-r--   1 raticat raticat      19813 10月30日 00:31 market-src.tar.gz
+drwx------   4 raticat raticat       4096 11月23日 15:25 .mc
+drwxrwxr-x   5 raticat raticat       4096 11月13日 06:00 mnemon-offline
+drwxrwxr-x   7 raticat raticat       4096 11月22日 22:40 mnemon-probe
+drwxrwxr-x   6 raticat raticat       4096 11月22日 23:17 mnemon-v9
+-rw-rw-r--   1 raticat raticat 2513264897 10月24日 19:25 models.7z
+-rw-------   1 root    root     837964800 11月22日 17:48 mongo_arm64.tar
+-rw-r--r--   1 root    root             5 11月22日 17:48 mongo_done
+-rw-rw-r--   1 raticat raticat        868 11月 3日 01:02 ms-emb.log
+-rw-rw-r--   1 raticat raticat        978 11月 3日 01:22 ms-rr.log
+drwxr-xr-x   4 raticat raticat       4096 10月24日 02:26 my-nginx
+-rw-------   1 raticat raticat         58 11月 2日 00:21 .node_repl_history
+drwxrwxr-x   4 raticat raticat       4096 11月24日 01:23 .npm
+-rw-------   1 raticat raticat         91 10月29日 23:31 .npmrc
+drwxrwxr-x   4 raticat raticat       4096 11月24日 08:18 offline-arm64
+drwxrwxr-x   3 raticat raticat       4096 11月22日 18:00 out
+drwxrwxr-x   3 raticat raticat       4096 11月24日 22:26 p1-eval
+-rw-rw-r--   1 raticat raticat       1629 10月27日 22:41 package-and-accept.sh
+-rw-rw-r--   1 raticat raticat      19759 11月 3日 23:09 packager-batch.log
+-rwxrwxr-x   1 raticat raticat        704 11月 3日 21:37 packager-batch.sh
+-rw-rw-r--   1 raticat raticat       1726 10月27日 23:45 pack-pvc.sh
+-rw-rw-r--   1 raticat raticat       2443 10月25日 22:13 patch-dsh-login-allowlist.mjs
+drwxrwxr-x   4 raticat raticat       4096 10月26日 21:22 pd15-lib
+drwxrwxr-x   4 raticat raticat       4096 10月26日 21:34 pd22a-lib
+drwxrwxr-x   4 raticat raticat       4096 10月26日 21:24 pd22-lib
+drwxrwxr-x   2 raticat raticat       4096 10月26日 22:10 pd-images
+drwxrwxr-x   6 raticat raticat       4096 11月23日 15:58 phase2-segment2
+-rw-r--r--   1 root    root         14711 11月23日 11:52 pin-container-inspect.json
+drwxrwxr-x   2 raticat raticat       4096 11月 3日 09:20 plugins-transfer
+drwxrwxr-x   3 raticat raticat       4096 11月15日 23:51 plumb
+-rw-rw-r--   1 raticat raticat    2203524 10月27日 23:46 pnpm-metadata-mirror-new.tar.gz
+-rw-rw-r--   1 raticat raticat    2021424 10月27日 23:17 pnpm-metadata-mirror.tar.gz
+-rw-rw-r--   1 raticat raticat    4662960 10月27日 01:02 pnpm-store-offline.tar.gz
+-rw-rw-r--   1 raticat raticat   37389494 10月27日 23:17 pnpm-store-v11-fixed-new.tar.gz
+-rw-rw-r--   1 raticat raticat   37389494 10月27日 22:53 pnpm-store-v11-fixed.tar.gz
+-rw-rw-r--   1 raticat raticat   41571226 10月25日 23:40 pnpm-store-v11-full.tar.gz
+-rw-rw-r--   1 raticat raticat   39455629 10月27日 23:46 pnpm-store-v11-new.tar.gz
+-rw-rw-r--   1 raticat raticat    6216690 10月25日 22:54 pnpm-store-v11.tar.gz
+drwxrwxr-x   3 raticat raticat       4096 11月 9日 23:59 prestep-work
+-rw-rw-r--   1 raticat raticat       2553 10月27日 23:39 probe-wg.sh
+drwxrwxr-x   3 raticat raticat       4096 11月 1日 22:16 prod-pkg
+-rw-r--r--   1 raticat raticat        807 10月24日 00:08 .profile
+-rw-r--r--   1 root    root           248 11月22日 18:24 pull_lc2.log
+-rw-r--r--   1 root    root          2569 11月22日 18:31 pull_lc3.log
+-rw-r--r--   1 root    root           693 11月22日 18:33 pull_lc4.log
+-rw-r--r--   1 root    root           944 11月22日 20:38 pull_lc5.log
+-rwxr-xr-x   1 raticat raticat        239 11月22日 18:25 pull_lc_b.sh
+-rwxr-xr-x   1 raticat raticat        136 11月22日 18:33 pull_lc_c.sh
+-rwxr-xr-x   1 raticat raticat        136 11月22日 20:38 pull_lc_d.sh
+-rw-r--r--   1 root    root          2051 11月22日 18:21 pull_lc.log
+-rwxr-xr-x   1 raticat raticat        289 11月22日 18:24 pull_lc.sh
+-rw-r--r--   1 root    root          1295 11月22日 18:25 pull_mongo2.log
+-rw-r--r--   1 root    root           454 11月22日 18:20 pull_mongo_amd64.log
+-rw-r--r--   1 root    root          1245 11月22日 17:48 pull_mongo.log
+-rw-rw-r--   1 raticat raticat       1543 11月24日 00:33 pull-node-22.log
+-rw-rw-r--   1 raticat raticat       1597 11月24日 00:33 pull-node-24.log
+-rw-rw-r--   1 raticat raticat       2864 10月24日 19:11 pull_weknora_images.sh
+-rw-rw-r--   1 raticat raticat       1547 10月27日 23:24 pvc-diag.sh
+drwxrwxr-x   8 raticat raticat       4096 11月 3日 00:15 pylibs
+drwxrwxr-x   2 raticat raticat       4096 11月 3日 05:52 qwen37-offline-kit
+-rw-rw-r--   1 raticat raticat        896 10月27日 23:33 rebuild-diag2.sh
+-rw-rw-r--   1 raticat raticat        773 10月27日 23:28 rebuild-diag.sh
+-rw-rw-r--   1 raticat raticat      73813 11月22日 18:02 repo-src.tgz
+-rw-rw-r--   1 raticat raticat       1023 10月27日 23:43 restore-dsh-verify.sh
+-rw-rw-r--   1 raticat raticat       3690 10月27日 23:51 restore-offline-env-final.sh
+-rw-rw-r--   1 raticat raticat       2427 10月27日 23:17 restore-offline-env.sh
+-rw-rw-r--   1 raticat raticat        171 10月25日 23:53 run_extract.sh
+-rw-rw-r--   1 raticat raticat         19 11月13日 00:50 sample_up.txt
+drwxrwxr-x   4 raticat raticat       4096 11月16日 01:27 sandbox-images
+-rw-rw-r--   1 raticat raticat       1057 10月30日 00:27 scan_unpublished.sh
+drwxrwxr-x   5 raticat raticat       4096 11月23日 22:34 scheduler-autoscale
+drwxrwxr-x   6 raticat raticat       4096 11月22日 19:06 scheduler-build
+-rw-rw-r--   1 raticat raticat          5 11月 3日 23:16 _sftp_test.txt
+-rw-r--r--   1 root    root          7678 11月22日 17:57 skel_amd64.log
+-rw-r--r--   1 root    root          3440 11月22日 18:12 skel_arm64.log
+drwx------   2 raticat raticat       4096 10月25日 02:51 .ssh
+-rw-rw-r--   1 raticat raticat        930 10月25日 23:55 step2_pull.sh
+-rw-rw-r--   1 raticat raticat        795 10月26日 00:21 step3_save.sh
+-rw-rw-r--   1 raticat raticat       1273 10月26日 00:23 step4.sh
+-rw-rw-r--   1 raticat raticat        609 10月26日 00:24 step5.sh
+-rw-rw-r--   1 raticat raticat        616 10月26日 00:24 step6.sh
+-rw-rw-r--   1 raticat raticat        448 10月26日 00:26 step7.sh
+drwxrwxr-x 374 raticat raticat      16384 10月30日 01:37 storage-full
+-rw-r--r--   1 raticat raticat          0 10月24日 01:15 .sudo_as_admin_successful
+-rw-rw-r--   1 raticat raticat       1205 10月27日 23:52 sync-script.sh
+-rw-rw-r--   1 raticat raticat        738 10月27日 22:50 tar-cap-test.sh
+-rw-rw-r--   1 raticat raticat       1134 10月27日 22:43 test-reloc.sh
+-rw-rw-r--   1 raticat raticat       1208 10月27日 22:44 test-tar-extract.sh
+-rw-r--r--   1 raticat raticat        134 11月23日 01:50 _tmp_inspect.sh
+-rw-rw-r--   1 raticat raticat       1914 10月24日 19:39 upload_weknora_images.sh
+-rw-rw-r--   1 raticat raticat       1434 10月27日 23:21 verify-after-restart.sh
+drwxrwxr-x   3 raticat raticat       4096 11月22日 23:49 verify-harness
+drwxrwxr-x  44 raticat raticat       4096 11月23日 02:21 verify-harness-mem
+-rw-rw-r--   1 raticat raticat       1538 10月30日 00:25 verify_market.sh
+-rw-rw-r--   1 raticat raticat       1445 10月27日 22:41 verify-offline.sh
+-rw-rw-r--   1 raticat raticat       8695 10月25日 21:16 verify-option-A.md
+-rw-rw-r--   1 raticat raticat        641 10月27日 23:17 verify-pvc-store.sh
+-rw-rw-r--   1 raticat raticat       1013 10月30日 00:28 verify_upload.sh
+-rw-rw-r--   1 raticat raticat        496 10月27日 23:06 verify-whale2.sh
+-rw-rw-r--   1 raticat raticat        624 10月27日 23:06 verify-whale.sh
+-rw-rw-r--   1 raticat raticat       5098 11月 2日 23:46 vllm-pull2.log
+-rw-rw-r--   1 raticat raticat       3411 11月 3日 00:21 vllm-pull3.log
+-rw-rw-r--   1 raticat raticat       6042 11月 3日 00:51 vllm-pull4.log
+-rw-rw-r--   1 raticat raticat       4298 11月 2日 23:32 vllm-pull.log
+-rw-rw-r--   1 raticat raticat        712 11月23日 12:02 _vm_cleanpods.sh
+-rw-rw-r--   1 raticat raticat        586 11月23日 12:07 _vm_health.sh
+-rw-rw-r--   1 raticat raticat        837 11月23日 12:05 _vm_import.sh
+-rw-rw-r--   1 raticat raticat        418 11月23日 12:02 _vm_probe2.sh
+-rw-rw-r--   1 raticat raticat        848 11月23日 12:03 _vm_probe3.sh
+-rw-rw-r--   1 raticat raticat       1058 11月23日 12:03 _vm_probe4.sh
+-rw-rw-r--   1 raticat raticat        597 11月23日 12:04 _vm_probe5.sh
+-rw-rw-r--   1 raticat raticat        751 11月23日 12:00 _vm_probe.sh
+-rw-rw-r--   1 raticat raticat        452 11月23日 12:04 _vm_recreate.sh
+-rw-rw-r--   1 raticat raticat        783 11月23日 12:05 _vm_registry.sh
+-rw-rw-r--   1 raticat raticat        998 11月23日 12:03 _vm_requests.sh
+-rw-rw-r--   1 raticat raticat       8759 11月22日 17:14 warmpool_poc.py
+drwxrwxr-x   5 raticat raticat       4096 10月25日 02:52 weknora
+-rw-rw-r--   1 raticat raticat       1019 10月27日 23:04 wg-deploy.sh
+drwxrwxr-x   5 raticat raticat       4096 10月27日 21:41 whale-girl-离线安装包
+-rw-rw-r--   1 raticat raticat    7285191 10月27日 23:03 whale-girl-offline-pkg.tar.gz
+-rw-rw-r--   1 raticat raticat    2616510 10月27日 01:02 whale-girl-offline.tar.gz
+drwxrwxr-x   3 raticat raticat       4096 11月27日 18:04 .xterminal
+-rw-rw-r--   1 raticat raticat      50542 10月30日 05:31 .zcompdump
+drwxrwxr-x  10 raticat raticat       4096 11月16日 01:06 zhunsheng
+-rw-------   1 raticat raticat      25685 11月27日 18:03 .zsh_history
+-rw-r--r--   1 raticat raticat       1295 10月24日 19:28 .zshrc
+---
+ls: 无法访问 '/home/raticat/gitea-deploy': 没有那个文件或目录
+
+===== registries_yaml | exit_code=0 | 0.04s =====
+$ cat /etc/rancher/k3s/registries.yaml 2>&1
+[stdout]
+
+mirrors:
+
+  docker.io:
+
+    endpoint:
+
+      - "https://docker.m.daocloud.io"
+
+      - "https://docker.1ms.run"
+
+  "192.168.66.10:30002":
+
+    endpoint:
+
+      - "http://192.168.66.10:30002"
+
+configs:
+
+  "192.168.66.10:30002":
+
+    auth:
+
+      username: dev
+
+      password: Zsypp521!
+
+    tls:
+
+      insecure_skip_verify: true
+

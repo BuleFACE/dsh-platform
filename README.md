@@ -1,143 +1,125 @@
-# DSH Agent 产品化重构 · Monorepo
+# DSH Agent
 
-DSH 只做 **headless 引擎**（Engine-as-a-Service）；门户与会话层 **二开 LibreChat（MIT）**，源码在独立仓 `librechat-dsh`；
-自研核心收窄为 **引擎适配器 / 调度器 / 四库网关 / 任务中心**。全栈 Node 24 + TypeScript。
+> **AaaS（Agent as a Service）**：把会干活的 Agent 做成组织可分配、可管理、可计量、数据留在内网的服务。
+> **产品目标：Agent SDK** —— 一套引擎与契约，对内可编排、对外可集成、全程可审计。
 
-> 当前阶段：**脚手架最小集已跑通，进入搭积木阶段**。积木清单见
-> [`docs/开发计划-脚手架增量-26批起-20261202.md`](docs/开发计划-脚手架增量-26批起-20261202.md)。
+DSH Agent 不是一个聊天框，是一层「Agent 供给能力」：用户按需取用一个能读写文件、调用工具、跑长任务的智能体，平台负责身份、配额、审计与数据边界。三种运行形态（本机 / 云主机 / 内网集群）共用同一套代码，只换配置。
 
-## 仓库
+## 现在是什么状态
 
-| 仓库 | 地址 | 内容 |
-|---|---|---|
-| 主仓（本仓库） | `github.com/BuleFACE/dsh-platform` | platform-core、engine-bridge、shared、scheduler、desktop、deploy、config、docs |
-| 门户仓（独立） | `github.com/BuleFACE/librechat-dsh` | LibreChat 二开（fork，含上游完整历史） |
+| 层 | 状态 |
+|---|---|
+| 设计 | 基线 v1 收口（§0–§13，2632 行）+ AaaS 目标态 R1–R9 详细设计已出，决策项基本拍完 |
+| 代码 | 脚手架最小集已跑通：门户 ↔ platform-core ↔ engine-bridge ↔ 引擎，真实流式回复、刷新后会话持久化已验证 |
+| 运行 | 测试 VM（x86 Debian 13 + k3s）常态在线，门户 `http://192.168.66.10:30180` |
+| 建设方式 | **脚手架 + 积木**：先立最小集，之后每个增量都是一块可独立合入、可独立回滚的积木 |
 
-两仓均私有，`main` 为开发主线。历史 Gitee 主线以 `legacy-main-gitee` 分支保留。
+积木清单与排期见 [`docs/开发计划-脚手架增量-26批起-20261202.md`](docs/开发计划-脚手架增量-26批起-20261202.md)。
 
-## 架构一览
-
-```
-用户浏览器 ──► LibreChat 门户（门户仓）         NodePort 30180
-                 │  /api/dsh-admin/*  代理 ──► platform-core  /admin/*（只读 8 条）
-                 │  /api/dsh-chat/*   轻量对话页 ──► platform-core  /v1/chat/completions
-                 │  custom endpoint ───────────►  platform-core  /v1（OpenAI 兼容 facade）
-                 ▼
-             platform-core （自研核心：适配器 + 调度 + 四库网关 + 任务中心）   端口 3100
-                 │  C7 事件总线（NATS JetStream）
-                 ▼
-             engine-bridge（引擎会话桥）──► DSH headless 引擎（Pod 内 dsh 进程）
-
-依赖：MongoDB（门户）/ PostgreSQL（四库 + 审计）/ NATS（C7）/ MinIO（归档）
-```
-
-## 目录结构
+## 架构
 
 ```
-config/                  配置基线：base.yaml + <env>.yaml + <env>.env（同一代码，只换配置）
+用户 ──► 门户（LibreChat 二开，会话/RBAC/市场页）        NodePort 30180
+           │  /api/dsh-admin/*   管理代理 ──► platform-core /admin/*
+           │  /api/dsh-chat/*    轻量对话 ──► platform-core /v1/chat/completions
+           │  custom endpoint ────────────► platform-core /v1（OpenAI 兼容门面）
+           ▼
+       platform-core（自研核心：门面 + 适配器 + 调度 + 四库网关 + 任务中心）   :3100
+           │  C7 事件总线（NATS JetStream，会话真相源）
+           ▼
+       engine-bridge（会话桥：一个会话一个引擎进程）──► 执行引擎（DSH 原生）
+                                          └─► 工具 / 工作区 / 四库只读检索
+
+依赖：MongoDB（门户）· PostgreSQL（四库台账 + 审计）· NATS（C7）· MinIO（归档）
+```
+
+三条硬约束：**引擎不认识用户**（身份只在平台侧）、**引擎无状态**（会话真相源在 C7）、**执行归属随执行器**（本机跑在本机，集群跑在 Pod）。
+
+## 目录
+
+```
+config/                 配置基线：base.yaml + <env>.yaml + <env>.env，同一代码只换配置
 packages/
-  shared/                引擎适配器契约 + OpenAI 兼容 facade + mock 引擎
-  platform-core/         NestJS 核心服务：/v1、/admin、/healthz；模块 admin/c7/session/archive/audit/mcp/facade/fourlib
-  engine-bridge/         DSH 引擎会话桥：一个 Pod 一个 dsh 进程，接 C7
-  scheduler/             调度器（暖池 PoC → 生产调度）
-  dsh-plugin-agent-memory/   DSH 记忆插件（原生插件形态）
-  dsh-plugin-event-seam/     DSH 事件缝插件
-  desktop/               Electron 桌面壳（探针阶段）
-  portal/                LibreChat 二开落点（源码在独立仓，此处仅 librechat.yaml 配置）
+  shared/               引擎适配器契约 + OpenAI 兼容门面 + mock 引擎
+  platform-core/        NestJS 核心服务：/v1、/admin、/healthz；admin/c7/session/archive/audit/mcp/facade/fourlib
+  engine-bridge/        会话桥：接 C7、管引擎进程、吐会话事件
+  scheduler/            Pod 生命周期管理（暖池已删，改为按需创建 + 粘滞复用）
+  dsh-plugin-agent-memory/ 记忆插件（DSH 原生插件形态）
+  dsh-plugin-event-seam/   事件接缝插件
+  desktop/              Electron 桌面壳
+  portal/               门户二开落点（源码在独立仓 librechat-dsh，此处只放 librechat.yaml）
 deploy/
-  docker/                platform-core / engine-bridge / portal 三个 Dockerfile
-  k8s/                   k3s 部署清单（23-available-set、24-engine-real）
-  deps/                  MongoDB / PostgreSQL / NATS / MinIO 清单
-  platform-core/ portal/ scheduler/ engine/   各组件部署清单
-  overlays/prod/         生产覆盖层（kustomize）
-  pipeline/              手动交付 runbook + 流水线草案
-docs/                    技术事实文档（契约、回滚、内网限制）+ 开发计划
-prompts/                 Agent 执行提示词（内网研发、市场）
-scripts/                 构建、部署、仿真、离线工具
-vendor/                  第三方依赖（离线）
+  docker/               platform-core / engine-bridge / portal 三个 Dockerfile
+  k8s/ deps/ ...        k3s 清单：服务、依赖中间件、各组件部署
+  overlays/prod/        生产覆盖层
+  pipeline/             交付 runbook
+docs/
+  baseline/             设计基线 v1 全套（基线、说明书 v1.9、专题设计、台账、索引、自检）
+  aaas/                 AaaS 大评审与目标态详细设计（R1–R9、差距矩阵、迭代路线图）
+  design/               实现级设计（前端二开与插件宿主 v2、插件 UI 宿主规范 v2、事件总线）
+  evidence/             实测与验证报告
+  team/                 团队协作规范模板
+  research/             研究记录（被基线引用的取证材料）
+  *.md                  技术契约与事实（引擎 API、四库端点、内网限制、ARM64、桌面壳…）
+prompts/                各阶段执行提示词
+scripts/                构建、部署、仿真、离线工具
+vendor/                 离线依赖
 ```
 
 ## 本地开发
 
-### 环境要求
-
-- Node 24（`engines` 锁 `>=24 <25`），pnpm 9
-- 依赖与构建产物统一落 D 盘（`.npmrc` 已配置 store-dir）
-
-### 常用命令
-
 ```powershell
-pnpm install          # 安装依赖
-pnpm lint             # 全仓 lint
-pnpm test             # 全仓单测（vitest）
-pnpm build            # 全仓编译
-pnpm verify           # lint + test + build 三件套
-pnpm sim              # 本地仿真（mock 引擎 + 模拟四库/MCPHub）
+pnpm install
+pnpm verify          # lint + test + build
+pnpm sim             # 本地仿真：mock 引擎 + 模拟四库/MCPHub
 ```
 
-### 本地跑 platform-core
+只跑核心服务：
 
 ```powershell
 pnpm build
-node packages/platform-core/dist/main.js     # 默认 DSH_ENV=local
+node packages/platform-core/dist/main.js      # 默认 DSH_ENV=local，监听 3100
 curl http://127.0.0.1:3100/healthz
-curl http://127.0.0.1:3100/v1/models
 ```
 
-## 配置分层（硬约束：环境差异零代码改动）
+配置分层优先级：`环境变量` > `config/<env>.yaml` > `config/base.yaml`。`base.yaml` 不含任何环境专属地址；`local/test/prod` 只写差异键；容器注入用 `DSH__<SECTION>__<KEY>=value`。
 
-优先级：`环境变量` > `config/<env>.yaml` > `config/base.yaml`
-
-- `base.yaml`：结构、默认值、模型清单，**不含任何环境专属地址**
-- `local.yaml` / `test.yaml` / `prod.yaml`：只写差异键（深合并，数组整体替换）
-- `*.env`：`DSH__<SECTION>__<KEY>=value` 形式的最高优先级覆盖，容器/部署时注入
-- 环境选择：`DSH_ENV=local|test|prod`；配置目录：`DSH_CONFIG_DIR`（默认为仓库 `config/`）
-
-## 常态运行与发布链路
-
-**测试 VM 常驻环境**（x86 Debian 13 + k3s）：门户 `http://192.168.66.10:30180`，namespace `dsh23`。
+## 发布链路
 
 ```
-开发：feat/<批次>-<主题> 分支 ──► push GitHub
-                                              │
-构建：GitHub Actions 云端 runner ──► docker build ──► push 阿里云 ACR（namespace dsh-agent）
-                                              │
-发布：VM 拉取新 tag ──► kubectl set image ──► 滚动更新 ──► 前端可见
+feat/<批次>-<主题>  ──push──►  GitHub
+                                  │  GitHub Actions（云端 runner）
+                                  ▼
+                        docker build ──► 阿里云 ACR（namespace dsh-agent）
+                                  │
+                                  ▼
+                    测试 VM 拉新 tag ──► kubectl set image ──► 滚动更新 ──► 前端可见
 ```
 
-- 每个增量一个分支（`feat/26-xxx`），合回 `main` 后自动触发构建；具体 workflow 见 `.github/workflows/`（26 批落地）
-- VM 侧同步：当前手动 `~/dsh-update.sh <组件:tag>`，26 批改为自动拉取
-- 镜像 tag 规则、回滚口径见 [`deploy/pipeline/手动交付三步-runbook.md`](deploy/pipeline/手动交付三步-runbook.md)
+- 一个增量一个分支，全绿后合回 `main`；`main` 始终可部署
+- 镜像 tag、回滚与手动兜底见 [`deploy/pipeline/手动交付三步-runbook.md`](deploy/pipeline/手动交付三步-runbook.md)
+- 云端构建的 workflow 在 26 批落地（`.github/workflows/`）
 
-## 开发节奏：脚手架 + 积木
+## 文档地图
 
-1. 脚手架（已完成）：门户 ↔ platform-core ↔ engine-bridge ↔ 引擎 全链路跑通，云构打通，刷新持久化修复
-2. 每批积木（26 批起）：**一个分支 = 一个 milestone = 3~6 个 issue**，同分支顺序提交，全绿后合回 `main`
-3. 四条线并行：A 前端 / B 后端 / C API 调用 / D 四库四作用域
-4. 批次、看板、待拍决策见开发计划文档
-
-## 文档索引
-
-| 类别 | 文档 |
+| 想了解 | 看这里 |
 |---|---|
-| 开发计划（当前） | `docs/开发计划-脚手架增量-26批起-20261202.md` |
-| 设计基线 v1 | `_snapshot-20261130/01-设计文档-当前版/`（本地，不入库） |
+| 设计基线（唯一权威口径） | `docs/baseline/设计基线-v1.md` |
+| 概要与详细设计 | `docs/baseline/概要与详细设计说明书-v1.9.md` |
+| 决策台账 / 冲突与待验证 / 编号索引 | `docs/baseline/设计基线-v1-*.md` |
+| AaaS 目标态详细设计（R1–R9） | `docs/aaas/09-AaaS目标态详细设计总纲.md` |
+| 设计—代码差距 | `docs/aaas/09-设计代码差距矩阵.md` |
+| 第一版脚手架与迭代路线 | `docs/aaas/11-最小可用集与增量迭代路线图.md` |
+| 前端二开与插件宿主 | `docs/design/frontend/前端二开与插件宿主-详细设计-v2.md` |
+| 插件 UI 宿主规范（13 插槽） | `docs/design/frontend/插件UI宿主规范-v2.md` |
+| 事件总线选型与设计 | `docs/design/事件总线-NATS-JetStream-设计-v1.md` |
 | 引擎 API 契约 | `docs/engine-api-contract.md`、`docs/engine-adapter-contract-v0.md` |
-| 插件运行时事实 | `docs/dsh-plugin-runtime-facts.md`、`docs/dsh-mnemon-contract.md` |
 | 四库端点契约 | `docs/fourlib-endpoint-contract.md` |
-| 内网限制与离线 | `docs/intranet-only-blockers.md`、`docs/intranet-offline-deps.md` |
-| ARM64 构建 | `docs/arm64-build.md` |
-| 桌面壳 | `docs/desktop-shell.md` |
+| 内网限制 / 离线依赖 | `docs/intranet-only-blockers.md`、`docs/intranet-offline-deps.md` |
 | 新人上手 | `docs/DSH Agent新人上手指南.md` |
-| 交付 runbook | `deploy/pipeline/手动交付三步-runbook.md` |
 
-## 分支约定
+## 协作
 
-| 分支 | 用途 |
-|---|---|
-| `main` | 开发主线，始终可部署 |
-| `feat/<批次>-<主题>` | 每批增量，合回 `main` 后删 |
-| `legacy-main-gitee` | Gitee 旧主线快照，只读 |
-| `fix/*` | 紧急修复，从 `main` 拉出，修完即合 |
-
-Phase0~2 的执行报告、CodeReview、交付包文档副本已于 2026-12-02 从版本库移除，本地 `delivery/`、根目录老报告仍保留在磁盘供追溯。
+- 分支：`main`（可部署）· `feat/<批次>-<主题>`（一批一分支）· `fix/*`（紧急修复）· `legacy-main-gitee`（旧托管快照，只读）
+- 提交粒度：一批 = 一个 milestone = 3–6 个可独立合入的提交
+- 团队协作细则（Git 流程、任务拆分、PR 与验收模板）：`docs/team/协作规范模板/`

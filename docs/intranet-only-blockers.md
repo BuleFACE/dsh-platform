@@ -34,7 +34,7 @@
 3. **真数据服务**：连接真实 PG / MongoDB / MinIO，验证持久化、分区、保留期、对象存档/GC、归属与权限，本地内存 provider 或仿真端点不能替代。
 4. **真业务链路**：连接真实四库（WeKnora / 准绳 / mnemon / mem0）与 MCPHub，验证片段验签、派生令牌、绑定下推、工具交集与吊销联动。
 5. **真调度器/集群**：依赖 k3s 内调度器、暖池 Pod、PVC、NetworkPolicy、滚动发布与探针重启行为。
-6. **交付物形态**：桌面安装包闭包采集、干净机安装实测、代码签名、卸载残留清理，只能在打包机与目标 Windows 环境完成。
+6. **交付物形态**：桌面安装包闭包采集在联网机完成；安装包构建与验收在内网已有 Win10 x64 终端上按 SOP 配置后离线完成；代码签名、卸载残留清理在目标 Windows 环境实测。
 
 不满足以上条件的（纯代码修改、本地可复现断言、文档口径），一律归入本地可解清单，不在本文重复。
 
@@ -65,7 +65,7 @@
 | IN-17 | BLK-1 ～ BLK-10 | P1 | Phase 2 十条阻断在真引擎/真 PG/真 MinIO/真 MCPHub 下独立运行时复评 | 后端 + 安全 | 十条逐条有命令/操作与实测证据；未复现项保留复现方法，不以代码走查替代 |
 | IN-18 | BLK-9、backlog §一.2/§5.3.12 | P1 | 端到端场景与压测：粘滞、排队 429、扩缩 2↔8、TTL 回收、强杀迁移、并发 30/50 用户 | 调度器 / 后端 | 九类场景各有独立证据；QPS/P50/P95/峰值资源/429 次数入回执；无残留会话 Pod |
 | IN-19 | N-4、CR-013、BLK-6 | P0 | 重启数据不丢：暖池 Pod 删除恢复、Mongo 会话消息、审计可检索、令牌/绑定跨重启语义核对 | 后端 + DBA | 恢复后产物字节一致；Mongo 会话仍在；审计按 sessionId 可检索；跨重启失效项有明确结论与处置 |
-| IN-20 | N-6 | P2 | 桌面安装包打包闭包采集（Electron win32-x64、builder 闭包、NSIS/winCodeSign）与干净机实测 | 桌面开发 / 打包 | 干净 Windows 双击安装包 → 等待页 → 门户登录 → 一轮会话；包内无 Node/pnpm/测试文件 |
+| IN-20 | N-6 | P2 | 桌面安装包打包闭包采集（Electron win32-x64、builder 闭包、NSIS/winCodeSign）；内网 Win10 x64 机离线打包与干净机实测 | 桌面开发 / 打包 | 内网 Win10 x64（1809+）双击安装包 → 等待页 → 门户登录 → 一轮会话；包内无 Node/pnpm/测试文件 |
 | IN-21 | N-7 | P2 | 真引擎是否入安装包的决策与评估（本地 platform-core / 引擎运行时分发） | Owner + 后端 | Owner 拍板；若入包，另出本地运行时、工作区持久化与凭据分发评估 |
 | IN-22 | N-8 | P2 | 生产代码签名、卸载残留（进程/端口/目录/注册表/`%AppData%`）清理规则 | 桌面开发 + 安全 | 装包/卸载后无残留进程与端口；注册表卸载项与用户目录按约定清理；未签名包标注测试版 |
 
@@ -991,17 +991,22 @@ psql "$DSH__AUDIT__PG__URL" -c \
 
 **为什么必须内网/打包机**
 
-- Electron win32-x64 运行时、electron-builder v26 闭包、NSIS/winCodeSign 外部 bundle 必须在可联网打包机采集并校验哈希；物理隔离内网本身不出打包链。
-- 安装包能否在干净 Windows（无 Node/pnpm/源码目录）双击起、到门户登录、跑一轮会话，只能干净机实测。
+- Electron win32-x64 运行时、electron-builder v26 闭包、NSIS/winCodeSign 外部 bundle 在可联网机采集并校验哈希，闭包单独成包带入内网。**内网已有 Win10 x64 终端，可承担离线打包与验收**，不再以"内网无 Windows 打包机"为由判为出不了安装包；打包机需按 SOP 准备环境（Node 24 x64 + pnpm 离线安装、`%ELECTRON_BUILDER_CACHE%`、`ELECTRON_MIRROR` 指向本地目录），并确认系统版本（x64、Win10 1809+；Win7 终端不支持，需单独标注）与权限口径（默认 per-user 安装无需管理员；per-machine 需管理员）。
+- 安装包能否在干净 Windows（无 Node/pnpm/源码目录）双击起、到门户登录、跑一轮会话，只能在干净 Win10 x64 真机实测；本机（Windows 11）产出的验证只算部分证据，Win10 真机验收列入内网清单。
 
 **内网怎么验**
 
 ```text
-打包机侧（联网采集，闭包单独成包，不并入 linux/arm64 服务端总包）：
+闭包采集侧（联网机；闭包单独成包，不并入 linux/arm64 服务端总包）：
 1. 采集 electron-v33.4.11-win32-x64.zip、electron-builder@26.18.x 闭包、
    app-builder-bin / 7zip-bin、nsis-3.0.4.1 / nsis-resources-3.4.1 / winCodeSign-2.6.0，
    逐件 sha256 对账；闭包体积以 lock 实装后 store/缓存目录实测复算。
 2. 接入 electron-builder：win.target=nsis、arch=[x64]；files 只收 dist/ 与必要静态资源。
+
+内网 Win10 x64 打包机侧（离线出包，机器需先按 SOP 配置）：
+2a. 离线安装 Node 24 x64 与 pnpm 9.15.9（win-x64 Node 运行时随桌面闭包带入；现有 arm64 运行时包只含 linux arm64/x64，不含 win-x64）；
+2b. 设置 `npm_config_offline=true`、`npm_config_cache` 指向本地离线缓存目录、`ELECTRON_MIRROR` 指向本地 Electron 包目录、`%ELECTRON_BUILDER_CACHE%` 指向本地 builder 缓存目录；
+2c. `npm ci --offline`（或 pnpm 对应离线安装）后跑 electron-builder；先确认系统为 Win10 x64 1809+，安装口径默认 per-user（无需管理员），如需 per-machine 走管理员开关。
 
 干净机侧：
 3. 双击安装包 → 等待页 → 门户登录页 → 一轮会话；

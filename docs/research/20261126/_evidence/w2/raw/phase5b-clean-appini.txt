@@ -1,0 +1,133 @@
+===== backup_remove_appini | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'cp /data/gitea/conf/app.ini /tmp/app.ini.residue.bak && rm /data/gitea/conf/app.ini && echo removed'
+[stdout]
+removed
+
+===== wait_ready | exit_code=0 | 25.5s =====
+$ for i in $(seq 1 36); do rd=$(kubectl get pod -n gitea -l app=gitea -o jsonpath='{.items[0].status.containerStatuses[0].ready}' 2>/dev/null); if [ "$rd" = "true" ]; then exit 0; fi; sleep 5; done; exit 1
+
+===== appini_regenerated | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'cat /data/gitea/conf/app.ini'
+[stdout]
+APP_NAME = Gitea: Git with a cup of tea
+RUN_MODE = prod
+WORK_PATH = /data/gitea
+
+[repository]
+ROOT = /data/git/repositories
+DEFAULT_PRIVATE = private
+
+[repository.local]
+LOCAL_COPY_PATH = /data/gitea/tmp/local-repo
+
+[repository.upload]
+TEMP_PATH = /data/gitea/uploads
+
+[server]
+APP_DATA_PATH = /data/gitea
+DOMAIN = 192.168.66.10
+SSH_DOMAIN = localhost
+HTTP_PORT = 3000
+ROOT_URL = http://192.168.66.10:30083/
+DISABLE_SSH = true
+SSH_PORT = 22
+SSH_LISTEN_PORT = 22
+LFS_START_SERVER = false
+START_SSH_SERVER = false
+
+[database]
+PATH = /data/gitea/gitea.db
+DB_TYPE = postgres
+HOST = gitea-postgres.gitea.svc.cluster.local
+NAME = gitea
+USER = gitea
+PASSWD = Gitea@2026
+LOG_SQL = false
+
+[indexer]
+ISSUE_INDEXER_PATH = /data/gitea/indexers/issues.bleve
+
+[session]
+PROVIDER_CONFIG = /data/gitea/sessions
+
+[picture]
+AVATAR_UPLOAD_PATH = /data/gitea/avatars
+REPOSITORY_AVATAR_UPLOAD_PATH = /data/gitea/repo-avatars
+
+[attachment]
+PATH = /data/gitea/attachments
+
+[log]
+MODE = console
+LEVEL = info
+ROOT_PATH = /data/gitea/log
+
+[security]
+INSTALL_LOCK = true
+SECRET_KEY = e562da610ff3ccd1e352007d9dacd3db0bccf4bfcfc59c0ae89d790770b4ec13
+INTERNAL_TOKEN = 825680618c0a410ea20cd8d25d935c76a1eb6f9216c7f777c926c658fd7e6c56
+
+[service]
+DISABLE_REGISTRATION = true
+REQUIRE_SIGNIN_VIEW = true
+
+[lfs]
+PATH = /data/git/lfs
+
+[actions]
+ENABLED = false
+
+[oauth2]
+JWT_SECRET = zET-wGOqa19kQGvpj3YOGn0k_iXlwWlgzd2QLNXs5OA
+
+===== appini_stale_check | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'grep -n -i -E "lfs|jwt|installation" /data/gitea/conf/app.ini || echo "(no lfs/jwt/installation lines)"'
+[stdout]
+24:LFS_START_SERVER = false
+63:[lfs]
+64:PATH = /data/git/lfs
+70:JWT_SECRET = zET-wGOqa19kQGvpj3YOGn0k_iXlwWlgzd2QLNXs5OA
+
+===== user_repos | exit_code=0 | 0.08s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/api/v1/user/repos
+[stdout]
+[{"id":1,"owner":{"id":1,"login":"admin","type":"User","login_name":"","source_id":0,"full_name":"","email":"admin@gitea.local","avatar_url":"http://192.168.66.10:30083/avatars/6ce907a5cda249893605aedb299eff3e6b264ba63a75b358fc1fc0cddf59281b","html_url":"http://192.168.66.10:30083/admin","language":"","is_admin":false,"last_login":"0001-01-01T00:00:00Z","created":"2026-11-27T18:24:04+08:00","restricted":false,"active":false,"prohibit_login":false,"location":"","website":"","description":"","visibility":"public","followers_count":0,"following_count":0,"starred_repos_count":0,"username":"admin"},"name":"lfs-demo","full_name":"admin/lfs-demo","description":"","empty":false,"private":true,"fork":false,"template":false,"mirror":false,"size":26,"language":"","languages_url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo/languages","html_url":"http://192.168.66.10:30083/admin/lfs-demo","url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo","link":"","ssh_url":"git@localhost:admin/lfs-demo.git","clone_url":"http://192.168.66.10:30083/admin/lfs-demo.git","original_url":"","website":"","stars_count":0,"forks_count":0,"watchers_count":1,"branch_count":1,"open_issues_count":0,"open_pr_counter":0,"release_counter":0,"default_branch":"main","archived":false,"created_at":"2026-11-27T18:24:36+08:00","updated_at":"2026-11-27T18:29:43+08:00","archived_at":"1970-01-01T08:00:00+08:00","permissions":{"admin":true,"push":true,"pull":true},"has_code":true,"has_issues":true,"internal_tracker":{"enable_time_tracker":true,"allow_only_contributors_to_track_time":true,"enable_issue_dependencies":true},"has_wiki":true,"has_pull_requests":true,"has_projects":true,"projects_mode":"all","has_releases":true,"has_packages":true,"has_actions":false,"ignore_whitespace_conflicts":false,"allow_merge_commits":true,"allow_rebase":true,"allow_rebase_explicit":true,"allow_squash_merge":true,"allow_fast_forward_only_merge":true,"allow_merge_update":true,"allow_rebase_update":true,"allow_manual_merge":false,"autodetect_manual_merge":false,"default_delete_branch_after_merge":false,"default_merge_style":"merge","default_update_style":"merge","default_allow_maintainer_edit":true,"avatar_url":"","internal":false,"mirror_interval":"","object_format_name":"sha1","mirror_updated":"0001-01-01T00:00:00Z","mirror_last_sync_at":"0001-01-01T00:00:00Z","topics":[],"licenses":[]},{"id":2,"owner":{"id":1,"login":"admin","type":"User","login_name":"","source_id":0,"full_name":"","email":"admin@gitea.local","avatar_url":"http://192.168.66.10:30083/avatars/6ce907a5cda249893605aedb299eff3e6b264ba63a75b358fc1fc0cddf59281b","html_url":"http://192.168.66.10:30083/admin","language":"","is_admin":false,"last_login":"0001-01-01T00:00:00Z","created":"2026-11-27T18:24:04+08:00","restricted":false,"active":false,"prohibit_login":false,"location":"","website":"","description":"","visibility":"public","followers_count":0,"following_count":0,"starred_repos_count":0,"username":"admin"},"name":"lfs-demo2","full_name":"admin/lfs-demo2","description":"","empty":true,"private":true,"fork":false,"template":false,"mirror":false,"size":23,"language":"","languages_url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo2/languages","html_url":"http://192.168.66.10:30083/admin/lfs-demo2","url":"http://192.168.66.10:30083/api/v1/repos/admin/lfs-demo2","link":"","ssh_url":"git@localhost:admin/lfs-demo2.git","clone_url":"http://192.168.66.10:30083/admin/lfs-demo2.git","original_url":"","website":"","stars_count":0,"forks_count":0,"watchers_count":1,"branch_count":0,"open_issues_count":0,"open_pr_counter":0,"release_counter":0,"default_branch":"main","archived":false,"created_at":"2026-11-27T18:30:38+08:00","updated_at":"2026-11-27T18:30:38+08:00","archived_at":"1970-01-01T08:00:00+08:00","permissions":{"admin":true,"push":true,"pull":true},"has_code":true,"has_issues":true,"internal_tracker":{"enable_time_tracker":true,"allow_only_contributors_to_track_time":true,"enable_issue_dependencies":true},"has_wiki":true,"has_pull_requests":true,"has_projects":true,"projects_mode":"all","has_releases":true,"has_packages":true,"has_actions":false,"ignore_whitespace_conflicts":false,"allow_merge_commits":true,"allow_rebase":true,"allow_rebase_explicit":true,"allow_squash_merge":true,"allow_fast_forward_only_merge":true,"allow_merge_update":true,"allow_rebase_update":true,"allow_manual_merge":false,"autodetect_manual_merge":false,"default_delete_branch_after_merge":false,"default_merge_style":"merge","default_update_style":"merge","default_allow_maintainer_edit":true,"avatar_url":"","internal":false,"mirror_interval":"","object_format_name":"sha1","mirror_updated":"0001-01-01T00:00:00Z","mirror_last_sync_at":"0001-01-01T00:00:00Z","topics":[],"licenses":[]}]
+
+===== http_final | exit_code=0 | 0.06s =====
+$ curl -s -o /dev/null -w 'login=%{http_code}\n' http://192.168.66.10:30083/user/login; curl -s http://192.168.66.10:30083/api/healthz
+[stdout]
+login=200
+{
+  "status": "pass",
+  "description": "Gitea: Git with a cup of tea",
+  "checks": {
+    "database:ping": [
+      {
+        "status": "pass",
+        "time": "2026-11-27T10:35:44Z"
+      }
+    ],
+    "cache:ping": [
+      {
+        "status": "pass",
+        "time": "2026-11-27T10:35:44Z"
+      }
+    ]
+  }
+}
+
+===== ls_remote_token | exit_code=0 | 0.08s =====
+$ GIT_TERMINAL_PROMPT=0 git ls-remote http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git 2>&1
+[stdout]
+c7070ae346d55d540d022293bcc4fd09f758ccd7	HEAD
+c7070ae346d55d540d022293bcc4fd09f758ccd7	refs/heads/main
+
+===== pg_svc | exit_code=0 | 0.19s =====
+$ kubectl get svc gitea-postgres -n gitea -o wide 2>&1; kubectl describe svc gitea-postgres -n gitea 2>&1 | grep -E 'Type|Port|ClusterIP'
+[stdout]
+NAME             TYPE        CLUSTER-IP    EXTERNAL-IP   PORT(S)    AGE   SELECTOR
+gitea-postgres   ClusterIP   10.43.175.7   <none>        5432/TCP   26m   app=gitea-postgres
+Type:                     ClusterIP
+Port:                     <unset>  5432/TCP
+TargetPort:               5432/TCP
+

@@ -1,0 +1,20 @@
+===== admin_create | exit_code=0 | 0.25s =====
+$ kubectl exec -n gitea gitea-0 -- su-exec git /usr/local/bin/gitea admin user create --username admin --password 'Admin@2026!' --email admin@gitea.local --admin --must-change-password=false 2>&1
+[stdout]
+New user 'admin' has been successfully created!
+
+===== api_whoami_basic | exit_code=0 | 0.08s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/api/v1/user
+[stdout]
+{"id":1,"login":"admin","type":"User","login_name":"","source_id":0,"full_name":"","email":"admin@gitea.local","avatar_url":"http://192.168.66.10:30083/avatars/6ce907a5cda249893605aedb299eff3e6b264ba63a75b358fc1fc0cddf59281b","html_url":"http://192.168.66.10:30083/admin","language":"","is_admin":true,"last_login":"1970-01-01T08:00:00+08:00","created":"2026-11-27T18:24:04+08:00","restricted":false,"active":true,"prohibit_login":false,"location":"","website":"","description":"","visibility":"public","followers_count":0,"following_count":0,"starred_repos_count":0,"username":"admin"}
+
+===== api_create_token | exit_code=0 | 0.08s =====
+$ curl -s -u 'admin:Admin@2026!' -X POST http://192.168.66.10:30083/api/v1/users/admin/tokens -H 'Content-Type: application/json' -d '{"name": "lfs-probe-token", "scopes": ["write:repository", "read:repository"]}'
+[stdout]
+{"id":1,"name":"lfs-probe-token","sha1":"c0bf8ed66994c54c547404802539e8cd4562bbe2","token_last_eight":"4562bbe2","scopes":["write:repository"],"created_at":"0001-01-01T00:00:00Z","last_used_at":"0001-01-01T00:00:00Z"}
+
+===== api_list_tokens | exit_code=0 | 0.07s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/api/v1/users/admin/tokens
+[stdout]
+[{"id":1,"name":"lfs-probe-token","sha1":"","token_last_eight":"4562bbe2","scopes":["write:repository"],"created_at":"2026-11-27T18:24:04+08:00","last_used_at":"2026-11-27T18:24:04+08:00"}]
+

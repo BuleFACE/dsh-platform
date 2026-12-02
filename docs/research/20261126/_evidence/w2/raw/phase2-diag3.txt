@@ -1,0 +1,190 @@
+===== gitea_env | exit_code=0 | 0.11s =====
+$ kubectl exec -n gitea gitea-0 -- env 2>&1 | grep -E 'GITEA|TZ|DATABASE' | sort
+[stdout]
+GITEA__actions__ENABLED=false
+GITEA_CUSTOM=/data/gitea
+GITEA__database__DB_TYPE=postgres
+GITEA__database__HOST=gitea-postgres.gitea.svc.cluster.local
+GITEA__database__NAME=gitea
+GITEA__database__PASSWD=Gitea@2026
+GITEA__database__USER=gitea
+GITEA__installation__INSTALL_LOCK=true
+GITEA_PORT_3000_TCP_ADDR=10.43.208.85
+GITEA_PORT_3000_TCP_PORT=3000
+GITEA_PORT_3000_TCP_PROTO=tcp
+GITEA_PORT_3000_TCP=tcp://10.43.208.85:3000
+GITEA_PORT=tcp://10.43.208.85:3000
+GITEA_POSTGRES_PORT_5432_TCP_ADDR=10.43.175.7
+GITEA_POSTGRES_PORT_5432_TCP_PORT=5432
+GITEA_POSTGRES_PORT_5432_TCP_PROTO=tcp
+GITEA_POSTGRES_PORT_5432_TCP=tcp://10.43.175.7:5432
+GITEA_POSTGRES_PORT=tcp://10.43.175.7:5432
+GITEA_POSTGRES_SERVICE_HOST=10.43.175.7
+GITEA_POSTGRES_SERVICE_PORT=5432
+GITEA__repository__DEFAULT_PRIVATE=private
+GITEA__security__INTERNAL_TOKEN=825680618c0a410ea20cd8d25d935c76a1eb6f9216c7f777c926c658fd7e6c56
+GITEA__security__SECRET_KEY=e562da610ff3ccd1e352007d9dacd3db0bccf4bfcfc59c0ae89d790770b4ec13
+GITEA__server__DISABLE_SSH=true
+GITEA__server__DOMAIN=192.168.66.10
+GITEA__server__ROOT_URL=http://192.168.66.10:30083/
+GITEA__server__SSH_PORT=22
+GITEA__server__START_SSH_SERVER=false
+GITEA__service__DISABLE_REGISTRATION=true
+GITEA_SERVICE_HOST=10.43.208.85
+GITEA_SERVICE_PORT=3000
+GITEA_SERVICE_PORT_HTTP=3000
+GITEA__service__REQUIRE_SIGNIN_VIEW=true
+TZ=Asia/Shanghai
+
+===== app_ini | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'cat /data/gitea/conf/app.ini 2>&1'
+[stdout]
+APP_NAME = Gitea: Git with a cup of tea
+RUN_MODE = prod
+
+[repository]
+ROOT = /data/git/repositories
+DEFAULT_PRIVATE = private
+
+[repository.local]
+LOCAL_COPY_PATH = /data/gitea/tmp/local-repo
+
+[repository.upload]
+TEMP_PATH = /data/gitea/uploads
+
+[server]
+APP_DATA_PATH = /data/gitea
+DOMAIN = 192.168.66.10
+SSH_DOMAIN = localhost
+HTTP_PORT = 3000
+ROOT_URL = http://192.168.66.10:30083/
+DISABLE_SSH = true
+SSH_PORT = 22
+SSH_LISTEN_PORT = 22
+LFS_START_SERVER = false
+START_SSH_SERVER = false
+
+[database]
+PATH = /data/gitea/gitea.db
+DB_TYPE = postgres
+HOST = gitea-postgres.gitea.svc.cluster.local
+NAME = gitea
+USER = gitea
+PASSWD = Gitea@2026
+LOG_SQL = false
+
+[indexer]
+ISSUE_INDEXER_PATH = /data/gitea/indexers/issues.bleve
+
+[session]
+PROVIDER_CONFIG = /data/gitea/sessions
+
+[picture]
+AVATAR_UPLOAD_PATH = /data/gitea/avatars
+REPOSITORY_AVATAR_UPLOAD_PATH = /data/gitea/repo-avatars
+
+[attachment]
+PATH = /data/gitea/attachments
+
+[log]
+MODE = console
+LEVEL = info
+ROOT_PATH = /data/gitea/log
+
+[security]
+INSTALL_LOCK = false
+SECRET_KEY = e562da610ff3ccd1e352007d9dacd3db0bccf4bfcfc59c0ae89d790770b4ec13
+INTERNAL_TOKEN = 825680618c0a410ea20cd8d25d935c76a1eb6f9216c7f777c926c658fd7e6c56
+
+[service]
+DISABLE_REGISTRATION = true
+REQUIRE_SIGNIN_VIEW = true
+
+[lfs]
+PATH = /data/git/lfs
+
+[installation]
+INSTALL_LOCK = true
+
+[actions]
+ENABLED = false
+
+===== processes | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'ps aux 2>&1 || ps -ef'
+[stdout]
+PID   USER     TIME  COMMAND
+    1 root      0:00 /usr/bin/s6-svscan /etc/s6
+   15 root      0:00 s6-supervise gitea
+   16 root      0:00 s6-supervise openssh
+   17 git       0:00 /usr/local/bin/gitea web
+   18 root      0:00 sshd: /usr/sbin/sshd -D -e [listener] 0 of 10-100 startups
+   62 root      0:00 sh -c ps aux 2>&1 || ps -ef
+   68 root      0:00 ps aux
+
+===== http_probe | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'wget -qO- -S http://127.0.0.1:3000/ 2>&1 | head -n 30; echo ===; wget -qO- -S http://127.0.0.1:3000/user/login 2>&1 | head -n 20; echo ===; wget -qO- http://127.0.0.1:3000/api/healthz 2>&1'
+[stdout]
+  HTTP/1.1 200 OK
+  Content-Type: text/html; charset=utf-8
+  Set-Cookie: i_like_gitea=0edae0c8ad3508be; Path=/; HttpOnly; SameSite=Lax
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Date: Fri, 27 Nov 2026 10:20:13 GMT
+  Connection: close
+  Transfer-Encoding: chunked
+  
+<!DOCTYPE html>
+<html lang="en-US" data-theme="gitea-auto">
+<head>
+	<meta http-equiv="Content-Security-Policy" content="default-src * data: blob:;script-src * 'nonce-10a07f26fa5ffce766a1e2d0d90b673f';style-src * 'unsafe-inline';">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Installation - Gitea: Git with a cup of tea</title>
+	<link rel="manifest" href="/assets/site-manifest.json">
+	<meta name="author" content="Gitea - Git with a cup of tea">
+	<meta name="description" content="Gitea (Git with a cup of tea) is a painless self-hosted Git service written in Go">
+	<meta name="keywords" content="go,git,self-hosted,gitea">
+	<meta name="referrer" content="same-origin">
+
+	<link rel="icon" href="/assets/img/favicon.svg" type="image/svg+xml">
+	<link rel="alternate icon" href="/assets/img/favicon.png" type="image/png">
+	
+	<meta property="og:title" content="Gitea: Git with a cup of tea">
+	<meta property="og:type" content="website">
+	<meta property="og:image" content="/assets/img/logo.png">
+	<meta property="og:url" content="http://127.0.0.1:3000">
+	<meta property="og:description" content="Gitea (Git with a cup of tea) is a painless self-hosted Git service written in Go">
+
+===
+  HTTP/1.1 404 Not Found
+wget: server returned error: HTTP/1.1 404 Not Found
+===
+{
+  "status": "pass",
+  "description": "Gitea: Git with a cup of tea"
+}
+
+===== pg_conn | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-postgres-0 -- psql -U gitea -d gitea -c 'select version();' 2>&1
+[stdout]
+                                         version                                          
+------------------------------------------------------------------------------------------
+ PostgreSQL 16.16 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+(1 row)
+
+===== full_logs | exit_code=0 | 0.12s =====
+$ kubectl logs -n gitea gitea-0 2>&1 | head -n 120
+[stdout]
+Server listening on :: port 22.
+Server listening on 0.0.0.0 port 22.
+2026/11/27 18:19:52 cmd/web.go:273:runWeb() [I] Starting Gitea on PID: 17
+2026/11/27 18:19:52 cmd/web.go:117:showWebStartupMessage() [I] Gitea version: 28.4.0 built with go1.27.4 : bindata, timetzdata, 
+2026/11/27 18:19:52 cmd/web.go:118:showWebStartupMessage() [I] * RunMode: prod
+2026/11/27 18:19:52 cmd/web.go:119:showWebStartupMessage() [I] * AppPath: /usr/local/bin/gitea
+2026/11/27 18:19:52 cmd/web.go:120:showWebStartupMessage() [I] * WorkPath: /data/gitea
+2026/11/27 18:19:52 cmd/web.go:121:showWebStartupMessage() [I] * CustomPath: /data/gitea
+2026/11/27 18:19:52 cmd/web.go:122:showWebStartupMessage() [I] * ConfigFile: /data/gitea/conf/app.ini
+2026/11/27 18:19:52 cmd/web.go:123:showWebStartupMessage() [I] Prepare to run install page
+2026/11/27 18:19:52 cmd/web.go:339:listen() [I] Listen: http://0.0.0.0:3000
+2026/11/27 18:19:52 cmd/web.go:343:listen() [I] AppURL(ROOT_URL): http://192.168.66.10:30083/
+2026/11/27 18:19:52 modules/graceful/server.go:53:NewServer() [I] Starting new Web server: tcp:0.0.0.0:3000 on PID: 17
+

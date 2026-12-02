@@ -417,7 +417,7 @@ fake adapter 全程不联网；未配置真实 key 不影响该验证路径（�
 
 ### 4.1 本地证据根目录
 
-`D:\DoubaoRepo\DSH产品化重构\_probe\plugin\dsh-facts\`
+`D:\DoubaoRepo\DSHAgent\_probe\plugin\dsh-facts\`
 
 | 类别 | 路径 |
 |---|---|
@@ -467,10 +467,10 @@ fake adapter 全程不联网；未配置真实 key 不影响该验证路径（�
 
 ### A.1 探针与配置
 
-- 探针源码：`D:\DoubaoRepo\DSH产品化重构\_probe\plugin\dsh-facts\e12-detached\probe\index.js`（同目录 `package.json`、`cordis.patch.yml`、`prompt.txt`）。
+- 探针源码：`D:\DoubaoRepo\DSHAgent\_probe\plugin\dsh-facts\e12-detached\probe\index.js`（同目录 `package.json`、`cordis.patch.yml`、`prompt.txt`）。
 - 新增配置字段：`stoppingAwaitMs`（钩子内 `await sleep(ms)`）、`stoppingDetachedMs`（钩子内不 await，`setTimeout` 写 marker 文件）、`markerFile`。
 - 进程打点：`process/beforeExit`、`process/exit`（含 `uptimeMs`）；钩子进入、await 完成、detached 调度、marker 写入均写 `events.jsonl`。
-- 覆盖层：`D:\DoubaoRepo\DSH产品化重构\_probe\plugin\dsh-facts\e12-detached\overlays\*.yml`；runner 脚本：`e12-detached\run_v3.py`；汇总：`e12-detached\16_summary.json`。
+- 覆盖层：`D:\DoubaoRepo\DSHAgent\_probe\plugin\dsh-facts\e12-detached\overlays\*.yml`；runner 脚本：`e12-detached\run_v3.py`；汇总：`e12-detached\16_summary.json`。
 
 ### A.2 四组对照结果
 
@@ -514,7 +514,7 @@ fake adapter 全程不联网；未配置真实 key 不影响该验证路径（�
 
 ### A.5 附录 A 证据索引（本地绝对路径）
 
-- 脚本：`D:\DoubaoRepo\DSH产品化重构\_probe\plugin\dsh-facts\e12-detached\check_env.py`、`...\e12-detached\run_v3.py`
+- 脚本：`D:\DoubaoRepo\DSHAgent\_probe\plugin\dsh-facts\e12-detached\check_env.py`、`...\e12-detached\run_v3.py`
 - 探针包：`...\e12-detached\probe\package.json`、`...\e12-detached\probe\index.js`、`...\e12-detached\probe\cordis.patch.yml`、`...\e12-detached\probe\prompt.txt`
 - 覆盖层：`...\e12-detached\overlays\e12a0-baseline.yml`、`e12a-await1000.yml`、`e12b-detach2000.yml`、`e12c-detach200.yml`
 - 汇总：`...\e12-detached\16_summary.json`

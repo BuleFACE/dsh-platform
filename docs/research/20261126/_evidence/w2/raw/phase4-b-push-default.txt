@@ -1,0 +1,104 @@
+===== clone_track_commit | exit_code=0 | 0.19s =====
+$ 
+set -e
+rm -rf ~/lfs-demo
+git clone http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git ~/lfs-demo
+cd ~/lfs-demo
+git config user.email admin@gitea.local
+git config user.name admin
+git lfs install --local
+git lfs track "*.bin"
+cp /tmp/lfs-sample.bin sample.bin
+git add .gitattributes sample.bin
+git commit -m "chore: lfs sample under global default"
+
+[stdout]
+Updated Git hooks.
+Git LFS initialized.
+Tracking "*.bin"
+[main（根提交） c7070ae] chore: lfs sample under global default
+ 2 files changed, 4 insertions(+)
+ create mode 100644 .gitattributes
+ create mode 100644 sample.bin
+[stderr]
+正克隆到 '/home/raticat/lfs-demo'...
+警告：您似乎克隆了一个空仓库。
+
+===== git_push_default | exit_code=1 | 0.12s =====
+$ cd ~/lfs-demo && GIT_TRACE=1 git push origin main 2>&1
+[stdout]
+18:25:38.201513 git.c:479               trace: built-in: git push origin main
+18:25:38.203535 run-command.c:666       trace: run_command: GIT_DIR=.git git remote-http origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.203562 run-command.c:758       trace: start_command: /usr/lib/git-core/git remote-http origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.204361 git.c:781               trace: exec: git-remote-http origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.204392 run-command.c:666       trace: run_command: git-remote-http origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.204397 run-command.c:758       trace: start_command: /usr/lib/git-core/git-remote-http origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.218675 run-command.c:666       trace: run_command: .git/hooks/pre-push origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.218702 run-command.c:758       trace: start_command: .git/hooks/pre-push origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.219903 git.c:781               trace: exec: git-lfs pre-push origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.219937 run-command.c:666       trace: run_command: git-lfs pre-push origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.219944 run-command.c:758       trace: start_command: /usr/bin/git-lfs pre-push origin http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git
+18:25:38.224746 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'remote' '-v'
+18:25:38.225531 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'remote'
+18:25:38.226302 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'rev-parse' 'HEAD' '--symbolic-full-name' 'HEAD'
+18:25:38.227340 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'rev-parse' '--git-dir' '--show-toplevel'
+18:25:38.228166 trace git-lfs: exec: git 'config' '--includes' '-l'
+18:25:38.228987 trace git-lfs: exec: git 'rev-parse' '--is-bare-repository'
+18:25:38.229725 trace git-lfs: exec: git 'config' '--includes' '-l' '--blob' ':.lfsconfig'
+18:25:38.230687 trace git-lfs: exec: git 'config' '--includes' '-l' '--blob' 'HEAD:.lfsconfig'
+18:25:38.231670 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'rev-parse' '--git-dir'
+18:25:38.232476 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'remote'
+18:25:38.233541 trace git-lfs: pre-push: refs/heads/main c7070ae346d55d540d022293bcc4fd09f758ccd7 refs/heads/main 0000000000000000000000000000000000000000
+18:25:38.233582 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'show-ref'
+18:25:38.234398 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'ls-remote' '--heads' '-q' 'origin'
+18:25:38.258534 trace git-lfs: HTTP: POST http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git/info/lfs/locks/verify
+18:25:38.263587 trace git-lfs: HTTP: 404
+18:25:38.263660 trace git-lfs: commands: disabling lock verification for "http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git/info/lfs"
+18:25:38.263682 trace git-lfs: exec: git 'config' '--includes' '--replace-all' 'lfs.http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git/info/lfs.locksverify' 'false'
+18:25:38.264763 trace git-lfs: tq: running as batched queue, batch size of 100
+18:25:38.264847 trace git-lfs: run_command: git rev-list --objects --ignore-missing --not --remotes=origin --stdin --
+18:25:38.264866 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'rev-list' '--objects' '--ignore-missing' '--not' '--remotes=origin' '--stdin' '--'
+18:25:38.265301 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'cat-file' '--batch-check'
+18:25:38.265527 trace git-lfs: exec: git '-c' 'filter.lfs.smudge=' '-c' 'filter.lfs.clean=' '-c' 'filter.lfs.process=' '-c' 'filter.lfs.required=false' 'rev-parse' '--git-common-dir'
+18:25:38.266599 trace git-lfs: tq: sending batch of size 1
+18:25:38.266743 trace git-lfs: api: batch 1 files
+18:25:38.266787 trace git-lfs: HTTP: POST http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch
+18:25:38.271533 trace git-lfs: HTTP: 404
+18:25:38.271568 trace git-lfs: api error: Repository or object not found: http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch
+Check that it exists and that you have proper access to it
+batch response: Repository or object not found: http://admin:f55803ea1fc9bbf5fbfb5e40912a85756709648d@192.168.66.10:30083/admin/lfs-demo.git/info/lfs/objects/batch
+Check that it exists and that you have proper access to it
+错误：无法推送一些引用到 'http://192.168.66.10:30083/admin/lfs-demo.git'
+
+===== lfs_ls_files | exit_code=0 | 0.07s =====
+$ cd ~/lfs-demo && git lfs ls-files 2>&1; echo ---; git log --oneline 2>&1
+[stdout]
+1f89bec29e * sample.bin
+---
+c7070ae chore: lfs sample under global default
+
+===== remote_lfs_objects | exit_code=0 | 0.15s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'find /data/git/lfs /data/gitea/lfs -type f 2>&1 | head -n 30; echo ---; ls -laR /data/git/lfs 2>&1 | head -n 30'
+[stdout]
+find: /data/git/lfs: No such file or directory
+find: /data/gitea/lfs: No such file or directory
+---
+ls: /data/git/lfs: No such file or directory
+
+===== logs_remote | exit_code=0 | 0.14s =====
+$ kubectl logs -n gitea gitea-0 --tail=100 2>&1 | grep -i -E 'lfs|batch|push' | tail -n 30
+[stdout]
+2026/11/27 18:24:36 HTTPRequest [I] router: completed GET /api/v1/repos/admin/lfs-demo for 10.42.0.1:37004, 200 OK in 20.5ms @ repo/repo.go:489(repo.Get)
+2026/11/27 18:25:15 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:55831, 404 Not Found in 7.6ms @ web/web.go:394(web.registerWebRoutes)
+2026/11/27 18:25:15 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:9191, 404 Not Found in 5.8ms @ web/web.go:394(web.registerWebRoutes)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:4404, 401 Unauthorized in 2.1ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:4404, 200 OK in 6.9ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/git-upload-pack for 10.42.0.1:4404, 200 OK in 7.7ms @ repo/githttp.go:430(repo.ServiceUploadPack)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-receive-pack for 10.42.0.1:48740, 401 Unauthorized in 1.5ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-receive-pack for 10.42.0.1:48740, 200 OK in 7.6ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:59779, 401 Unauthorized in 1.4ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed GET /admin/lfs-demo.git/info/refs?service=git-upload-pack for 10.42.0.1:59779, 200 OK in 8.0ms @ repo/githttp.go:467(repo.GetInfoRefs)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/git-upload-pack for 10.42.0.1:59779, 200 OK in 6.5ms @ repo/githttp.go:430(repo.ServiceUploadPack)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/locks/verify for 10.42.0.1:35166, 404 Not Found in 4.4ms @ web/web.go:394(web.registerWebRoutes)
+2026/11/27 18:25:38 HTTPRequest [I] router: completed POST /admin/lfs-demo.git/info/lfs/objects/batch for 10.42.0.1:55809, 404 Not Found in 4.3ms @ web/web.go:394(web.registerWebRoutes)
+

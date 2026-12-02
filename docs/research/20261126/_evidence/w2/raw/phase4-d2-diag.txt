@@ -1,0 +1,37 @@
+===== container_env_lfs | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-0 -- env | grep -i lfs
+[stdout]
+GITEA__lfs__ENABLED=true
+
+===== admin_config_lfs | exit_code=1 | 0.08s =====
+$ curl -s -H 'Authorization: token f55803ea1fc9bbf5fbfb5e40912a85756709648d' http://192.168.66.10:30083/api/v1/admin/config -o /tmp/admincfg.json -w 'http=%{http_code}\n' && python3 -c "import json;d=json.load(open('/tmp/admincfg.json'));print(json.dumps(d.get('lfs', d), ensure_ascii=False, indent=2)[:1500])"
+[stdout]
+http=404
+[stderr]
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json;d=json.load(open('/tmp/admincfg.json'));print(json.dumps(d.get('lfs', d), ensure_ascii=False, indent=2)[:1500])
+                  ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/json/__init__.py", line 293, in load
+    return loads(fp.read(),
+        cls=cls, object_hook=object_hook,
+        parse_float=parse_float, parse_int=parse_int,
+        parse_constant=parse_constant, object_pairs_hook=object_pairs_hook, **kw)
+  File "/usr/lib/python3.13/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/usr/lib/python3.13/json/decoder.py", line 348, in decode
+    raise JSONDecodeError("Extra data", s, end)
+json.decoder.JSONDecodeError: Extra data: line 1 column 5 (char 4)
+
+===== binary_keys | exit_code=0 | 0.13s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'grep -a -o -E "LFS_START_SERVER|LFS_JWT_SECRET|lfs\.ENABLED|JWTSecret" /usr/local/bin/gitea | sort -u'
+
+===== appini_all_lfs | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'grep -n -i -E "lfs|jwt" /data/gitea/conf/app.ini'
+[stdout]
+24:LFS_START_SERVER = false
+63:[lfs]
+64:PATH = /data/git/lfs
+74:JWT_SECRET = 9lFh9vZGcF-z9TALuDvzRajIyjWLwYoGK4ixGDYZBIU
+

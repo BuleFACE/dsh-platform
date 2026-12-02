@@ -1,0 +1,239 @@
+===== pods_svc_pvc | exit_code=0 | 0.12s =====
+$ kubectl get pods,svc,pvc -n gitea -o wide 2>&1
+[stdout]
+NAME                   READY   STATUS    RESTARTS   AGE   IP            NODE      NOMINATED NODE   READINESS GATES
+pod/gitea-0            1/1     Running   0          56s   10.42.0.137   raticat   <none>           <none>
+pod/gitea-postgres-0   1/1     Running   0          21m   10.42.0.128   raticat   <none>           <none>
+
+NAME                     TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)          AGE   SELECTOR
+service/gitea            NodePort    10.43.208.85   <none>        3000:30083/TCP   25m   app=gitea
+service/gitea-postgres   ClusterIP   10.43.175.7    <none>        5432/TCP         25m   app=gitea-postgres
+
+NAME                                            STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS   VOLUMEATTRIBUTESCLASS   AGE   VOLUMEMODE
+persistentvolumeclaim/gitea-data-gitea-0        Bound    pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9   5Gi        RWO            local-path     <unset>                 25m   Filesystem
+persistentvolumeclaim/pgdata-gitea-postgres-0   Bound    pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0   5Gi        RWO            local-path     <unset>                 25m   Filesystem
+
+===== pg_svc_type | exit_code=0 | 0.12s =====
+$ kubectl get svc gitea-postgres -n gitea -o jsonpath='{.type} {.spec.ports}' 2>&1; echo
+[stdout]
+ [{"port":5432,"protocol":"TCP","targetPort":5432}]
+
+===== pod_mounts | exit_code=0 | 0.12s =====
+$ kubectl describe pod gitea-0 -n gitea 2>&1 | sed -n '/Mounts:/,/Conditions:/p'
+[stdout]
+    Mounts:
+      /data from gitea-data (rw)
+      /etc/s6/openssh from no-openssh (rw)
+      /var/run/secrets/kubernetes.io/serviceaccount from kube-api-access-m497s (ro)
+Conditions:
+
+===== pod_volumes | exit_code=0 | 0.12s =====
+$ kubectl describe pod gitea-0 -n gitea 2>&1 | sed -n '/Volumes:/,/QoS/p'
+[stdout]
+Volumes:
+  gitea-data:
+    Type:       PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)
+    ClaimName:  gitea-data-gitea-0
+    ReadOnly:   false
+  no-openssh:
+    Type:       EmptyDir (a temporary directory that shares a pod's lifetime)
+    Medium:     
+    SizeLimit:  <unset>
+  kube-api-access-m497s:
+    Type:                    Projected (a volume that contains injected data from multiple sources)
+    TokenExpirationSeconds:  3607
+    ConfigMapName:           kube-root-ca.crt
+    Optional:                false
+    DownwardAPI:             true
+QoS Class:                   Burstable
+
+===== pvc_host_path | exit_code=0 | 0.13s =====
+$ kubectl get pvc -n gitea -o jsonpath='{range .items[*]}{.metadata.name}{" -> "}{.spec.storageClassName}{" pv="}{.spec.volumeName}{"\n"}{end}' 2>&1
+[stdout]
+gitea-data-gitea-0 -> local-path pv=pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9
+pgdata-gitea-postgres-0 -> local-path pv=pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0
+
+===== host_storage_dir | exit_code=0 | 0.11s =====
+$ echo pp521 | sudo -S ls -la /var/lib/rancher/k3s/storage/ 2>&1 | grep -i gitea
+[stdout]
+drwxrwxrwx  5 root    root            4096 11月27日 18:17 pvc-011a89a6-be1a-444d-ae9a-6d1c858eb4f9_gitea_gitea-data-gitea-0
+drwxrwxrwx  3 root    root            4096 11月27日 18:09 pvc-8215c786-b2eb-4be2-a93f-ad5b1a291bb0_gitea_pgdata-gitea-postgres-0
+
+===== container_time | exit_code=0 | 0.16s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'date; cat /etc/timezone 2>/dev/null; echo TZ=$TZ' 2>&1
+[stdout]
+Fri Nov 27 10:34:36 UTC 2026
+TZ=Asia/Shanghai
+
+===== process_user | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'ps aux; echo ---; id git; echo ---; id' 2>&1
+[stdout]
+PID   USER     TIME  COMMAND
+    1 root      0:00 /usr/bin/s6-svscan /etc/s6
+   15 root      0:00 s6-supervise gitea
+   16 root      0:00 s6-supervise openssh
+   17 git       0:00 /usr/local/bin/gitea web
+   88 root      0:00 sh -c ps aux; echo ---; id git; echo ---; id
+   94 root      0:00 ps aux
+---
+uid=1000(git) gid=1000(git) groups=1000(git),1000(git)
+---
+uid=0(root) gid=0(root) groups=0(root),1(bin),2(daemon),3(sys),4(adm),6(disk),10(wheel),11(floppy),20(dialout),26(tape),27(video)
+
+===== http_checks | exit_code=0 | 0.07s =====
+$ curl -s -o /dev/null -w 'login=%{http_code} ' http://192.168.66.10:30083/user/login; curl -s http://192.168.66.10:30083/api/healthz; echo; curl -s -o /dev/null -w 'version=%{http_code}\n' http://192.168.66.10:30083/api/v1/version
+[stdout]
+login=200 {
+  "status": "pass",
+  "description": "Gitea: Git with a cup of tea",
+  "checks": {
+    "database:ping": [
+      {
+        "status": "pass",
+        "time": "2026-11-27T10:34:36Z"
+      }
+    ],
+    "cache:ping": [
+      {
+        "status": "pass",
+        "time": "2026-11-27T10:34:36Z"
+      }
+    ]
+  }
+}
+version=403
+
+===== repos_list | exit_code=1 | 0.07s =====
+$ curl -s -u 'admin:Admin@2026!' http://192.168.66.10:30083/api/v1/admin/repos 2>&1 | python3 -c "import json,sys;d=json.load(sys.stdin);print([(r['full_name'],r['private'],r['empty']) for r in d])"
+[stderr]
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys;d=json.load(sys.stdin);print([(r['full_name'],r['private'],r['empty']) for r in d])
+                      ~~~~~~~~~^^^^^^^^^^^
+  File "/usr/lib/python3.13/json/__init__.py", line 293, in load
+    return loads(fp.read(),
+        cls=cls, object_hook=object_hook,
+        parse_float=parse_float, parse_int=parse_int,
+        parse_constant=parse_constant, object_pairs_hook=object_pairs_hook, **kw)
+  File "/usr/lib/python3.13/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/usr/lib/python3.13/json/decoder.py", line 348, in decode
+    raise JSONDecodeError("Extra data", s, end)
+json.decoder.JSONDecodeError: Extra data: line 1 column 5 (char 4)
+
+===== app_ini_full | exit_code=0 | 0.14s =====
+$ kubectl exec -n gitea gitea-0 -- sh -c 'cat /data/gitea/conf/app.ini' 2>&1
+[stdout]
+APP_NAME = Gitea: Git with a cup of tea
+RUN_MODE = prod
+WORK_PATH = /data/gitea
+
+[repository]
+ROOT = /data/git/repositories
+DEFAULT_PRIVATE = private
+
+[repository.local]
+LOCAL_COPY_PATH = /data/gitea/tmp/local-repo
+
+[repository.upload]
+TEMP_PATH = /data/gitea/uploads
+
+[server]
+APP_DATA_PATH = /data/gitea
+DOMAIN = 192.168.66.10
+SSH_DOMAIN = localhost
+HTTP_PORT = 3000
+ROOT_URL = http://192.168.66.10:30083/
+DISABLE_SSH = true
+SSH_PORT = 22
+SSH_LISTEN_PORT = 22
+LFS_START_SERVER = false
+START_SSH_SERVER = false
+LFS_JWT_SECRET = Q4Rw0aWZXiCd6SdQYyJ8Cwn8I1Gq8Nt2GKFOM_GmLX4
+
+[database]
+PATH = /data/gitea/gitea.db
+DB_TYPE = postgres
+HOST = gitea-postgres.gitea.svc.cluster.local
+NAME = gitea
+USER = gitea
+PASSWD = Gitea@2026
+LOG_SQL = false
+
+[indexer]
+ISSUE_INDEXER_PATH = /data/gitea/indexers/issues.bleve
+
+[session]
+PROVIDER_CONFIG = /data/gitea/sessions
+
+[picture]
+AVATAR_UPLOAD_PATH = /data/gitea/avatars
+REPOSITORY_AVATAR_UPLOAD_PATH = /data/gitea/repo-avatars
+
+[attachment]
+PATH = /data/gitea/attachments
+
+[log]
+MODE = console
+LEVEL = info
+ROOT_PATH = /data/gitea/log
+
+[security]
+INSTALL_LOCK = true
+SECRET_KEY = e562da610ff3ccd1e352007d9dacd3db0bccf4bfcfc59c0ae89d790770b4ec13
+INTERNAL_TOKEN = 825680618c0a410ea20cd8d25d935c76a1eb6f9216c7f777c926c658fd7e6c56
+
+[service]
+DISABLE_REGISTRATION = true
+REQUIRE_SIGNIN_VIEW = true
+
+[lfs]
+PATH = /data/git/lfs
+ENABLED = true
+
+[installation]
+INSTALL_LOCK = true
+
+[actions]
+ENABLED = false
+
+[oauth2]
+JWT_SECRET = 9lFh9vZGcF-z9TALuDvzRajIyjWLwYoGK4ixGDYZBIU
+
+===== namespaces_untouched | exit_code=0 | 0.12s =====
+$ kubectl get ns 2>&1
+[stdout]
+NAME                         STATUS   AGE
+default                      Active   34d
+dify                         Active   23d
+dsh                          Active   33d
+dsh-engine                   Active   4d23h
+dsh-platform                 Active   2d10h
+dsh-poc                      Active   5d1h
+dsh-registry                 Active   29d
+dsh-scheduler                Active   4d23h
+gitea                        Active   25m
+harbor                       Active   34d
+kube-node-lease              Active   34d
+kube-public                  Active   34d
+kube-system                  Active   34d
+kubesphere-controls-system   Active   34d
+kubesphere-system            Active   34d
+mem0                         Active   31d
+portainer                    Active   34d
+tam                          Active   31d
+weknora                      Active   33d
+zhunsheng                    Active   11d
+
+===== pvc_count_untouched | exit_code=0 | 0.19s =====
+$ kubectl get pvc -A 2>&1 | tail -n +2 | wc -l; kubectl get pvc -A 2>&1 | grep -c gitea
+[stdout]
+30
+2
+
+===== git_ls_remote | exit_code=128 | 0.05s =====
+$ GIT_TERMINAL_PROMPT=0 git ls-remote http://admin:Admin@2026!@192.168.66.10:30083/admin/lfs-demo.git 2>&1
+[stdout]
+致命错误：无法访问 'http://2026!@192.168.66.10:30083/admin/lfs-demo.git/'：URL rejected: Bad hostname
+
