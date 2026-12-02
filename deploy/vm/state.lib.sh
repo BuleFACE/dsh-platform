@@ -9,6 +9,7 @@ set -u
 DSH_SYNC_DIR="${DSH_SYNC_DIR:-$HOME/dsh-sync}"
 STATE_FILE="$DSH_SYNC_DIR/state.json"
 PREV_FILE="$DSH_SYNC_DIR/previous.json"
+META_FILE="$DSH_SYNC_DIR/image-meta.json"
 TARGETS_ENV="$DSH_SYNC_DIR/targets.env"
 LOCK_FILE="$DSH_SYNC_DIR/lock"
 NAMESPACE="${NAMESPACE:-dsh23}"
@@ -181,52 +182,142 @@ health_check() {
   return 1
 }
 
-# ---------- ACR 发现 ----------
+# ---------- ACR 发现（按镜像构建时间排序，不按 tag 序号大小） ----------
+# 背景：GitHub Actions run_number 从 1 重新计数，编号大小 ≠ 新旧；
+# 旧 Gitee 构建的高序号 tag（如 v17）可能比新构建的 v1 更老。
+# 口径：取 manifest → config blob 的 created 字段，按 created 降序选最新；
+#       created 相同时再按 tag 序号降序 tie-break。
 
-# 取某 ACR 仓库最新 v<N> tag。
-# 输出 tag；返回码：0=成功，2=网络不可达，3=登录/鉴权失败，4=仓库无 vN tag
-acr_latest_tag() {
-  local repo=$1 hdr auth realm service tok resp
+# 取某仓库 pull token；rc 2=网络不可达，3=鉴权失败
+acr_token() {
+  local repo=$1 hdr auth realm service
   hdr=$(curl -sS -m 8 -D - -o /dev/null "https://$ACR/v2/" 2>/dev/null) || return 2
   echo "$hdr" | grep -qi 'www-authenticate' || return 2
   auth=$(echo "$hdr" | grep -i 'www-authenticate' | sed 's/^[^:]*: *//')
   realm=$(echo "$auth" | sed -n 's/.*realm="\([^"]*\)".*/\1/p')
   service=$(echo "$auth" | sed -n 's/.*service="\([^"]*\)".*/\1/p')
   [ -n "$realm" ] || return 2
-
-  tok=$(curl -s -m 8 -u "$ACR_USERNAME:$ACR_PASSWORD" \
+  curl -s -m 8 -u "$ACR_USERNAME:$ACR_PASSWORD" \
     "$realm?service=$service&scope=repository:$ACR_NS/$repo:pull" 2>/dev/null \
     | python3 -c 'import sys,json
 try: print(json.load(sys.stdin).get("token",""))
-except Exception: print("")')
-  [ -n "$tok" ] || return 3
+except Exception: print("")'
+}
 
-  resp=$(curl -s -m 8 -H "Authorization: Bearer $tok" \
-    "https://$ACR/v2/$ACR_NS/$repo/tags/list" 2>/dev/null) || return 2
-  echo "$resp" | python3 -c '
-import sys, json, re
+# 取单 tag 镜像 config blob 的 created（ISO8601 UTC）；失败 rc 非 0
+acr_tag_created() {
+  local repo=$1 tag=$2 tok=$3 manifest amd cfg
+  manifest=$(curl -s -m 8 -H "Authorization: Bearer $tok" \
+    -H "Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+    "https://$ACR/v2/$ACR_NS/$repo/manifests/$tag") || return 2
+  # index / manifest-list：挑 linux/amd64 子 manifest（跳过 attestation）
+  amd=$(echo "$manifest" | python3 -c '
+import sys, json
 try:
-    tags = (json.load(sys.stdin).get("tags") or [])
+    d = json.load(sys.stdin)
 except Exception:
-    sys.exit(3)
-vn = [t for t in tags if re.fullmatch(r"v[0-9]+", t)]
-if not vn:
-    sys.exit(4)
-vn.sort(key=lambda t: int(t[1:]))
-print(vn[-1])'
+    sys.exit(0)
+ms = d.get("manifests")
+if not ms:
+    sys.exit(0)
+for m in ms:
+    p = m.get("platform") or {}
+    if p.get("architecture") == "amd64" and p.get("os") == "linux":
+        print(m["digest"]); break
+')
+  if [ -n "$amd" ]; then
+    manifest=$(curl -s -m 8 -H "Authorization: Bearer $tok" \
+      -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+      "https://$ACR/v2/$ACR_NS/$repo/manifests/$amd") || return 2
+  fi
+  cfg=$(echo "$manifest" | python3 -c 'import sys,json
+try: print(json.load(sys.stdin).get("config",{}).get("digest",""))
+except Exception: print("")')
+  [ -z "$cfg" ] && return 3
+  curl -sL -m 8 -H "Authorization: Bearer $tok" "https://$ACR/v2/$ACR_NS/$repo/blobs/$cfg" \
+    | python3 -c 'import sys,json
+try: print(json.load(sys.stdin).get("created",""))
+except Exception: sys.exit(4)'
 }
 
-# 解析某组件本次目标 tag：targets.env 显式指定 > hold > ACR 最新 vN。
-# 输出 HOLD 表示被钉住不升级；其余为目标 tag。失败码透传 acr_latest_tag。
-target_for() {
-  local comp=$1 v
-  comp_info "$comp" || return 1
-  if [ -f "$TARGETS_ENV" ]; then
-    v=$(sed -n "s/^${comp}=//p" "$TARGETS_ENV" | tail -n1 | tr -d ' \t\r')
-    if [ -n "$v" ]; then
-      [ "$v" = "hold" ] && { echo "HOLD"; return 0; }
-      echo "$v"; return 0
-    fi
-  fi
-  acr_latest_tag "$ACR_REPO"
+# 发现最新镜像：输出 "TAG CREATED"。
+# rc：0=成功，2=网络不可达，3=鉴权失败，4=无可用 tag
+acr_discover() {
+  local repo=$1 tok tags t created list=""
+  tok=$(acr_token "$repo") || return $?
+  [ -n "$tok" ] || return 3
+  tags=$(curl -s -m 8 -H "Authorization: Bearer $tok" \
+    "https://$ACR/v2/$ACR_NS/$repo/tags/list" \
+    | python3 -c 'import sys,json
+try: print(" ".join(json.load(sys.stdin).get("tags") or []))
+except Exception: print("")')
+  [ -n "$tags" ] || return 4
+  for t in $tags; do
+    created=$(acr_tag_created "$repo" "$t" "$tok") || continue
+    [ -n "$created" ] && list+="$t|$created"$'\n'
+  done
+  [ -n "$list" ] || return 4
+  LIST="$list" python3 - <<'PY'
+import os, re
+rows = []
+for line in os.environ["LIST"].splitlines():
+    if not line.strip():
+        continue
+    t, c = line.split("|", 1)
+    m = re.fullmatch(r"v(\d+)", t)
+    num = int(m.group(1)) if m else -1
+    rows.append((c, num, t))
+# created 降序；同 created 序号降序
+rows.sort(key=lambda r: (r[0], r[1]), reverse=True)
+print(rows[0][2], rows[0][0])
+PY
 }
+
+# ---------- 镜像构建时间台账（内部文件，不属 state.json 契约） ----------
+
+meta_get_created() {
+  local comp=$1
+  META_FILE="$META_FILE" COMP="$comp" python3 - <<'PY'
+import json, os
+f, c = os.environ["META_FILE"], os.environ["COMP"]
+try:
+    print(json.load(open(f)).get(c, {}).get("created", ""))
+except Exception:
+    print("")
+PY
+}
+
+meta_set() {
+  local comp=$1 tag=$2 created=$3
+  META_FILE="$META_FILE" COMP="$comp" TAG="$tag" CREATED="$created" python3 - <<'PY'
+import json, os, tempfile
+f = os.environ["META_FILE"]
+try:
+    meta = json.load(open(f))
+except Exception:
+    meta = {}
+meta[os.environ["COMP"]] = {"tag": os.environ["TAG"], "created": os.environ["CREATED"]}
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix=".meta-", suffix=".tmp")
+with os.fdopen(fd, "w") as fh:
+    json.dump(meta, fh, ensure_ascii=False, indent=2)
+os.replace(tmp, f)
+PY
+}
+
+meta_clear() {
+  local comp=$1
+  META_FILE="$META_FILE" COMP="$comp" python3 - <<'PY'
+import json, os, tempfile
+f, c = os.environ["META_FILE"], os.environ["COMP"]
+try:
+    meta = json.load(open(f))
+except Exception:
+    meta = {}
+meta.pop(c, None)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(f), prefix=".meta-", suffix=".tmp")
+with os.fdopen(fd, "w") as fh:
+    json.dump(meta, fh, ensure_ascii=False, indent=2)
+os.replace(tmp, f)
+PY
+}
+

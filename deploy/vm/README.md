@@ -16,6 +16,7 @@
 | `dsh-sync.timer` | `/etc/systemd/system/dsh-sync.timer` | 每 2 分钟触发一次 |
 
 运行目录 `~/dsh-sync/`：`state.json`（契约台账）、`previous.json`（上一成功 tag 内部台账）、
+`image-meta.json`（各 pinned 镜像的 config `created` 时间，防回退闸用，内部文件）、
 `targets.env`（可选钉住/覆盖）、`lock`（flock 锁文件）。
 
 ## 2. 组件映射（注意仓库名不对称）
@@ -47,12 +48,17 @@ ACR 域名常量在 `state.lib.sh`：`crpi-93ikroyfx4jxaoyi.cn-beijing.personal.
 
 ## 4. 目标 tag 解析顺序
 
-1. 命令行覆盖：`dsh-sync.sh platform-core:v17 portal:v3`（演练/应急）。
+1. 命令行覆盖：`dsh-sync.sh platform-core:v1 portal:v1`（演练/应急）。
 2. `~/dsh-sync/targets.env`：
    - `platform-core=hold` —— 钉住不升级，保持现网；
-   - `platform-core=v17` —— 钉到指定 tag；
-   - 不写该行 —— 从 ACR 发现最新 `v<N>`。
-3. ACR 发现：token 换票后 `tags/list`，过滤 `^v[0-9]+$` 取最大序号。
+   - `platform-core=v1` —— 钉到指定 tag；
+   - 不写该行 —— 走 ACR 自动发现。
+3. ACR 发现：**按镜像构建时间排序，不按 tag 序号大小**。GitHub Actions run_number 从 1 重新计数，
+   编号 ≠ 新旧（旧 Gitee 构建的高序号 tag 可能比新 v1 更老）。流程：`tags/list` → 逐 tag 取
+   manifest（OCI index 挑 linux/amd64 子 manifest）→ config blob 的 `created` 字段 →
+   按 `created` 降序选最新；`created` 相同时再按 tag 序号降序 tie-break。
+4. **防回退闸**：候选镜像 `created` 早于或等于现网 pinned 的 `created`（`image-meta.json` 台账），
+   记 `DOWNGRADE_GUARD` 跳过，不 `set image`、不 undo。台账缺该组件 baseline 时闸不生效，首次成功升级后建档。
 
 ## 5. 安装 / 启用
 
@@ -103,7 +109,8 @@ kubectl -n dsh23 get deploy platform-core -o \
 
 - **幂等**：`pinned` 已等于目标 tag 就跳过，不 `set image`、不重启 Pod（日志 `SKIP_IDEMPOTENT`）。
 - **防重入**：`flock -n` 锁 `~/dsh-sync/lock`；timer 抖动或手工并发时第二个实例直接退出。
-- **ACR 不可达**：网络不通 / 鉴权失败 / 仓库无 vN tag 时，该组件保持现状；不误判升级失败、不 undo、不改 state 的 `lastResult`（日志 `DISCOVERY_FAIL`）。
+- **ACR 不可达**：网络不通 / 鉴权失败 / 仓库无可用 tag 时，该组件保持现状；不误判升级失败、不 undo、不改 state 的 `lastResult`（日志 `DISCOVERY_FAIL`）。
+- **防回退闸**：发现结果不比现网新（`created` 不晚于 baseline）即 `DOWNGRADE_GUARD` 跳过，杜绝把 VM 退回过期镜像。
 - **失败回滚**：rollout 超时或 30180 `/health` 非 200 → 自动 `rollout undo`，等回滚就绪，`pinned` 回退上一成功 tag，记 `lastResult=failed`。
 - **变更前失败**：登录 / pull / push 30002 阶段失败时现场尚未改动，不 undo，只记失败。
 - **进程退出码**：同步器恒 `exit 0`；单组件失败以 `state.json.lastResult=failed` + journal 为准，避免 oneshot 单元反复失败刷屏。
@@ -125,4 +132,5 @@ kubectl -n dsh23 get deploy platform-core -o \
 - **timer 抖动**：`OnUnitActiveSec=2min` + `AccuracySec=15s`，单轮脚本耗时若超过 2 分钟，靠 flock 挡重入，第二轮顺延。
 - **rollout 超时**：300s 超时即判失败并 undo；大镜像（portal ~1.7–3.3GB）首次拉取可能逼近阈值，必要时调大 `dsh-update.sh` 内 `--timeout`。
 - **state.json 并发写**：sync / rollback / update 共用同一锁文件做互斥；跨进程极端并发下 python 原子写（tmp + rename）兜底，但多消费者同时读旧值不在本批保证范围内。
-- **未验收 tag 直上**：当前发现口径取 ACR 最新 vN；钉住/审批门由 `targets.env=hold` 或指定 tag 承担，正式验收流的审批清单门留待后续批次。
+- **未验收 tag 直上**：自动发现只按构建时间选最新；钉住/审批门由 `targets.env=hold` 或指定 tag 承担，正式验收流的审批清单门留待后续批次。
+- **meta 台账缺失**：`image-meta.json` 损坏或首次部署时，防回退闸无 baseline 可比对，首轮不拦截；成功升级后自动建档。手工回滚后该组件台账清空，下一轮发现同样不做时间比对。

@@ -27,6 +27,7 @@ if [ -z "$TAG" ]; then
       || { state_record_failure "$COMP" "" "undo 后未就绪"; exit 5; }
     live=$(live_tag "$COMP")
     state_record_success "$COMP" "$live"
+    meta_clear "$COMP"
     log "ROLLBACK_UNDO_OK $COMP live=$live"
     exit 0
   fi
@@ -80,5 +81,6 @@ else
 fi
 
 state_record_success "$COMP" "$TAG"
+meta_clear "$COMP"
 log "ROLLBACK_OK $COMP -> $DST"
 exit 0
