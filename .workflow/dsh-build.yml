@@ -12,9 +12,9 @@
 # 字段名风险披露：官方「镜像构建与部署」文档页示例字段为 repository(仓库地址)/username/password/tag(名:标签)/dockerfile，
 #   与本文件所用 registry/repository/imageName/imageTag/dockerfilePath 形态不一致（文档页示例为 2021 版，控制台可视化编辑器为准）。
 #   若首跑报未知字段，请组织方以可视化编辑器生成一步 build@docker 对照字段名回传，我方按官方文档形态改写：
-#   repository: ${DOCKER_REGISTRY}/dsh-agent/<组件>；tag: <组件>: '${GITEE_COMMIT:0:8}-${GITEE_PIPELINE_BUILD_NUMBER}'；dockerfile: ./deploy/docker/<组件>.Dockerfile。
-# imageTag 口径（组织方指定）：${GITEE_COMMIT} 前 8 位-构建号。子串写法 '${GITEE_COMMIT:0:8}' 整体加引号防 YAML 冒号陷阱；
-#   若首跑 tag 出现字面量 ${GITEE_COMMIT:0:8}（插值器不支持子串），回退方案：改用全量 ${GITEE_COMMIT}-${GITEE_PIPELINE_BUILD_NUMBER}。
+#   repository: ${DOCKER_REGISTRY}/dsh-agent/<组件>；tag: <组件>:v${GITEE_PIPELINE_BUILD_NUMBER}；dockerfile: ./deploy/docker/<组件>.Dockerfile。
+# imageTag 口径（组织方审查 2026-12-02 定）：'v${GITEE_PIPELINE_BUILD_NUMBER}'（构建号全局唯一，无需 commit 前缀）。
+#   子串插值（GITEE_COMMIT 加 :0:8 后缀的写法）在 imageTag 字段不可用：引号只解决 YAML 解析、不解决 Gitee 变量插值，且该字段非 shell 无 cut 可用，已弃用。
 # ENV_CLEAN 已烤进三个 Dockerfile 构建期（RUN test ! -e …，失败即构建失败），公网镜像不可能带 .env。
 # 首跑成功后的手动交付：VM docker login（--password-stdin，凭据只落 VM ~/.docker/config.json）→ pull 三镜像
 #   → retag → push 30002（或 k3s ctr import），见 deploy/pipeline/手动交付三步-runbook.md（含 ACR 登录取证步骤）。
@@ -33,7 +33,7 @@ stages:
         displayName: platform-core 镜像
         dockerfilePath: ./deploy/docker/platform-core.Dockerfile
         imageName: platform-core
-        imageTag: '${GITEE_COMMIT:0:8}-${GITEE_PIPELINE_BUILD_NUMBER}'
+        imageTag: 'v${GITEE_PIPELINE_BUILD_NUMBER}'
         registry: ${DOCKER_REGISTRY}
         repository: dsh-agent/platform-core
         username: ${DOCKER_USERNAME}
@@ -46,7 +46,7 @@ stages:
         displayName: engine-bridge 镜像
         dockerfilePath: ./deploy/docker/engine-bridge.Dockerfile
         imageName: engine-bridge
-        imageTag: '${GITEE_COMMIT:0:8}-${GITEE_PIPELINE_BUILD_NUMBER}'
+        imageTag: 'v${GITEE_PIPELINE_BUILD_NUMBER}'
         registry: ${DOCKER_REGISTRY}
         repository: dsh-agent/engine-bridge
         username: ${DOCKER_USERNAME}
@@ -59,7 +59,7 @@ stages:
         displayName: portal 镜像
         dockerfilePath: ./deploy/docker/portal.Dockerfile
         imageName: portal
-        imageTag: '${GITEE_COMMIT:0:8}-${GITEE_PIPELINE_BUILD_NUMBER}'
+        imageTag: 'v${GITEE_PIPELINE_BUILD_NUMBER}'
         registry: ${DOCKER_REGISTRY}
         repository: dsh-agent/portal
         username: ${DOCKER_USERNAME}
