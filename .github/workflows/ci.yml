@@ -1,0 +1,125 @@
+# B27-I11 集成校验 workflow：给"CI 绿"一个可判定的对象。
+# 触发：PR 到 batch/**、push 到 batch/**，另支持手动触发 workflow_dispatch。
+# 定位：轻量静态校验（lint / 编译校验 / 单测），分钟级出结果。
+# 边界（硬约束）：本 workflow 不构建镜像、不登录 ACR、不执行 docker build / docker push；
+#   镜像构建归 .github/workflows/build.yml（B27-I03 范围，本 issue 禁碰）。
+# 口径：本仓各 workspace 包没有独立 typecheck script，其 build script 即 `tsc -p tsconfig.build.json`，
+#   因此 typecheck job 用 `pnpm -r run build` 做 tsc 编译校验；产物仅为工作区本地 dist，
+#   不产出镜像、不登录 ACR、不 push 任何 registry。
+
+name: ci
+
+on:
+  pull_request:
+    branches:
+      - 'batch/**'
+  push:
+    branches:
+      - 'batch/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_VERSION: '24'
+  PNPM_VERSION: '9.15.9'
+  # CI 只做 lint / tsc 编译校验 / 单测，不需要 Electron 运行时，跳过二进制下载以控时长
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ~/.pnpm-store
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
+
+      - name: Lint
+        run: pnpm lint
+
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ~/.pnpm-store
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
+
+      - name: tsc 编译校验（pnpm -r run build；非镜像构建、不登录 ACR、不 push）
+        run: pnpm build
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ~/.pnpm-store
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
+
+      - name: Unit tests
+        run: pnpm test
