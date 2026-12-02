@@ -122,6 +122,33 @@
       ],
       "depends_on": [],
       "body": "## 目标\n把已拍板的三条规则写进仓库，并给出 GitHub 上的具体配置步骤，让门禁不是口头约定。\n\n## 输入基线\n- `docs/开发流程-issue驱动交付-v1.md` 第 11 节（已拍板：分支保护开、PR 阶段不构建镜像、main 合并权归顶层专家组）\n- `docs/team/协作规范模板/02-任务拆分与分发.md` 第九节（issue 级拆分）\n- 现有 `.github/workflows/build.yml`\n\n## 白名单\n- `CONTRIBUTING.md`（新建）\n- `docs/分支与保护规则.md`（新建）\n\n## 禁碰\n- `.github/workflows/**`（CI 分层改动属 B27-I03）\n\n## 依赖\n无\n\n## 验收\n- `CONTRIBUTING.md` 含：分支模型（main / batch-NN / issue-NN-Ixx）、issue 八字段、PR 模板、DoR/DoD\n- `docs/分支与保护规则.md` 含：main 与 batch/* 各自的 required checks、approval 数、禁止 force push、自动删头分支，**逐条对应 GitHub 设置项名称**\n- 两份文档的命令块可直接复制执行\n\n## 回滚\n纯文档。\n\n## 预估\n0.3 人日\n\n## 背景\n27 批是 issue 驱动流程的第一个批次，规则必须在本批内落纸，否则下批仍然靠人盯。"
+    },
+    {
+      "id": "B27-I11",
+      "title": "[B27-I11] 集成校验 workflow：给\"CI 绿\"一个可判定的对象",
+      "labels": [
+        "batch-27",
+        "area-ci",
+        "size-S"
+      ],
+      "depends_on": [
+        "B27-I01"
+      ],
+      "body": "## 目标\n让\"CI 绿\"这个门禁有可判定的对象：PR 到 batch/27 时跑一次轻量校验，分钟级出结果，且不构建镜像。\n\n## 输入基线\n- `.github/workflows/build.yml` 触发范围是 `on.push.branches: [main, feat/**]`，**没有 pull_request**，因此推到 `issue/27-*` 或 `batch/27` 都不触发任何 workflow\n- 26 批验收时\"CI 绿\"实际指的是 main 上的镜像构建，不适用于 PR\n- 仓库现有 scripts 需先核实（根 package.json 的 scripts 字段）：有 lint/typecheck/test 就跑，没有就跑 build + 单测\n\n## 白名单\n- `.github/workflows/ci.yml`（新建）\n\n## 禁碰\n- `.github/workflows/build.yml`（属 B27-I03 范围）\n- 任何源码与 package.json\n\n## 依赖\nB27-I01（锁文件不收敛，`--frozen-lockfile` 这一步必红）\n\n## 验收\n- 开一个 PR 到 batch/27，checks 列表出现名为 `ci` 的 job 且为绿\n- 同一次 PR 不产生 `dsh-image-build` run（镜像构建数量前后不变）\n- workflow 内 `pnpm install --frozen-lockfile` 成功\n\n## 回滚\n删除 `.github/workflows/ci.yml`，门禁退回\"本地验收命令 + 单测\"。\n\n## 预估\n0.3 人日\n\n## 背景\nB27 批负责人裁决项 1。当前\"CI 绿\"无对象，是结构性缺陷；不补这一条，整批的形式审查就少一半依据。"
+    },
+    {
+      "id": "B27-I12",
+      "title": "[B27-I12] 停用门户仓上游 workflow，PR 只跑我们自己的校验",
+      "labels": [
+        "batch-27",
+        "area-ci",
+        "size-S",
+        "infra-owned"
+      ],
+      "depends_on": [
+        "B27-I07"
+      ],
+      "body": "## 目标\n门户仓的 PR 只跑我们自己的校验，不再被上游 workflow 拉成 unstable。\n\n## 输入基线\n- 门户仓（BuleFACE/librechat-dsh，private）`.github/workflows/` 下有约 42 个上游 workflow\n- 26 批 PR #1 被上游 `pull_request` 类 workflow 拉起至少 9 个 run，Playwright E2E / Static Checks / Docker Build Smoke Tests 均 failure，导致 mergeable_state=unstable\n- B27-I07 的产出 `docs/evidence/27-上游workflow状态.md` 是停用清单的输入\n- 我们自己的 `.github/workflows/build.yml` 必须保留\n\n## 白名单（门户仓）\n- `.github/workflows/` 下除 `build.yml` 外的全部 workflow 文件（只改 disabled 状态，不改文件内容）\n\n## 禁碰\n- `build.yml`\n- 任何源码；主仓任何文件\n\n## 依赖\nB27-I07\n\n## 验收\n- 门户仓 Actions 页面 enabled workflow 数 = 1（只剩 build.yml）\n- 推一次空提交到 batch/27，Actions 只产生 1 个 run\n- 门户 PR 的 mergeable_state 不再出现上游 check 导致的 unstable\n\n## 回滚\n按 I07 文档里的原状态清单逐个 enable 回去。\n\n## 预估\n0.3 人日\n\n## 背景\nB27 批负责人裁决项 5。门户是 private 仓，2000 分钟/月额度，上游 workflow 每开一个 PR 就烧一轮且必然失败——它拉不绿，却能把我们的 PR 拖成 unstable。"
     }
   ]
 }
