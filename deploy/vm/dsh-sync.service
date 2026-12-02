@@ -1,0 +1,11 @@
+[Unit]
+Description=DSH VM auto image sync (batch 26: push-to-update lower half)
+After=network-online.target docker.service k3s.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=raticat
+Group=raticat
+Environment=HOME=/home/raticat
+ExecStart=/home/raticat/dsh-sync.sh

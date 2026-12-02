@@ -108,6 +108,14 @@ done
 回滚：脚本失败时打印 `PREV_IMAGE` 与两条回滚命令（`kubectl -n dsh23 set image … =<PREV>` 或 `kubectl -n dsh23 rollout undo deployment/<name>`）；30002 旧 tag 保留不删，可直接 set image 指回。
 常态节奏（组织方 2026-12-02 定）：VM 常态运行；增量以 feat/ 分支推 gitee → 流水线自动构建（triggers prefix feat/）→ 镜像入 ACR → 本脚本拉取滚动 → 30180 可见。
 
+## 自动同步与回滚（26 批 · VM 定时同步器）
+25 批的手工 `dsh-update.sh <comp:tag>` 保留为单组件更新底座；26 批在其上加定时闭环，脚本与 systemd 单元见仓内 `deploy/vm/`（安装位、契约、命令、排障见 `deploy/vm/README.md`）：
+- `dsh-sync.sh` 由 `dsh-sync.timer` 每 2 分钟触发：flock 防重入 → 逐组件解析目标 tag（CLI 覆盖 > `targets.env` hold/显式 tag > ACR 按镜像构建时间发现最新）→ 防回退闸（候选 `created` 不晚于基线即跳过）→ 同 tag 跳过不重启 Pod → 新 tag 调 `dsh-update.sh`；失败自动 `rollout undo`，`pinned` 回退上一成功 tag，台账落 `~/dsh-sync/state.json`。
+- 发现口径：GitHub Actions run_number 从 1 重新计数，**编号大小 ≠ 新旧**；取 manifest → config blob 的 `created` 降序选最新，序号仅同 `created` 时 tie-break。
+- ACR 不可达 / 凭据失效时保持现状：不升级、不 undo、不误判失败。
+- `dsh-rollback.sh <comp> [tag]`：无 tag 退回上一成功 tag（或 `rollout undo`）；`vN` 走 ACR 全链路；其余按 30002 现存镜像直接回退。回滚成功后同步收敛期望态：默认置 `hold`、显式 `vN` 钉 `vN`，并写 10 分钟短期抑制，避免 timer 下一轮又把组件拉走。
+- 边界：只动 `platform-core` / `engine-bridge` / `portal`；mongo / nats / postgres / minio 等中间件与范围外负载一律不碰。
+
 ## ACR 镜像保留策略（25 批常态 C · 建议，不自行删）
 每仓保留最近 **10 个 v 标签**（platform-core/engine-bridge/portal/base-node 各自计）；更旧标签的清理须组织方书面确认后执行（或组织方自操作），我方不自行删除任何 ACR 标签；30002 侧 retag 同策略（保留最近 10 个 24-gitee-*）。清理前必查：该 tag 是否为 dsh23 现网在用或回滚候选。
 
