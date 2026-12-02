@@ -1,6 +1,8 @@
 # 26 批 · GitHub Actions 云端 runner 构建（方案②，替代退役的 Gitee Go）
-# 触发：push 到 main 或 feat/**；同一次 run 的 platform-core / engine-bridge 共用 tag v<github.run_number>
-# 镜像：<ACR_REGISTRY>/dsh-agent/<image>:v<run_number>
+# 触发：push 到 main 或 feat/**；workflow_dispatch 手动触发。
+# 发布策略（B27-I03）：仅 main 分支构建后推送 ACR；feat/** 及其他 ref 只构建核验、不推送，
+#   避免功能分支镜像烧额度并与主干共用 v<run_number> 版本序列，被同步器按 created 排序误选。
+# 镜像：<ACR_REGISTRY>/dsh-agent/<image>:v<github.run_number>（仅 main 推送时生成 tag）
 #   - platform-core  ← deploy/docker/platform-core.Dockerfile（context＝仓根）
 #   - engine-bridge  ← deploy/docker/engine-bridge.Dockerfile（context＝仓根）
 # 注意：VM 内网 registry(30002) 上 engine-bridge 名为 dsh-engine-bridge，与本 ACR 名 engine-bridge 无关。
@@ -19,8 +21,57 @@ permissions:
 
 env:
   ACR_NAMESPACE: dsh-agent
+  BASE_IMAGE: base-node:24-bookworm-slim
 
 jobs:
+  base-probe:
+    name: base-node 基镜像版本核验
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: 校验 ACR 凭据齐备（缺失即明确报错退出）
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "${ACR_REGISTRY:-}" ] || missing="$missing ACR_REGISTRY"
+          [ -n "${ACR_USERNAME:-}" ] || missing="$missing ACR_USERNAME"
+          [ -n "${ACR_PASSWORD:-}" ] || missing="$missing ACR_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::ACR 凭据缺失:$missing；请在仓库 Settings → Secrets and variables → Actions 中配置后重试"
+            exit 1
+          fi
+          echo "ACR 凭据齐备：registry=${ACR_REGISTRY}"
+
+      - name: Login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: 核验基镜像 Node 版本（期望 v24.x，对齐 engines >=24 <25）
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_IMAGE="${ACR_REGISTRY}/${{ env.ACR_NAMESPACE }}/${{ env.BASE_IMAGE }}"
+          echo "核验基镜像：${BASE_IMAGE}"
+          node_v="$(docker run --rm "${BASE_IMAGE}" node -v)"
+          echo "基镜像 Node 版本：${node_v}"
+          case "${node_v}" in
+            v24.*) echo "版本满足 engines >=24 <25" ;;
+            *) echo "::error::基镜像 Node 版本 ${node_v} 不满足 engines >=24 <25" ; exit 1 ;;
+          esac
+
   build:
     name: build-${{ matrix.image }}
     runs-on: ubuntu-latest
@@ -37,6 +88,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - name: 校验 ACR 凭据齐备（缺失即明确报错退出）
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "${ACR_REGISTRY:-}" ] || missing="$missing ACR_REGISTRY"
+          [ -n "${ACR_USERNAME:-}" ] || missing="$missing ACR_USERNAME"
+          [ -n "${ACR_PASSWORD:-}" ] || missing="$missing ACR_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::ACR 凭据缺失:$missing；请在仓库 Settings → Secrets and variables → Actions 中配置后重试"
+            exit 1
+          fi
+
       - name: Login to ACR
         uses: docker/login-action@v3
         with:
@@ -44,10 +112,19 @@ jobs:
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
+      - name: 发布策略（仅 main 推送 ACR，其余 ref 仅构建核验）
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "本次 ref=${GITHUB_REF}：构建后推送 ACR"
+          else
+            echo "本次 ref=${GITHUB_REF}：非 main，仅构建核验，不推送 ACR"
+          fi
+
       - name: Build and push ${{ matrix.image }}
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: true
+          push: ${{ github.ref == 'refs/heads/main' }}
           tags: ${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ matrix.image }}:v${{ github.run_number }}
