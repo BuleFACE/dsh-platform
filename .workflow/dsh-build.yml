@@ -1,26 +1,18 @@
-# 24 批 · Gitee Go 正式流水线 v4（组织方 2026-12-02 裁决：阿里云 ACR 个人版三仓库形态）
-# ACR 已就位：crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com（个人版，探活 HTTP 401＝端点正常待鉴权）；
-#   命名空间 dsh-agent，需先建三个私有仓库：dsh-agent/platform-core、dsh-agent/engine-bridge、dsh-agent/portal。
-# 沿承 v3 实证：云端构建机 ubuntu:plugin-24 无 docker → 用官方 build@docker 插件；yml 解析陷阱两条已修
-#   （含「: 」的命令串必须加引号；插值只留官方变量名）。
-# 凭据纪律：registry/username/password 一律 ${DOCKER_*} 引用 Gitee 控制台「通用变量」（组织方实证控制台无独立“加密变量”入口）；yml 内零凭据。
-#   通用变量三个（repository 已是字面量 dsh-agent/<组件>，不再需要 DOCKER_REPOSITORY）：
-#   DOCKER_REGISTRY=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com、DOCKER_USERNAME=buleface、DOCKER_PASSWORD=组织方自填（ACR 固定密码）。
-#   脱敏风险披露：官方文档（参数设置/高级设置/镜像构建插件页）均未承诺通用变量在构建日志中脱敏，也无「保密」勾选记载；
-#   故首跑后必须人工检查运行日志是否回显密码明文（步骤见 deploy/pipeline/手动交付三步-runbook.md「首跑后密码泄漏核验」），
-#   若泄漏→立即在 ACR 轮换固定密码并更新通用变量。若控制台变量编辑界面出现「保密/敏感/加密」勾选项，务必勾选。
-# 字段名风险披露：官方「镜像构建与部署」文档页示例字段为 repository(仓库地址)/username/password/tag(名:标签)/dockerfile，
-#   与本文件所用 registry/repository/imageName/imageTag/dockerfilePath 形态不一致（文档页示例为 2021 版，控制台可视化编辑器为准）。
-#   若首跑报未知字段，请组织方以可视化编辑器生成一步 build@docker 对照字段名回传，我方按官方文档形态改写：
-#   repository: ${DOCKER_REGISTRY}/dsh-agent/<组件>；tag: <组件>:v${GITEE_PIPELINE_BUILD_NUMBER}；dockerfile: ./deploy/docker/<组件>.Dockerfile。
-# imageTag 口径（组织方审查 2026-12-02 定）：'v${GITEE_PIPELINE_BUILD_NUMBER}'（构建号全局唯一，无需 commit 前缀）。
-#   子串插值（GITEE_COMMIT 加 :0:8 后缀的写法）在 imageTag 字段不可用：引号只解决 YAML 解析、不解决 Gitee 变量插值，且该字段非 shell 无 cut 可用，已弃用。
-# ENV_CLEAN 已烤进三个 Dockerfile 构建期（RUN test ! -e …，失败即构建失败），公网镜像不可能带 .env。
-# 首跑成功后的手动交付：VM docker login（--password-stdin，凭据只落 VM ~/.docker/config.json）→ pull 三镜像
-#   → retag → push 30002（或 k3s ctr import），见 deploy/pipeline/手动交付三步-runbook.md（含 ACR 登录取证步骤）。
+# 24 批 · Gitee Go 正式流水线 v6（组织方 2026-12-02 裁决：候选 B 旧式直填落地，r3 触发用）
+# 背景：r2 实证 v2.0.0 插件读自有参数（DOCKER_IMAGE_TAG 空报错），imageName/imageTag/dockerfilePath 未映射；
+#   组织方控制台无「凭证管理/认证」入口 → 放弃 certificate 形态（候选 A），按 2021 官方示例字段一次对齐：
+#   repository=仓库地址、username、password、tag=名:版本一体、dockerfile、isCache。
+# 镜像地址组合口径：{repository}/{tag} → crpi-…aliyuncs.com/dsh-agent/<组件>:v<构建号>，三步骤 tag 互异不碰撞。
+# 凭据纪律：username/password 一律 ${DOCKER_USERNAME}/${DOCKER_PASSWORD} 引用控制台通用变量；yml 内零凭据。
+#   通用变量三个：DOCKER_REGISTRY=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com、
+#   DOCKER_USERNAME=buleface、DOCKER_PASSWORD=组织方自填（ACR 固定密码）。
+#   官方文档未承诺通用变量日志脱敏 → 首跑后按 deploy/pipeline/手动交付三步-runbook.md「首跑后密码泄漏核验」执行。
+# tag 口径：v${GITEE_PIPELINE_BUILD_NUMBER}（构建号全局唯一；子串插值在插件字段不可用，已弃）。
+# ENV_CLEAN 断言已烤进三个 Dockerfile 构建期（RUN test ! -e …，失败即构建失败），与 yml 形态无关。
+# 若 r3 仍报空参数/字段错 → r4 上 certificate 凭证形态（草稿 .tmp/scaffold-progress-20261201/drafts/dsh-build-candidates-24d.yml 候选 A）。
 version: '1.0'
 name: dsh-image-build
-displayName: DSH 三组件镜像构建（build@docker · ACR 个人版三仓库）
+displayName: DSH 三组件镜像构建（build@docker 2021 官方字段形态 · ACR 三仓库）
 stages:
   - name: stage-build-images
     displayName: 构建并推送三组件镜像
@@ -31,39 +23,36 @@ stages:
       - step: build@docker
         name: build_platform_core
         displayName: platform-core 镜像
-        dockerfilePath: ./deploy/docker/platform-core.Dockerfile
-        imageName: platform-core
-        imageTag: 'v${GITEE_PIPELINE_BUILD_NUMBER}'
-        registry: ${DOCKER_REGISTRY}
-        repository: dsh-agent/platform-core
+        repository: ${DOCKER_REGISTRY}
         username: ${DOCKER_USERNAME}
         password: ${DOCKER_PASSWORD}
+        tag: dsh-agent/platform-core:v${GITEE_PIPELINE_BUILD_NUMBER}
+        dockerfile: ./deploy/docker/platform-core.Dockerfile
+        isCache: false
         notify: []
         strategy:
           retry: '0'
       - step: build@docker
         name: build_engine_bridge
         displayName: engine-bridge 镜像
-        dockerfilePath: ./deploy/docker/engine-bridge.Dockerfile
-        imageName: engine-bridge
-        imageTag: 'v${GITEE_PIPELINE_BUILD_NUMBER}'
-        registry: ${DOCKER_REGISTRY}
-        repository: dsh-agent/engine-bridge
+        repository: ${DOCKER_REGISTRY}
         username: ${DOCKER_USERNAME}
         password: ${DOCKER_PASSWORD}
+        tag: dsh-agent/engine-bridge:v${GITEE_PIPELINE_BUILD_NUMBER}
+        dockerfile: ./deploy/docker/engine-bridge.Dockerfile
+        isCache: false
         notify: []
         strategy:
           retry: '0'
       - step: build@docker
         name: build_portal
         displayName: portal 镜像
-        dockerfilePath: ./deploy/docker/portal.Dockerfile
-        imageName: portal
-        imageTag: 'v${GITEE_PIPELINE_BUILD_NUMBER}'
-        registry: ${DOCKER_REGISTRY}
-        repository: dsh-agent/portal
+        repository: ${DOCKER_REGISTRY}
         username: ${DOCKER_USERNAME}
         password: ${DOCKER_PASSWORD}
+        tag: dsh-agent/portal:v${GITEE_PIPELINE_BUILD_NUMBER}
+        dockerfile: ./deploy/docker/portal.Dockerfile
+        isCache: false
         notify: []
         strategy:
           retry: '0'
