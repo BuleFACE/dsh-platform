@@ -19,6 +19,10 @@ PREV_MANIFEST_FILE="${PREV_MANIFEST_FILE:-$RELEASES_DIR/batch-26.yaml}"
 NAMESPACE="${NAMESPACE:-dsh23}"
 ACR="${ACR:-crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com}"
 ACR_NS="${ACR_NS:-dsh-agent}"
+# B28-S00：镜像下发源改为 ACR 直连，取消「ACR pull → retag → push 30002」中转；
+# IMAGE_REG 是拼接镜像引用的唯一前缀（$ACR/$ACR_NS）。REG/LOCAL_REPO 保留只为历史排查，
+# 下发路径不再读取它们（Harbor 已按月 B28 下线，见 docs/reviews/B28-S00-回执.md）。
+IMAGE_REG="$ACR/$ACR_NS"
 REG="${REG:-192.168.66.10:30002}"
 PORTAL_HEALTH_URL="${PORTAL_HEALTH_URL:-http://127.0.0.1:30180/health}"
 ACR_ENV_FILE="${ACR_ENV_FILE:-$HOME/.dsh-secrets/acr.env}"
@@ -26,6 +30,44 @@ ACR_ENV_FILE="${ACR_ENV_FILE:-$HOME/.dsh-secrets/acr.env}"
 COMPONENTS="platform-core engine-bridge portal"
 
 log() { echo "[$(date -Is)] $*"; }
+
+# ---------- 镜像下发源（B28-S00） ----------
+
+# targets.env 可用 IMAGE_REG_HOST / IMAGE_REG_NS 覆盖仓库主机与命名空间
+# （例：临时切到另一个 Harbor/镜像站时只改配置，不改脚本）。缺省即代码内 ACR 常量。
+apply_registry_overrides() {
+  [ -f "$TARGETS_ENV" ] || { IMAGE_REG="$ACR/$ACR_NS"; return 0; }
+  local v
+  v=$(sed -n 's/^IMAGE_REG_HOST=//p' "$TARGETS_ENV" | tail -n1 | tr -d ' \t\r')
+  case "$v" in ""|hold) ;; *) ACR="$v" ;; esac
+  v=$(sed -n 's/^IMAGE_REG_NS=//p' "$TARGETS_ENV" | tail -n1 | tr -d ' \t\r')
+  case "$v" in ""|hold) ;; *) ACR_NS="$v" ;; esac
+  IMAGE_REG="$ACR/$ACR_NS"
+  return 0
+}
+
+# image_ref <tag>：组件的完整镜像引用（需先 comp_info）。下发、回滚、验收统一用它，
+# 避免各处各写一遍 "$REG/$LOCAL_REPO" 而产生分叉。
+image_ref() {
+  [ -n "${ACR_REPO:-}" ] || return 1
+  printf '%s/%s/%s:%s\n' "$ACR" "$ACR_NS" "$ACR_REPO" "$1"
+}
+
+# acr_tag_exists <repo> <tag>：下发前预检 tag 是否真的在 ACR 上。
+# rc：0=存在，2=网络/异常，3=鉴权失败，4=不存在（404）
+acr_tag_exists() {
+  local repo=$1 tag=$2 tok code
+  tok=$(acr_token "$repo") || return $?
+  [ -n "$tok" ] || return 3
+  code=$(curl -s -o /dev/null -m 8 -w '%{http_code}' -H "Authorization: Bearer $tok" \
+    -H "Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+    "https://$ACR/v2/$ACR_NS/$repo/manifests/$tag" 2>/dev/null) || return 2
+  case "$code" in
+    200) return 0 ;;
+    404) return 4 ;;
+    *)   return 2 ;;
+  esac
+}
 
 # 组件映射：ACR 仓库名 / 30002 仓库名 / Deployment / 主容器 / init 容器（可为空）
 # 注意：engine-bridge 在 30002 上叫 dsh-engine-bridge，在 ACR 上叫 engine-bridge，勿混。

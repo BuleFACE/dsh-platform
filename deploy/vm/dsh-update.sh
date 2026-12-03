@@ -1,9 +1,13 @@
 #!/bin/bash
-# dsh-update.sh — 单组件增量更新：ACR pull → retag 30002 → set image → rollout → 健康检查
+# dsh-update.sh — 单组件增量更新（B28-S00：ACR 直连下发）
 # 用法：dsh-update.sh <组件:tag>   例：dsh-update.sh platform-core:v17
-# 26 批增量（在 25 批历史脚本上改，不整体推翻）：
+# B28-S00 变更（在 26 批脚本上做增量，不整体推翻）：
+#   * 取消「ACR pull → retag → push 30002 → set image」中转，改为直接 set image 到
+#     $ACR/$ACR_NS/<ACR_REPO>:<tag>，由 kubelet 从 ACR 拉取（registries.yaml 已配 host auth）。
+#     Harbor(30002) 在 B28 下线，脚本不再依赖 docker 命令行与本地镜像缓存。
+#   * 变更前增加 ACR tag 预检（acr_tag_exists）：tag 不在 ACR 或鉴权失败时现场一分不动，
+#     避免把不存在的 tag 写进 Deployment。
 #   * 失败自动 kubectl rollout undo；成功/失败都写 ~/dsh-sync/state.json
-#   * 变更前失败（登录/pull/push）现场未动，不 undo，只记失败
 #   * 只动本组件业务容器；ark-shim 侧车、mongo/nats 等中间件一律不碰
 set -u
 
@@ -15,6 +19,7 @@ else
   # shellcheck source=/dev/null
   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/state.lib.sh"
 fi
+apply_registry_overrides
 
 SPEC="${1:-}"
 [ -n "$SPEC" ] || { echo "USAGE: dsh-update.sh <component:tag>"; exit 2; }
@@ -27,31 +32,23 @@ source "$ACR_ENV_FILE"
 
 state_seed_if_missing
 
-SRC="$ACR/$ACR_NS/$ACR_REPO:$TAG"
-DST="$REG/$LOCAL_REPO:$TAG"
+REF=$(image_ref "$TAG") || { log "REF_BUILD_FAIL $COMP:$TAG"; exit 2; }
 PREV_IMG=$(kubectl -n "$NAMESPACE" get deployment "$DEPLOY" -o \
   jsonpath="{.spec.template.spec.containers[?(@.name==\"$MAIN_CTR\")].image}")
-log "UPDATE_START $COMP tag=$TAG src=$SRC dst=$DST prev=$PREV_IMG"
+log "UPDATE_START $COMP tag=$TAG ref=$REF prev=$PREV_IMG"
 
-# --- 登录 ACR（变更前失败：现场未动，不 undo）---
-if ! echo "$ACR_PASSWORD" | docker login --username "$ACR_USERNAME" --password-stdin "$ACR" >/dev/null 2>&1; then
-  log "LOGIN_FAIL ACR 不可达或凭据失效；保持现状，不做变更"
-  state_record_failure "$COMP" "$TAG" "acr login failed"
-  exit 1
-fi
-
-# --- pull（变更前失败：不 undo）---
-if ! docker pull "$SRC"; then
-  log "PULL_FAIL src=$SRC；保持现状"
-  state_record_failure "$COMP" "$TAG" "docker pull failed: $SRC"
+# --- 预检（变更前失败：现场未动，不 undo）---
+acr_tag_exists "$ACR_REPO" "$TAG"
+rc=$?
+if [ "$rc" -ne 0 ]; then
+  case "$rc" in
+    4) reason="acr tag not found: $ACR_NS/$ACR_REPO:$TAG" ;;
+    3) reason="acr auth failed (check $ACR_ENV_FILE)" ;;
+    *) reason="acr unreachable: $ACR" ;;
+  esac
+  log "PRECHECK_FAIL $reason；保持现状，不做变更"
+  state_record_failure "$COMP" "$TAG" "$reason"
   exit 3
-fi
-
-docker tag "$SRC" "$DST"
-if ! docker push "$DST" >/dev/null 2>&1; then
-  log "PUSH30002_FAIL dst=$DST；保持现状"
-  state_record_failure "$COMP" "$TAG" "push to 30002 failed: $DST"
-  exit 4
 fi
 
 # --- set image（只动本组件业务容器；init 容器随主容器同 tag，ark-shim 侧车不动）---
@@ -59,9 +56,9 @@ case "$COMP" in
   platform-core)
     # shellcheck disable=SC2086
     kubectl -n "$NAMESPACE" set image deployment/"$DEPLOY" \
-      "$MAIN_CTR=$DST" ${INIT_CTR:+$INIT_CTR=$DST} ;;
+      "$MAIN_CTR=$REF" ${INIT_CTR:+$INIT_CTR=$REF} ;;
   *)
-    kubectl -n "$NAMESPACE" set image deployment/"$DEPLOY" "$MAIN_CTR=$DST" ;;
+    kubectl -n "$NAMESPACE" set image deployment/"$DEPLOY" "$MAIN_CTR=$REF" ;;
 esac
 
 undo_and_exit() {
@@ -85,5 +82,5 @@ else
 fi
 
 state_record_success "$COMP" "$TAG"
-log "UPDATE_OK $COMP:$TAG -> $DST"
+log "UPDATE_OK $COMP:$TAG -> $REF"
 exit 0
