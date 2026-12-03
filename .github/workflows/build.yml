@@ -128,3 +128,4 @@ jobs:
           file: ${{ matrix.dockerfile }}
           push: ${{ github.ref == 'refs/heads/main' }}
           tags: ${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ matrix.image }}:v${{ github.run_number }}
+          build-args: GIT_SHA=${{ github.sha }}
