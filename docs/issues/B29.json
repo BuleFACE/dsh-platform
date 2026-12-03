@@ -135,10 +135,10 @@
       "depends_on": [],
       "person_days": 0.3,
       "wave": 1,
-      "status": "已派",
+      "status": "已提交",
       "note": "—",
       "branch": "issue/29-I09",
-      "commit": null
+      "commit": "e94dd3b"
     },
     {
       "id": "I10",
@@ -163,10 +163,10 @@
       "depends_on": [],
       "person_days": 0.5,
       "wave": 1,
-      "status": "已派",
+      "status": "已提交",
       "note": "★ 私钥只从 Secret 引用读",
       "branch": "issue/29-I11",
-      "commit": null
+      "commit": "5c7e241"
     },
     {
       "id": "I12",
@@ -625,10 +625,10 @@
       "depends_on": [],
       "person_days": 0.4,
       "wave": 1,
-      "status": "已派",
+      "status": "已提交",
       "note": "没有它演示无法证明\"自己醒过\"",
       "branch": "issue/29-I42",
-      "commit": null
+      "commit": "1788996"
     },
     {
       "id": "I43",
@@ -946,10 +946,10 @@
       "depends_on": "无",
       "person_days": 0.4,
       "wave": 2,
-      "status": "已派",
+      "status": "已提交",
       "note": "infra-owned；**挡 I01/I24 及后续所有 PG 类验收**；人日区间 0.3–0.5",
       "branch": "issue/29-I63",
-      "commit": null
+      "commit": "09030d5"
     }
   ]
 }
