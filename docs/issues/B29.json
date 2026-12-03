@@ -1,14 +1,15 @@
 {
   "batch": "B29",
   "generated_at": "2026-12-04",
-  "source": "docs/reviews/B29-启动材料评审-v1.md §3",
+  "source": "docs/reviews/B29-启动材料评审-v1.md §3（62 条）+ I63 用户追加",
   "scope_doc": "docs/aaas/15-B29-最小集落地与issue草案-v2.md",
   "base_main": "e17a629",
   "base_branch": "batch/29",
-  "base_sha": "c604463",
+  "base_sha": "8dfc8ae",
   "pr_target": "batch/29",
-  "total_issues": 62,
-  "total_person_days": 25.2,
+  "merge_to_main": "deferred（第 2 波合完一次性合，PR #31 保持 open）",
+  "total_issues": 63,
+  "total_person_days": 25.6,
   "issues": [
     {
       "id": "I01",
@@ -134,9 +135,9 @@
       "depends_on": [],
       "person_days": 0.3,
       "wave": 1,
-      "status": "待派",
+      "status": "已派",
       "note": "—",
-      "branch": null,
+      "branch": "issue/29-I09",
       "commit": null
     },
     {
@@ -162,9 +163,9 @@
       "depends_on": [],
       "person_days": 0.5,
       "wave": 1,
-      "status": "待派",
+      "status": "已派",
       "note": "★ 私钥只从 Secret 引用读",
-      "branch": null,
+      "branch": "issue/29-I11",
       "commit": null
     },
     {
@@ -624,9 +625,9 @@
       "depends_on": [],
       "person_days": 0.4,
       "wave": 1,
-      "status": "待派",
+      "status": "已派",
       "note": "没有它演示无法证明\"自己醒过\"",
-      "branch": null,
+      "branch": "issue/29-I42",
       "commit": null
     },
     {
@@ -934,6 +935,20 @@
       "status": "待派",
       "note": "—",
       "branch": null,
+      "commit": null
+    },
+    {
+      "id": "I63",
+      "epic": "E9",
+      "epic_name": "注册面 / 部署 / 演示",
+      "summary": "dsh23 部署 PG 16 + 建 `dsh` 库 + 连接串注入",
+      "whitelist": "`[dir] deploy/k8s/dsh23`、`[file] deploy/platform-core/04-platform-core.yaml`（只加 env）",
+      "depends_on": "无",
+      "person_days": 0.4,
+      "wave": 2,
+      "status": "已派",
+      "note": "infra-owned；**挡 I01/I24 及后续所有 PG 类验收**；人日区间 0.3–0.5",
+      "branch": "issue/29-I63",
       "commit": null
     }
   ]
