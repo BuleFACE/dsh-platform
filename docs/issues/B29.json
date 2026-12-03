@@ -283,10 +283,10 @@
    "depends_on": [],
    "person_days": 0.2,
    "wave": 1,
-   "status": "待派",
+   "status": "已提交",
    "note": "—",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I19",
+   "commit": "0f3686f"
   },
   {
    "id": "I20",
