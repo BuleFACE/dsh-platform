@@ -149,6 +149,18 @@
         "B27-I07"
       ],
       "body": "## 目标\n门户仓的 PR 只跑我们自己的校验，不再被上游 workflow 拉成 unstable。\n\n## 输入基线\n- 门户仓（BuleFACE/librechat-dsh，private）`.github/workflows/` 下有约 42 个上游 workflow\n- 26 批 PR #1 被上游 `pull_request` 类 workflow 拉起至少 9 个 run，Playwright E2E / Static Checks / Docker Build Smoke Tests 均 failure，导致 mergeable_state=unstable\n- B27-I07 的产出 `docs/evidence/27-上游workflow状态.md` 是停用清单的输入\n- 我们自己的 `.github/workflows/build.yml` 必须保留\n\n## 白名单（门户仓）\n- `.github/workflows/` 下除 `build.yml` 外的全部 workflow 文件（只改 disabled 状态，不改文件内容）\n\n## 禁碰\n- `build.yml`\n- 任何源码；主仓任何文件\n\n## 依赖\nB27-I07\n\n## 验收\n- 门户仓 Actions 页面 enabled workflow 数 = 1（只剩 build.yml）\n- 推一次空提交到 batch/27，Actions 只产生 1 个 run\n- 门户 PR 的 mergeable_state 不再出现上游 check 导致的 unstable\n\n## 回滚\n按 I07 文档里的原状态清单逐个 enable 回去。\n\n## 预估\n0.3 人日\n\n## 背景\nB27 批负责人裁决项 5。门户是 private 仓，2000 分钟/月额度，上游 workflow 每开一个 PR 就烧一轮且必然失败——它拉不绿，却能把我们的 PR 拖成 unstable。"
+    },
+    {
+      "id": "B27-I13",
+      "title": "[B27-I13] 门户仓 build.yml 推送门控：只允许 main 推送镜像",
+      "labels": [
+        "batch-27",
+        "area-ci",
+        "size-XS",
+        "infra-owned"
+      ],
+      "depends_on": [],
+      "body": "## 定位\n`B27-I13` · 门户仓 `.github/workflows/build.yml` 的推送门控（I03 的门户侧漏项）\n\n## 目标\n门户仓 `portal-image-build` 只在 `main` 上推镜像。其他分支最多只构建、不推送，最好不触发。\n\n## 现状（缺陷）\n`on.push.branches: [main, 'feat/**']` + `push: true` 无条件。后果：① 污染 ACR 版本序列，`feat/b27-i12-build-probe` 产出了 `portal:v4`；② 烧 private 仓分钟，门户构建 6 分钟以上、镜像 450MB+。\n\n## 白名单\n- 门户仓 `.github/workflows/build.yml`（仅此一个文件）\n\n## 禁碰\n- 不改 `portal-cloud.Dockerfile`、不改构建上下文、不改 `ACR_*` secrets 名\n- 不动 `main` 分支的触发（gate 3 要用）\n- 不删除 ACR 里已有的 `portal:v4`\n\n## 依赖\n无（与 I04 并行，跨仓不冲突）\n\n## 验收\n1. `push:` 必须是 `${{ github.ref == 'refs/heads/main' }}`\n2. 负向证明：`feat/b27-i13-nopush-probe` 推空提交 → run 的 `push=false`，ACR `portal` tag 前后各查一次，新增 0 个\n3. 正向证明不在本 issue 做：合 main 后的构建由 gate 3 自然验证\n\n## 回滚\n`git revert` 单个提交\n\n## 预估\n0.1 人日"
     }
   ]
 }
