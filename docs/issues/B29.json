@@ -34,10 +34,10 @@
    "depends_on": "I01",
    "person_days": 0.5,
    "wave": 2,
-   "status": "待派",
+   "status": "已提交",
    "note": "★",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I02",
+   "commit": "0f3d57b"
   },
   {
    "id": "I03",
