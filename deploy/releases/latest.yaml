@@ -6,15 +6,18 @@
 #   batch                      批次号（人读审计用）
 #   components.<comp>.tag      目标镜像 tag（必须在 ACR 可拉取；ACR / 30002 同 tag）
 #   components.<comp>.digest   镜像 digest（取不到留空，脚本不强制使用）
-# 依据：2026-12-03 对 ACR 三仓库 v1 manifest 查询均 HTTP 200（digest 见下）。
-batch: 26
+# 依据：2026-12-03 gate 3 真实构建——主仓 main 5576f03 → run 47084901325（run_number 7）
+#       产出 platform-core:v7 / engine-bridge:v7；门户 main 5db7de3 → run 47084968241
+#       （run_number 6）产出 portal:v6。三个 tag 在 ACR manifest HEAD 均 200，digest 见下。
+#       改动人：批次收口人（顶层专家组），gate 4。
+batch: 27
 components:
   platform-core:
-    tag: v1
-    digest: "sha256:d949ce46fffb5790060c7589dc4d425ef1df0cb4d4d55fdf9f1ecdc6250f835d"
+    tag: v7
+    digest: "sha256:1a0a4fa7825b4e0e36509201391f3d74e4b1bcc29b94d34db86f5d3126cbef84"
   engine-bridge:
-    tag: v1
-    digest: "sha256:a99eb1d02dee5692d2e9ff35b34d3c6e03c0c18fa48fc330e7f69842333b7e92"
+    tag: v7
+    digest: "sha256:f60d6e56f8baf2ac333f3ccd9797082abc6676db58c60063c836b6f641e30c55"
   portal:
-    tag: v1
-    digest: "sha256:326f8c77b148ef5287cd97f8ec0bede3f37555e49181433c7c17d0d6dc284ae7"
+    tag: v6
+    digest: "sha256:4a58d563c9370c5fcffe575dacac200659b4be040d71d039cf49e06325ca5bca"
