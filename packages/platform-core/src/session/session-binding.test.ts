@@ -1,7 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
+  DEFAULT_EXECUTOR_ID,
+  DEFAULT_HOME_ID,
+  EXECUTOR_ID_RE,
+  PRINCIPAL_TYPES,
   SESSION_STATES,
   canTransition,
+  isAuthorizableState,
+  isExecutorId,
+  isPrincipalType,
   isSessionState,
   validateSessionId,
   SessionBindingRepository,
@@ -42,6 +49,10 @@ function bindingRow(overrides: Partial<Record<string, unknown>> = {}): Record<st
     session_id: 'sess-1',
     org_id: 'org-1',
     user_id: 'u-1',
+    principal_type: 'user',
+    principal_id: 'u-1',
+    executor_id: 'local',
+    home_id: 'legacy',
     state: 'creating',
     source_version: 1,
     projected_at: null,
@@ -52,12 +63,9 @@ function bindingRow(overrides: Partial<Record<string, unknown>> = {}): Record<st
 }
 
 describe('DP-2 validateSessionId（单 token，无点号/空白/通配）', () => {
-  it.each(['sess-1', 'abc', 'a_b-c', 'S123', 'tenant_session_1'])(
-    '接受合法单 token：%s',
-    (id) => {
-      expect(validateSessionId(id)).toEqual({ ok: true });
-    },
-  );
+  it.each(['sess-1', 'abc', 'a_b-c', 'S123', 'tenant_session_1'])('接受合法单 token：%s', (id) => {
+    expect(validateSessionId(id)).toEqual({ ok: true });
+  });
 
   it('拒绝空串', () => {
     expect(validateSessionId('')).toEqual({ ok: false, reason: 'empty' });
@@ -97,45 +105,279 @@ describe('DP-4 状态机', () => {
   ])('%s → %s 应为 %s', (from, to, allowed) => {
     expect(canTransition(from, to)).toBe(allowed);
   });
+
+  it('终态不可授权，非终态可授权', () => {
+    expect(isAuthorizableState('creating')).toBe(true);
+    expect(isAuthorizableState('active')).toBe(true);
+    expect(isAuthorizableState('suspended')).toBe(true);
+    expect(isAuthorizableState('terminated')).toBe(false);
+    expect(isAuthorizableState('expired')).toBe(false);
+  });
 });
 
-describe('SessionBindingRepository.upsert', () => {
-  it('插入新绑定（source_version=1）并映射行', async () => {
+describe('主体三元组的两个枚举（与 DB CHECK 同源）', () => {
+  it('principal 四类，与 shared/events/types.ts 一致', () => {
+    expect(PRINCIPAL_TYPES).toEqual(['user', 'agent', 'service', 'system']);
+    for (const t of PRINCIPAL_TYPES) expect(isPrincipalType(t)).toBe(true);
+    expect(isPrincipalType('bot')).toBe(false);
+    expect(isPrincipalType('')).toBe(false);
+  });
+
+  it('executor_id 四形态：local / pc: / pod: / butler:', () => {
+    expect(DEFAULT_EXECUTOR_ID).toBe('local');
+    expect(DEFAULT_HOME_ID).toBe('legacy');
+    for (const id of [
+      'local',
+      'pc:DESKTOP-OQ4GF4D',
+      'pod:233c93c7-1f00-4a4a-9a1c-2b0f0e7d6c11',
+      'butler:org-1',
+      'butler:org.dsh.prod',
+    ]) {
+      expect(isExecutorId(id)).toBe(true);
+    }
+  });
+
+  it.each([
+    ['大小写敏感', 'Local'],
+    ['未知前缀', 'k8s:pod-1'],
+    ['前缀后为空', 'pod:'],
+    ['空串', ''],
+    ['纯裸标识（无前缀也不是 local）', 'pod-1'],
+    ['带空白', 'pc: my device'],
+  ])('executor_id 非法：%s', (_label, id) => {
+    expect(isExecutorId(id)).toBe(false);
+  });
+
+  it('正则本身不放宽：不允许多段前缀或末尾冒号', () => {
+    expect(EXECUTOR_ID_RE.test('pc:pod:1')).toBe(true); // 允许出现冒号在主体段内（设备名可能带冒号）
+    expect(EXECUTOR_ID_RE.test('butler:')).toBe(false);
+  });
+});
+
+describe('SessionBindingRepository.upsert：user 主体（legacy 列自动同值）', () => {
+  it('插入新绑定：source_version=1、executor/home 走缺省、user_id 由 principalId 派生', async () => {
     const pool = new FakePool().enqueue({ rows: [bindingRow({ source_version: 1 })] });
     const repo = new SessionBindingRepository(pool);
-    const result = await repo.upsert({ sessionId: 'sess-1', orgId: 'org-1', userId: 'u-1' });
-    expect(result).toMatchObject({ sessionId: 'sess-1', orgId: 'org-1', userId: 'u-1', state: 'creating', sourceVersion: 1, projectedAt: null });
+    const result = await repo.upsert({
+      sessionId: 'sess-1',
+      orgId: 'org-1',
+      principalType: 'user',
+      principalId: 'u-1',
+    });
+    expect(result).toMatchObject({
+      sessionId: 'sess-1',
+      orgId: 'org-1',
+      userId: 'u-1',
+      principalType: 'user',
+      principalId: 'u-1',
+      executorId: 'local',
+      homeId: 'legacy',
+      state: 'creating',
+      sourceVersion: 1,
+      projectedAt: null,
+    });
     expect(pool.lastCall.text).toContain('ON CONFLICT (session_id) DO UPDATE');
     expect(pool.lastCall.text).toContain('source_version = session_binding.source_version + 1');
-    // 默认 state=creating
-    expect(pool.lastCall.params).toEqual(['sess-1', 'org-1', 'u-1', 'creating']);
+    expect(pool.lastCall.params).toEqual([
+      'sess-1',
+      'org-1',
+      'u-1',
+      'user',
+      'u-1',
+      'local',
+      'legacy',
+      'creating',
+    ]);
+  });
+
+  it('显式给 legacyUserId 时以它为准（不强行等于 principalId）', async () => {
+    const pool = new FakePool().enqueue({ rows: [bindingRow({ user_id: 'legacy-u' })] });
+    const repo = new SessionBindingRepository(pool);
+    const result = await repo.upsert({
+      sessionId: 'sess-1',
+      orgId: 'org-1',
+      principalType: 'user',
+      principalId: 'u-1',
+      legacyUserId: 'legacy-u',
+    });
+    expect(result.userId).toBe('legacy-u');
+    expect(pool.lastCall.params?.[2]).toBe('legacy-u');
   });
 
   it('重复 upsert 走 ON CONFLICT 且 source_version 递增（返回值反映更大版本）', async () => {
-    const pool = new FakePool().enqueue({ rows: [bindingRow({ source_version: 4, state: 'active' })] });
+    const pool = new FakePool().enqueue({
+      rows: [bindingRow({ source_version: 4, state: 'active' })],
+    });
     const repo = new SessionBindingRepository(pool);
-    const result = await repo.upsert({ sessionId: 'sess-1', orgId: 'org-1', userId: 'u-1', state: 'active' });
+    const result = await repo.upsert({
+      sessionId: 'sess-1',
+      orgId: 'org-1',
+      principalType: 'user',
+      principalId: 'u-1',
+      state: 'active',
+    });
     expect(result.sourceVersion).toBe(4);
     expect(result.state).toBe('active');
-    expect(pool.lastCall.params).toEqual(['sess-1', 'org-1', 'u-1', 'active']);
-  });
-
-  it('非法 sessionId（含点号）在触库前抛错，不发查询', async () => {
-    const pool = new FakePool();
-    const repo = new SessionBindingRepository(pool);
-    await expect(repo.upsert({ sessionId: 'tenant.session.1', orgId: 'org-1', userId: 'u-1' }))
-      .rejects.toThrow(/非法 sessionId/);
-    expect(pool.calls).toHaveLength(0);
-  });
-
-  it('orgId / userId 为空抛错', async () => {
-    const repo = new SessionBindingRepository(new FakePool());
-    await expect(repo.upsert({ sessionId: 'sess-1', orgId: '', userId: 'u-1' })).rejects.toThrow(/不能为空/);
-    await expect(repo.upsert({ sessionId: 'sess-1', orgId: 'org-1', userId: '' })).rejects.toThrow(/不能为空/);
   });
 });
 
-describe('SessionBindingRepository.get', () => {
+describe('SessionBindingRepository.upsert：agent / 其它主体', () => {
+  it('agent 主体带 executor + home + legacyUserId：三元组原样落库', async () => {
+    const pool = new FakePool().enqueue({
+      rows: [
+        bindingRow({
+          user_id: 'owner-1',
+          principal_type: 'agent',
+          principal_id: 'butler:org-1',
+          executor_id: 'butler:org-1',
+        }),
+      ],
+    });
+    const repo = new SessionBindingRepository(pool);
+    await repo.upsert({
+      sessionId: 'sess-a',
+      orgId: 'org-1',
+      principalType: 'agent',
+      principalId: 'butler:org-1',
+      executorId: 'butler:org-1',
+      legacyUserId: 'owner-1',
+    });
+    expect(pool.lastCall.params).toEqual([
+      'sess-a',
+      'org-1',
+      'owner-1',
+      'agent',
+      'butler:org-1',
+      'butler:org-1',
+      'legacy',
+      'creating',
+    ]);
+  });
+
+  it('非 user 主体不给 legacyUserId → 触库前抛错（不许猜 user_id）', async () => {
+    const pool = new FakePool();
+    const repo = new SessionBindingRepository(pool);
+    await expect(
+      repo.upsert({
+        sessionId: 'sess-a',
+        orgId: 'org-1',
+        principalType: 'agent',
+        principalId: 'butler:org-1',
+      }),
+    ).rejects.toThrow(/必须显式给 legacyUserId/);
+    expect(pool.calls).toHaveLength(0);
+  });
+
+  it('legacyUserId 传空串 → 抛错（空串不是「没传」）', async () => {
+    const repo = new SessionBindingRepository(new FakePool());
+    await expect(
+      repo.upsert({
+        sessionId: 'sess-a',
+        orgId: 'org-1',
+        principalType: 'service',
+        principalId: 'svc-1',
+        legacyUserId: '',
+      }),
+    ).rejects.toThrow(/legacyUserId 不能是空串/);
+  });
+});
+
+describe('SessionBindingRepository.upsert：旧口径 userId 兼容层', () => {
+  it('只给 userId（现役调用点 SessionService.writeBinding）→ 等价 user 主体三元组', async () => {
+    const pool = new FakePool().enqueue({ rows: [bindingRow({ user_id: 'u-9', principal_id: 'u-9' })] });
+    const repo = new SessionBindingRepository(pool);
+    await repo.upsert({ sessionId: 'sess-1', orgId: 'org-1', userId: 'u-9', state: 'active' });
+    expect(pool.lastCall.params).toEqual([
+      'sess-1',
+      'org-1',
+      'u-9',
+      'user',
+      'u-9',
+      'local',
+      'legacy',
+      'active',
+    ]);
+  });
+
+  it('userId 与三元组同给 → 抛错（互斥，不许二选一时瞎猜）', async () => {
+    const pool = new FakePool();
+    const repo = new SessionBindingRepository(pool);
+    await expect(
+      repo.upsert({
+        sessionId: 'sess-1',
+        orgId: 'org-1',
+        userId: 'u-1',
+        principalType: 'agent',
+        principalId: 'agt_1',
+        legacyUserId: 'u-1',
+      }),
+    ).rejects.toThrow(/不能同时给/);
+    expect(pool.calls).toHaveLength(0);
+  });
+
+  it('principalType 与 principalId 必须成对：只给一个是调用方 bug', async () => {
+    const repo = new SessionBindingRepository(new FakePool());
+    await expect(
+      repo.upsert({ sessionId: 'sess-1', orgId: 'org-1', principalType: 'user' }),
+    ).rejects.toThrow(/必须同时给/);
+    await expect(
+      repo.upsert({ sessionId: 'sess-1', orgId: 'org-1', principalId: 'u-1' }),
+    ).rejects.toThrow(/必须同时给/);
+  });
+
+  it('userId 空串 → 抛错（不是「没传」）', async () => {
+    const repo = new SessionBindingRepository(new FakePool());
+    await expect(
+      repo.upsert({ sessionId: 'sess-1', orgId: 'org-1', userId: '' }),
+    ).rejects.toThrow(/userId 不能为空/);
+  });
+});
+
+describe('SessionBindingRepository.upsert：入参校验全部在触库前', () => {
+  const base = {
+    sessionId: 'sess-1',
+    orgId: 'org-1',
+    principalType: 'user' as const,
+    principalId: 'u-1',
+  };
+
+  it.each([
+    ['非法 sessionId（含点号）', { sessionId: 'tenant.session.1' }, /非法 sessionId/],
+    ['orgId 为空', { orgId: '' }, /orgId 不能为空/],
+    ['principalType 非法', { principalType: 'bot' as unknown as 'user' }, /principalType 非法/],
+    ['principalId 为空', { principalId: '' }, /principalId 不能为空/],
+    ['executorId 非法', { executorId: 'Local' }, /executorId 非法/],
+    ['homeId 空串', { homeId: '' }, /homeId 不能是空串/],
+  ])('%s', async (_label, patch, pattern) => {
+    const pool = new FakePool();
+    const repo = new SessionBindingRepository(pool);
+    await expect(repo.upsert({ ...base, ...patch })).rejects.toThrow(pattern as RegExp);
+    expect(pool.calls).toHaveLength(0);
+  });
+});
+
+describe('SessionBindingRepository.upsert：主体不可改（归属冲突）', () => {
+  it('ON CONFLICT 的 UPDATE 带主体相等条件，命中 0 行即抛归属冲突', async () => {
+    const pool = new FakePool().enqueue({ rows: [] });
+    const repo = new SessionBindingRepository(pool);
+    await expect(
+      repo.upsert({
+        sessionId: 'sess-1',
+        orgId: 'org-1',
+        principalType: 'user',
+        principalId: 'u-2',
+      }),
+    ).rejects.toThrow(/归属冲突/);
+
+    const text = pool.lastCall.text;
+    expect(text).toContain('WHERE session_binding.principal_type = EXCLUDED.principal_type');
+    expect(text).toContain('AND session_binding.principal_id = EXCLUDED.principal_id');
+    // 执行器/工作区允许随 resume 迁移，所以不在守卫里
+    expect(text).not.toContain('session_binding.executor_id = EXCLUDED.executor_id');
+  });
+});
+
+describe('SessionBindingRepository.get / list', () => {
   it('无行返回 null', async () => {
     const pool = new FakePool().enqueue({ rows: [] });
     const repo = new SessionBindingRepository(pool);
@@ -143,11 +385,42 @@ describe('SessionBindingRepository.get', () => {
     expect(pool.lastCall.text).toContain('WHERE session_id = $1');
   });
 
-  it('有行映射为 SessionBinding（projected_at 非空转字符串）', async () => {
-    const pool = new FakePool().enqueue({ rows: [bindingRow({ state: 'active', source_version: 7, projected_at: '2026-12-01T01:00:00Z' })] });
+  it('有行映射为 SessionBinding（三元组 + projected_at 非空转字符串）', async () => {
+    const pool = new FakePool().enqueue({
+      rows: [
+        bindingRow({
+          state: 'active',
+          source_version: 7,
+          projected_at: '2026-12-01T01:00:00Z',
+          principal_type: 'agent',
+          principal_id: 'agt_1',
+          executor_id: 'pod:uid-1',
+          home_id: 'home-1',
+          user_id: 'owner-1',
+        }),
+      ],
+    });
     const repo = new SessionBindingRepository(pool);
     const result = await repo.get('sess-1');
-    expect(result).toMatchObject({ state: 'active', sourceVersion: 7, projectedAt: '2026-12-01T01:00:00Z' });
+    expect(result).toMatchObject({
+      state: 'active',
+      sourceVersion: 7,
+      projectedAt: '2026-12-01T01:00:00Z',
+      principalType: 'agent',
+      principalId: 'agt_1',
+      executorId: 'pod:uid-1',
+      homeId: 'home-1',
+      userId: 'owner-1',
+    });
+  });
+
+  it('SELECT 列清单含三元组列（否则 mapRow 会拿到 undefined）', async () => {
+    const pool = new FakePool().enqueue({ rows: [] });
+    const repo = new SessionBindingRepository(pool);
+    await repo.get('sess-1');
+    for (const col of ['principal_type', 'principal_id', 'executor_id', 'home_id']) {
+      expect(pool.lastCall.text).toContain(col);
+    }
   });
 
   it('DB 返回非法 state 抛错（不静默吞掉脏数据）', async () => {
@@ -155,13 +428,72 @@ describe('SessionBindingRepository.get', () => {
     const repo = new SessionBindingRepository(pool);
     await expect(repo.get('sess-1')).rejects.toThrow(/状态非法/);
   });
+
+  it('DB 返回非法 principal_type 抛错', async () => {
+    const pool = new FakePool().enqueue({ rows: [bindingRow({ principal_type: 'bot' })] });
+    const repo = new SessionBindingRepository(pool);
+    await expect(repo.get('sess-1')).rejects.toThrow(/主体类型非法/);
+  });
+
+  it('DB 返回空 principal_id 抛错（DB CHECK 漏网时的兜底）', async () => {
+    const pool = new FakePool().enqueue({ rows: [bindingRow({ principal_id: '' })] });
+    const repo = new SessionBindingRepository(pool);
+    await expect(repo.get('sess-1')).rejects.toThrow(/主体标识为空/);
+  });
+
+  it('list 全量按 session_id 排序', async () => {
+    const pool = new FakePool().enqueue({
+      rows: [bindingRow({ session_id: 'a' }), bindingRow({ session_id: 'b' })],
+    });
+    const repo = new SessionBindingRepository(pool);
+    const rows = await repo.list();
+    expect(rows.map((r) => r.sessionId)).toEqual(['a', 'b']);
+    expect(pool.lastCall.text).toContain('ORDER BY session_id');
+  });
+});
+
+describe('SessionBindingRepository.listByPrincipal（三元组索引的前缀命中）', () => {
+  it('只给类型+标识：两参数 + limit 占位符', async () => {
+    const pool = new FakePool().enqueue({ rows: [bindingRow()] });
+    const repo = new SessionBindingRepository(pool);
+    await repo.listByPrincipal('agent', 'butler:org-1');
+    const text = pool.lastCall.text;
+    expect(text).toContain('WHERE principal_type = $1 AND principal_id = $2');
+    expect(text).toContain('ORDER BY created_at DESC, session_id DESC');
+    expect(text).toContain('LIMIT $3');
+    expect(pool.lastCall.params).toEqual(['agent', 'butler:org-1', 100]);
+  });
+
+  it('给 executorId：三参数，且 WHERE 列序与 idx_session_binding_principal 一致', async () => {
+    const pool = new FakePool().enqueue({ rows: [] });
+    const repo = new SessionBindingRepository(pool);
+    await repo.listByPrincipal('user', 'u-1', { executorId: 'pc:dev-1', limit: 5 });
+    const text = pool.lastCall.text;
+    expect(text).toContain('WHERE principal_type = $1 AND principal_id = $2 AND executor_id = $3');
+    expect(text).toContain('LIMIT $4');
+    expect(pool.lastCall.params).toEqual(['user', 'u-1', 'pc:dev-1', 5]);
+  });
+
+  it.each([
+    ['principalType 非法', ['bot' as unknown as 'user', 'x'] as const, {}, /principalType 非法/],
+    ['principalId 为空', ['user', ''] as const, {}, /principalId 不能为空/],
+    ['limit=0', ['user', 'u-1'] as const, { limit: 0 }, /limit 非法/],
+    ['executorId 非法', ['user', 'u-1'] as const, { executorId: 'POD:1' }, /executorId 非法/],
+  ])('%s：不查库', async (_label, args, options, pattern) => {
+    const pool = new FakePool();
+    const repo = new SessionBindingRepository(pool);
+    await expect(
+      repo.listByPrincipal(args[0], args[1], options as { executorId?: string; limit?: number }),
+    ).rejects.toThrow(pattern as RegExp);
+    expect(pool.calls).toHaveLength(0);
+  });
 });
 
 describe('SessionBindingRepository.transition', () => {
   it('合法迁移 creating→active：先查后条件 UPDATE，source_version+1', async () => {
     const pool = new FakePool()
-      .enqueue({ rows: [bindingRow({ state: 'creating', source_version: 1 })] })   // get
-      .enqueue({ rows: [bindingRow({ state: 'active', source_version: 2 })] });   // update
+      .enqueue({ rows: [bindingRow({ state: 'creating', source_version: 1 })] }) // get
+      .enqueue({ rows: [bindingRow({ state: 'active', source_version: 2 })] }); // update
     const repo = new SessionBindingRepository(pool);
     const result = await repo.transition('sess-1', 'active');
     expect(result).toMatchObject({ state: 'active', sourceVersion: 2 });
@@ -185,8 +517,8 @@ describe('SessionBindingRepository.transition', () => {
 
   it('条件 UPDATE 命中 0 行视为并发冲突抛错', async () => {
     const pool = new FakePool()
-      .enqueue({ rows: [bindingRow({ state: 'active' })] })   // get
-      .enqueue({ rows: [] });                                 // update 被并发改写
+      .enqueue({ rows: [bindingRow({ state: 'active' })] }) // get
+      .enqueue({ rows: [] }); // update 被并发改写
     const repo = new SessionBindingRepository(pool);
     await expect(repo.transition('sess-1', 'suspended')).rejects.toThrow(/并发冲突/);
   });
@@ -202,13 +534,27 @@ describe('SessionBindingRepository.markProjected', () => {
   });
 });
 
-describe('DDL 常量（休眠增量：权威 DDL 已就位，.sql 对/migrate 运行器接线批次补齐）', () => {
+describe('DDL 常量：三元组列与索引必须已在库里（本 issue 只读不改 DDL）', () => {
   it('session_binding DDL 含状态机 CHECK、单 token CHECK、source_version、投影列', () => {
     expect(SESSION_BINDING_DDL).toContain('CREATE TABLE IF NOT EXISTS session_binding');
-    expect(SESSION_BINDING_DDL).toContain("CHECK (state IN ('creating','active','suspended','terminated','expired'))");
-    expect(SESSION_BINDING_DDL).toContain("chk_session_id_single_token CHECK (session_id !~ '[[:space:].*>]')");
+    expect(SESSION_BINDING_DDL).toContain(
+      "CHECK (state IN ('creating','active','suspended','terminated','expired'))",
+    );
+    expect(SESSION_BINDING_DDL).toContain(
+      "chk_session_id_single_token CHECK (session_id !~ '[[:space:].*>]')",
+    );
     expect(SESSION_BINDING_DDL).toContain('source_version BIGINT NOT NULL DEFAULT 1');
     expect(SESSION_BINDING_DDL).toContain('projected_at');
+  });
+
+  it('三元组四列与三列索引由 I-01 提供，本仓储依赖其列序', () => {
+    expect(SESSION_BINDING_DDL).toContain('ADD COLUMN IF NOT EXISTS principal_type TEXT NOT NULL');
+    expect(SESSION_BINDING_DDL).toContain('ADD COLUMN IF NOT EXISTS principal_id');
+    expect(SESSION_BINDING_DDL).toContain('ADD COLUMN IF NOT EXISTS executor_id');
+    expect(SESSION_BINDING_DDL).toContain('ADD COLUMN IF NOT EXISTS home_id');
+    expect(SESSION_BINDING_DDL).toContain(
+      'CREATE INDEX IF NOT EXISTS idx_session_binding_principal\n  ON session_binding (principal_type, principal_id, executor_id)',
+    );
   });
 
   it('org_membership DDL 含复合主键与 role CHECK', () => {
@@ -220,6 +566,8 @@ describe('DDL 常量（休眠增量：权威 DDL 已就位，.sql 对/migrate �
   it('DOWN DDL 逆序清理（先索引后表）', () => {
     expect(SESSION_BINDING_DDL_DOWN).toContain('DROP TABLE IF EXISTS session_binding');
     expect(ORG_MEMBERSHIP_DDL_DOWN).toContain('DROP TABLE IF EXISTS org_membership');
-    expect(SESSION_BINDING_DDL_DOWN.indexOf('DROP INDEX')).toBeLessThan(SESSION_BINDING_DDL_DOWN.indexOf('DROP TABLE'));
+    expect(SESSION_BINDING_DDL_DOWN.indexOf('DROP INDEX')).toBeLessThan(
+      SESSION_BINDING_DDL_DOWN.indexOf('DROP TABLE'),
+    );
   });
 });
