@@ -17,8 +17,10 @@ RUN pnpm --filter @dsh/shared... run build \
  && pnpm --filter @dsh/engine-bridge deploy --prod /out
 
 FROM crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/base-node:24-bookworm-slim AS runtime
+ARG GIT_SHA
 ENV NODE_ENV=production \
     DSH_RUNTIME_DIR=/app/runtime/dsh
+ENV GIT_SHA=$GIT_SHA
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
 USER node
