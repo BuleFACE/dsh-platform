@@ -149,10 +149,10 @@
    "depends_on": "I09",
    "person_days": 0.5,
    "wave": 2,
-   "status": "待派",
+   "status": "已提交",
    "note": "★ 禁 argon2/bcrypt",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I10",
+   "commit": "7f02d6a"
   },
   {
    "id": "I11",
