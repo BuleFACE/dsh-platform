@@ -1,0 +1,96 @@
+/**
+ * 序5 · B29-I09 · identity 三表 DDL（幂等）。
+ *
+ * 口径（v2 §4.1）：
+ *   - `agent_identity`：`{agent_id(agt_+ULID), org_id, display_name, responsible_id(人类 uid，必填), status, created_at}`
+ *     —— 每个智能体必须挂一个人类责任人，`responsible_id` 不给默认值、不许空串，防止「无人负责的智能体」被建出来。
+ *   - `agent_credential`：`{credential_id, agent_id, secret_hash, status, expires_at, created_at}`
+ *     —— 明文 secret 只在创建时返回一次，库里只留 scrypt 哈希（I10 实现，**禁 argon2/bcrypt**：原生模块在 ARM64 离线包里是风险）。
+ *   - `revocation_epoch`：`{agent_id, epoch, reason, updated_at}` —— 吊销用递增 epoch，令牌带 epoch，服务端 epoch 更大即失效（I11/I12 读）。
+ *
+ * 同步约束（改列必须两处同改）：
+ *   1) 本文件三段常量 AGENT_IDENTITY_DDL / AGENT_CREDENTIAL_DDL / REVOCATION_EPOCH_DDL；
+ *   2) `001_identity.up.sql`（= 三段拼接，逐字）与 `001_identity.down.sql`（= IDENTITY_DDL_DOWN 逐字）。
+ * schema.test.ts 逐字比对形成防漂移闸门；本文件不写运行器、不接线（identity 运行器随 I18 模块装配落地）。
+ */
+
+/** identity 状态取值：active 可签发令牌；suspended 暂停（令牌校验不放行）；retired 退休（只读留痕）。 */
+export const AGENT_IDENTITY_STATUSES = ['active', 'suspended', 'retired'] as const;
+export type AgentIdentityStatus = (typeof AGENT_IDENTITY_STATUSES)[number];
+
+/** 凭据状态取值：revoked 为终态。 */
+export const AGENT_CREDENTIAL_STATUSES = ['active', 'revoked'] as const;
+export type AgentCredentialStatus = (typeof AGENT_CREDENTIAL_STATUSES)[number];
+
+/** id 前缀（与仓储生成口径一致，避免散落魔法串）。 */
+export const AGENT_ID_PREFIX = 'agt_';
+export const CREDENTIAL_ID_PREFIX = 'cred_';
+
+export function isAgentIdentityStatus(value: unknown): value is AgentIdentityStatus {
+  return typeof value === 'string' && (AGENT_IDENTITY_STATUSES as readonly string[]).includes(value);
+}
+
+export function isAgentCredentialStatus(value: unknown): value is AgentCredentialStatus {
+  return typeof value === 'string' && (AGENT_CREDENTIAL_STATUSES as readonly string[]).includes(value);
+}
+
+/** 001 表一：智能体主体。与 001_identity.up.sql 同名段落逐字一致。 */
+export const AGENT_IDENTITY_DDL = `CREATE TABLE IF NOT EXISTS agent_identity (
+  agent_id       TEXT PRIMARY KEY,
+  org_id         TEXT NOT NULL CHECK (org_id <> ''),
+  display_name   TEXT NOT NULL CHECK (display_name <> ''),
+  responsible_id TEXT NOT NULL CHECK (responsible_id <> ''),
+  status         TEXT NOT NULL DEFAULT 'active'
+                 CHECK (status IN ('active','suspended','retired')),
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_identity_org         ON agent_identity (org_id, status);
+CREATE INDEX IF NOT EXISTS idx_agent_identity_responsible ON agent_identity (responsible_id);
+`;
+
+/** 001 表二：服务凭据（只存哈希）。 */
+export const AGENT_CREDENTIAL_DDL = `CREATE TABLE IF NOT EXISTS agent_credential (
+  credential_id TEXT PRIMARY KEY,
+  agent_id      TEXT NOT NULL CHECK (agent_id <> ''),
+  secret_hash   TEXT NOT NULL CHECK (secret_hash <> ''),
+  status        TEXT NOT NULL DEFAULT 'active'
+                CHECK (status IN ('active','revoked')),
+  expires_at    TIMESTAMPTZ,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_agent_credential_agent ON agent_credential (agent_id, status);
+`;
+
+/** 001 表三：吊销 epoch（无行 = epoch 1，由读侧兜底，故不给默认行）。 */
+export const REVOCATION_EPOCH_DDL = `CREATE TABLE IF NOT EXISTS revocation_epoch (
+  agent_id   TEXT PRIMARY KEY,
+  epoch      BIGINT NOT NULL DEFAULT 1 CHECK (epoch >= 1),
+  reason     TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+`;
+
+/** 001 文件头（注释块，随 up.sql 一起入库，便于直读文件的人看到口径）。 */
+const IDENTITY_HEADER = `-- B29-I09 · identity 三表 DDL（v2 §4.1）：agent_identity / agent_credential / revocation_epoch。
+-- 代码侧常量（../schema.ts）与本文件逐字一致，schema.test.ts 设防漂移闸门。
+-- 沿用 session/org 既有迁移惯例：不建外键，跨表完整性由 identity 仓储（I10）在同一事务内保证。
+`;
+
+/** 目标态 up = 文件头 + 三段常量（段间一个空行），测试与 .sql 逐字比对。 */
+export const IDENTITY_DDL =
+  IDENTITY_HEADER + AGENT_IDENTITY_DDL + '\n' + AGENT_CREDENTIAL_DDL + '\n' + REVOCATION_EPOCH_DDL;
+
+/** down：逆序删表，表不存在时空转。与 001_identity.down.sql 逐字一致。 */
+export const IDENTITY_DDL_DOWN = `-- B29-I09 回滚：按 up 的逆序删三表，表不存在时空转（幂等）。
+DROP TABLE IF EXISTS revocation_epoch;
+DROP TABLE IF EXISTS agent_credential;
+DROP TABLE IF EXISTS agent_identity;
+`;
+
+/**
+ * 迁移清单（版本有序，全部幂等）。identity 运行器随 I18 模块装配接线，
+ * 本数组是那份运行的唯一顺序事实源，勿在别处另写顺序。
+ */
+export const IDENTITY_MIGRATIONS: ReadonlyArray<{ id: string; up: string; down: string }> = [
+  { id: '001_identity', up: IDENTITY_DDL, down: IDENTITY_DDL_DOWN },
+];
