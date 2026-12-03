@@ -1,0 +1,18 @@
+# B27-I04 发布清单（同步器唯一真源）。
+# 口径：本文件存在时，dsh-sync.sh 只读清单内三个组件 tag，不回落按 created 自动发现；
+#       清单条目缺失/空 → 该组件本轮硬失败跳过，禁止空 DEPLOY 下发。
+# 字段：
+#   batch                      批次号（人读审计用）
+#   components.<comp>.tag      目标镜像 tag（ACR / 30002 同 tag）
+#   components.<comp>.digest   可选镜像 digest（取不到留空，脚本不强制使用）
+batch: 27
+components:
+  platform-core:
+    tag: 24-gitee-12
+    digest: ""
+  engine-bridge:
+    tag: 24c-20261202
+    digest: ""
+  portal:
+    tag: 25-gitee-v3
+    digest: ""

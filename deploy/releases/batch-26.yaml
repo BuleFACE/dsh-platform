@@ -1,0 +1,14 @@
+# B27-I04 上一份批次清单（整体回退目标）。
+# 记录 B27-I04 验收前现网三组件 tag；整体回退时同步器以本清单为上一版。
+# 字段口径同 latest.yaml。
+batch: 26
+components:
+  platform-core:
+    tag: 24-gitee-12
+    digest: ""
+  engine-bridge:
+    tag: 24c-20261202
+    digest: ""
+  portal:
+    tag: 25-gitee-v3
+    digest: ""
