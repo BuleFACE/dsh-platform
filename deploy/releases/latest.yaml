@@ -1,0 +1,20 @@
+# B27-I04 发布清单（同步器唯一真源）。
+# 口径：本文件存在时，dsh-sync.sh 先过 targets.env 刹车（hold 优先），未被 hold 时
+#       只读清单内三个组件 tag，不回落按 created 自动发现；清单条目缺失/空 → 该组件
+#       本轮硬失败跳过，禁止空 DEPLOY 下发。
+# 字段：
+#   batch                      批次号（人读审计用）
+#   components.<comp>.tag      目标镜像 tag（必须在 ACR 可拉取；ACR / 30002 同 tag）
+#   components.<comp>.digest   镜像 digest（取不到留空，脚本不强制使用）
+# 依据：2026-12-03 对 ACR 三仓库 v1 manifest 查询均 HTTP 200（digest 见下）。
+batch: 26
+components:
+  platform-core:
+    tag: v1
+    digest: "sha256:d949ce46fffb5790060c7589dc4d425ef1df0cb4d4d55fdf9f1ecdc6250f835d"
+  engine-bridge:
+    tag: v1
+    digest: "sha256:a99eb1d02dee5692d2e9ff35b34d3c6e03c0c18fa48fc330e7f69842333b7e92"
+  portal:
+    tag: v1
+    digest: "sha256:326f8c77b148ef5287cd97f8ec0bede3f37555e49181433c7c17d0d6dc284ae7"
