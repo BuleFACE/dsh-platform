@@ -3,7 +3,9 @@
 # 用法：dsh-rollback.sh <platform-core|engine-bridge|portal> [tag]
 #   不带 tag：回退到上一成功 tag（previous.json）；无记录则 kubectl rollout undo。
 #   tag 为 v<N>：走 ACR 拉取全链路（复用 dsh-update.sh）；期望态钉到该 vN。
-#   tag 为其他后缀 / 完整引用：按 30002 现存镜像直接 set image；期望态置 hold。
+#   tag 为完整镜像引用：按该引用直接 set image；期望态置 hold。
+# B28-S00：回退目标一律落在 ACR（$ACR/$ACR_NS/<ACR_REPO>:<tag>），不再指回 Harbor(30002)；
+#   下发前用 acr_tag_exists 预检 tag 是否真实存在，不存在则一分不动。
 # 收敛口径：
 #   * 回滚成功后同步写 targets.env（显式 vN 钉 vN，其余一律 hold），不再保留旧期望态；
 #   * 写 10 分钟短期抑制（suppress.json），避免 timer 与人工操作在同一分钟内打架；
@@ -13,6 +15,7 @@ set -u
 
 # shellcheck source=/dev/null
 source "$HOME/dsh-sync/state.lib.sh"
+apply_registry_overrides
 
 COMP="${1:-}"; TAG="${2:-}"
 comp_info "$COMP" || { echo "USAGE: dsh-rollback.sh <platform-core|engine-bridge|portal> [tag]"; exit 2; }
@@ -64,17 +67,23 @@ if [[ "$TAG" =~ ^v[0-9]+$ ]]; then
   fi
 fi
 
-# --- 解析目标镜像引用 ---
+# --- 解析目标镜像引用（B28：默认落到 ACR 上的同名 tag）---
 case "$TAG" in
   */*:*) DST="$TAG" ;;                       # 完整镜像引用
-  *)     DST="$REG/$LOCAL_REPO:$TAG" ;;      # 30002 后缀
+  *)     DST=$(image_ref "$TAG") || { log "REF_BUILD_FAIL $COMP:$TAG"; exit 2; } ;;
 esac
 
-if ! docker image inspect "$DST" >/dev/null 2>&1; then
-  log "IMAGE_NOT_FOUND $DST（本地/30002 无此镜像；未做变更）"
-  state_record_failure "$COMP" "$TAG" "image not found locally: $DST"
-  exit 3
-fi
+# 非完整引用：先确认 ACR 上真有这个 tag，避免把不存在的引用写进 Deployment
+case "$TAG" in
+  */*:*) : ;;
+  *)
+    source "$ACR_ENV_FILE"
+    if ! acr_tag_exists "$ACR_REPO" "$TAG"; then
+      log "IMAGE_NOT_FOUND_ACR $DST（ACR 无此 tag 或凭据失效；未做变更）"
+      state_record_failure "$COMP" "$TAG" "acr tag not found: $ACR_NS/$ACR_REPO:$TAG"
+      exit 3
+    fi ;;
+esac
 
 PREV_IMG=$(kubectl -n "$NAMESPACE" get deployment "$DEPLOY" -o \
   jsonpath="{.spec.template.spec.containers[?(@.name==\"$MAIN_CTR\")].image}")

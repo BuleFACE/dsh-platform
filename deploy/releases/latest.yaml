@@ -1,16 +1,24 @@
-# B27-I04 发布清单（同步器唯一真源）。
+# B28 发布清单（同步器唯一真源）。
 # 口径：本文件存在时，dsh-sync.sh 先过 targets.env 刹车（hold 优先），未被 hold 时
 #       只读清单内三个组件 tag，不回落按 created 自动发现；清单条目缺失/空 → 该组件
 #       本轮硬失败跳过，禁止空 DEPLOY 下发。
 # 字段：
-#   batch                      批次号（人读审计用）
-#   components.<comp>.tag      目标镜像 tag（必须在 ACR 可拉取；ACR / 30002 同 tag）
-#   components.<comp>.digest   镜像 digest（取不到留空，脚本不强制使用）
-# 依据：2026-12-03 gate 3 真实构建——主仓 main 5576f03 → run 47084901325（run_number 7）
+#   registry.host / registry.namespace  镜像下发源（B28-S00：ACR 直连；与 targets.env 的
+#                                       IMAGE_REG_HOST / IMAGE_REG_NS 同义，脚本优先读 targets.env）
+#   batch                              批次号（人读审计用）
+#   components.<comp>.tag              目标镜像 tag（必须在 ACR 可拉取）
+#   components.<comp>.digest           镜像 digest（ACR 索引 digest；取不到留空，脚本不强制使用）
+# B28-S00 变更：registry host 从「内网 30002 / Harbor」切到 ACR。tag 未变（v7/v7/v6），因为
+#   已核对 ACR 三仓库同 tag 的 amd64 config digest 与 Harbor 现网镜像逐一相同（见
+#   docs/reviews/B28-S00-回执.md 的等价性表），本次切换是内容中性的。
+# 回退口径：内网 Harbor(192.168.66.10:30002) 已于 B28-S00 下线，回退目标一律为 ACR 上真实存在的 tag。
+# 依据：B27 gate 3 真实构建——主仓 main 5576f03 → run 47084901325（run_number 7）
 #       产出 platform-core:v7 / engine-bridge:v7；门户 main 5db7de3 → run 47084968241
 #       （run_number 6）产出 portal:v6。三个 tag 在 ACR manifest HEAD 均 200，digest 见下。
-#       改动人：批次收口人（顶层专家组），gate 4。
-batch: 27
+registry:
+  host: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
+  namespace: dsh-agent
+batch: 28
 components:
   platform-core:
     tag: v7

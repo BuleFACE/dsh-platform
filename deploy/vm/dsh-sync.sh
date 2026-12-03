@@ -6,10 +6,13 @@
 #       （latest.yaml，整体收敛）→ ACR 自动发现（仅清单缺失或 DSH_SYNC_USE_MANIFEST=0 时回落）。
 #       清单存在时禁止回落发现；hold 不得被清单覆盖。
 # 边界：ACR 不可达 / 凭据失效时保持现状，不误判升级失败、不 undo、不重启任何 Pod。
+# B28-S00：镜像下发源从「ACR pull → push 30002」改为 ACR 直连（IMAGE_REG=$ACR/$ACR_NS），
+#       Harbor 已下线；registry host 可用 targets.env 的 IMAGE_REG_HOST/IMAGE_REG_NS 覆盖。
 set -u
 
 # shellcheck source=/dev/null
 source "$HOME/dsh-sync/state.lib.sh"
+apply_registry_overrides
 
 # 凭据：仓外 600 文件（ACR_USERNAME / ACR_PASSWORD）
 # shellcheck source=/dev/null
