@@ -7,10 +7,98 @@
  * DP-2=A+C：sessionId 规范为不含点号的单 token（生成时校验，DB 层亦有 CHECK 兜底）。
  *
  * 约定（对齐 fourlib/migrations）：本文件 DDL 为权威；同目录 .sql 资源对与 migrate 运行器
- * 在序4「接线批次」随 PG 实跑补齐（见 14 号报告「序4 后续步骤」）。当前为休眠增量，
- * 尚未接入 SessionService.open / C7Authorizer，接入前不改变现有 fail-closed 行为。
+ * 在序4「接线批次」随 PG 实跑补齐（见 14 号报告「序4 后续步骤」）。
+ * B29 I-01：`session_binding` 增主体三元组（principal_type/principal_id）与执行器/工作区归属
+ * （executor_id/home_id），历史行按旧语义回填；目标态 DDL 已折叠该增量，003_*.sql 为版本化副本。
+ *
+ * 同步约束（改列必须三处同改）：
+ *   1) 本文件 SESSION_BINDING_DDL / SESSION_BINDING_PRINCIPAL_DDL；
+ *   2) 001_session_binding.up.sql / 003_session_binding_principal.up.sql；
+ *   3) 对应 *_DDL_DOWN 与 *.down.sql。
  */
 
+/**
+ * 003（B29 I-01）增量：主体三元组 + 执行器/工作区归属。与 003_session_binding_principal.up.sql 逐字一致。
+ * 四列皆 NOT NULL DEFAULT，旧代码（I-02 落地前）按老列写入不失败；principal_id 走默认空串时由
+ * trg_session_binding_fill_principal 补成 user_id，杜绝对外可见的半填行。
+ */
+export const SESSION_BINDING_PRINCIPAL_DDL = `
+ALTER TABLE session_binding
+  ADD COLUMN IF NOT EXISTS principal_type TEXT NOT NULL DEFAULT 'user',
+  ADD COLUMN IF NOT EXISTS principal_id   TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS executor_id    TEXT NOT NULL DEFAULT 'local',
+  ADD COLUMN IF NOT EXISTS home_id        TEXT NOT NULL DEFAULT 'legacy';
+
+UPDATE session_binding
+   SET principal_id = user_id
+ WHERE principal_id = '';
+
+CREATE INDEX IF NOT EXISTS idx_session_binding_principal
+  ON session_binding (principal_type, principal_id, executor_id);
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'chk_session_binding_principal_type'
+       AND conrelid = 'session_binding'::regclass
+  ) THEN
+    ALTER TABLE session_binding
+      ADD CONSTRAINT chk_session_binding_principal_type
+      CHECK (principal_type IN ('user','agent','service','system'));
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'chk_session_binding_principal_id_nonempty'
+       AND conrelid = 'session_binding'::regclass
+  ) THEN
+    ALTER TABLE session_binding
+      ADD CONSTRAINT chk_session_binding_principal_id_nonempty
+      CHECK (principal_id <> '');
+  END IF;
+END $$;
+
+CREATE OR REPLACE FUNCTION session_binding_fill_principal() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.principal_type IS NULL OR NEW.principal_type = '' THEN
+    NEW.principal_type := 'user';
+  END IF;
+  -- 只对 user 主体做「主体标识跟 user_id 走」的兜底；agent/service/system 缺 principal_id
+  -- 一律交给 chk_session_binding_principal_id_nonempty 报错，不静默猜值。
+  IF (NEW.principal_id IS NULL OR NEW.principal_id = '') AND NEW.principal_type = 'user' THEN
+    NEW.principal_id := NEW.user_id;
+  END IF;
+  RETURN NEW;
+END $$;
+
+DROP TRIGGER IF EXISTS trg_session_binding_fill_principal ON session_binding;
+CREATE TRIGGER trg_session_binding_fill_principal
+  BEFORE INSERT OR UPDATE ON session_binding
+  FOR EACH ROW EXECUTE FUNCTION session_binding_fill_principal();
+`;
+
+/** 003 回滚：与 003_session_binding_principal.down.sql 逐字一致（表不存在时空转）。 */
+export const SESSION_BINDING_PRINCIPAL_DDL_DOWN = `
+DO $$
+BEGIN
+  IF to_regclass('session_binding') IS NULL THEN
+    RETURN;
+  END IF;
+  DROP TRIGGER IF EXISTS trg_session_binding_fill_principal ON session_binding;
+  ALTER TABLE session_binding DROP CONSTRAINT IF EXISTS chk_session_binding_principal_type;
+  ALTER TABLE session_binding DROP CONSTRAINT IF EXISTS chk_session_binding_principal_id_nonempty;
+  ALTER TABLE session_binding
+    DROP COLUMN IF EXISTS principal_type,
+    DROP COLUMN IF EXISTS principal_id,
+    DROP COLUMN IF EXISTS executor_id,
+    DROP COLUMN IF EXISTS home_id;
+END $$;
+DROP INDEX IF EXISTS idx_session_binding_principal;
+DROP FUNCTION IF EXISTS session_binding_fill_principal();
+`;
+
+/** 目标态：001 建表 + 003 增量折叠（concat 保证与增量常量永不漂移）。 */
 export const SESSION_BINDING_DDL = `
 CREATE TABLE IF NOT EXISTS session_binding (
   session_id     TEXT PRIMARY KEY,
@@ -26,12 +114,14 @@ CREATE TABLE IF NOT EXISTS session_binding (
 );
 CREATE INDEX IF NOT EXISTS idx_session_binding_org_user ON session_binding (org_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_session_binding_state    ON session_binding (state);
-`;
+` + SESSION_BINDING_PRINCIPAL_DDL;
 
 export const SESSION_BINDING_DDL_DOWN = `
 DROP INDEX IF EXISTS idx_session_binding_state;
 DROP INDEX IF EXISTS idx_session_binding_org_user;
+DROP INDEX IF EXISTS idx_session_binding_principal;
 DROP TABLE IF EXISTS session_binding;
+DROP FUNCTION IF EXISTS session_binding_fill_principal();
 `;
 
 export const ORG_MEMBERSHIP_DDL = `
@@ -49,3 +139,18 @@ export const ORG_MEMBERSHIP_DDL_DOWN = `
 DROP INDEX IF EXISTS idx_org_membership_user;
 DROP TABLE IF EXISTS org_membership;
 `;
+
+/**
+ * 迁移清单（版本有序，供运行器按序应用；全部幂等）。
+ * 现状：`session/migrate.ts` 仍按 SESSION_BINDING_DDL → ORG_MEMBERSHIP_DDL 显式调用（目标态已含 003 增量），
+ * 本数组是「接线批次」把运行器改成遍历清单时的唯一事实源，勿在别处另写顺序。
+ */
+export const SESSION_MIGRATIONS: ReadonlyArray<{ id: string; up: string; down: string }> = [
+  { id: '001_session_binding', up: SESSION_BINDING_DDL, down: SESSION_BINDING_DDL_DOWN },
+  { id: '002_org_membership', up: ORG_MEMBERSHIP_DDL, down: ORG_MEMBERSHIP_DDL_DOWN },
+  {
+    id: '003_session_binding_principal',
+    up: SESSION_BINDING_PRINCIPAL_DDL,
+    down: SESSION_BINDING_PRINCIPAL_DDL_DOWN,
+  },
+];
