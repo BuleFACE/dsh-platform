@@ -91,6 +91,18 @@ spec:
                   name: platform-core-secret
                   key: audit-pg-url
                   optional: false
+            # B29-I63：会话绑定 / 任务 / 唤醒日志的**现役真库**（dsh23 的 postgres StatefulSet，
+            # 见 deploy/k8s/dsh23/postgres.yaml）。G6「重启后绑定与 wake_log 仍在」验的就是这条串。
+            # URL 含口令，只能整串放 Secret；POOLMAX 是池大小，不是凭据，明文给默认 5
+            # （packages/platform-core/src/session/migrate.ts 缺省值同为 5）。
+            - name: DSH__SESSION__PG__URL
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: session-pg-url
+                  optional: false
+            - name: DSH__SESSION__PG__POOLMAX
+              value: "5"
             # 下列为条件凭据：对应后端未启用时允许 Secret 键存在但为空占位。
             - name: DSH__ARCHIVE__STORE__ACCESSKEY
               valueFrom:

@@ -1,0 +1,128 @@
+# B29-I63 · dsh23 测试集群 PostgreSQL 16（platform-core 的现役真库，会话绑定/任务/唤醒日志都落这里）。
+#
+# 为什么单独起 PG 而不是让 platform-core 内嵌：G6「重启后绑定与 wake_log 仍在」必须验的是**独立持久卷上的库**，
+# 进程内嵌库随 Pod 一起重启，验不出任何东西。
+#
+# 纪律：
+#   1) 真实口令不进 git——本文件不含 Secret 文档，Secret 形状见同目录 `dsh-pg-secret.example.yaml`；
+#      **不要**把占位 Secret 与工作负载放同一份清单里 `kubectl apply`：apply 会用 CHANGE_ME_* 覆盖线上真口令。
+#   2) 镜像固定 `postgres:16-alpine`（大版本不许浮动）；k3s 已配 `docker.1ms.run` 优先镜像源。
+#   3) 存储 6Gi（批级口径 5–8G）：VM 根盘 139G 单盘、可用约 31G，kubelet 驱逐线是可用 <15%（约 21G）。
+#   4) PGDATA 指向子目录 pgdata：local-path 挂的是卷根目录，根目录带 lost+found 时 initdb 会拒绝非空目录。
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: dsh23
+  labels:
+    dsh/app: postgres
+spec:
+  type: ClusterIP
+  selector:
+    dsh/app: postgres
+  ports:
+    - name: tcp-postgres
+      port: 5432
+      targetPort: 5432
+      protocol: TCP
+---
+# StatefulSet 的归属服务（headless）：pod 网络标识 postgres-0.postgres-headless.dsh23.svc.cluster.local
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-headless
+  namespace: dsh23
+  labels:
+    dsh/app: postgres
+spec:
+  clusterIP: None
+  selector:
+    dsh/app: postgres
+  ports:
+    - name: tcp-postgres
+      port: 5432
+      targetPort: 5432
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: dsh23
+  labels:
+    dsh/app: postgres
+spec:
+  serviceName: postgres-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      dsh/app: postgres
+  template:
+    metadata:
+      labels:
+        dsh/app: postgres
+    spec:
+      # 单实例库：滚动更新期间不容许新旧 Pod 同时写同一 PVC。
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5432
+              name: tcp-postgres
+          env:
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: dsh-pg
+                  key: POSTGRES_USER
+                  optional: false
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dsh-pg
+                  key: POSTGRES_PASSWORD
+                  optional: false
+            # initdb 时建 dsh 库；库名与 platform-core 连接串里的 path 必须一致。
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: dsh-pg
+                  key: POSTGRES_DB
+                  optional: false
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: local-path
+        resources:
+          requests:
+            storage: 6Gi
