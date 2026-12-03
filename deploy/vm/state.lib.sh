@@ -31,7 +31,7 @@ log() { echo "[$(date -Is)] $*"; }
 # 注意：engine-bridge 在 30002 上叫 dsh-engine-bridge，在 ACR 上叫 engine-bridge，勿混。
 # 降级口径（B27-I04）：targets.env 新表字段（ACR_REPO_<i> / LOCAL_REPO_<i> /
 # K8S_DEPLOY_<i> / K8S_CONTAINER_<i>）存在即覆盖 case 默认；字段缺失/空 → 保留 case
-# 回落值。K8S_DEPLOY_TARGET_<i> 仅供人读，禁止脚本读取。
+# 回落值。目标名变体（K8S_DEPLOY 行的 TARGET 后缀字段）仅供人读，禁止脚本读取。
 comp_info() {
   local _idx _env_val
   case "${1:-}" in
