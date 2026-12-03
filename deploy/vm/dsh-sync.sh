@@ -2,8 +2,9 @@
 # dsh-sync.sh — 26 批定时同步器主脚本（systemd timer 每 2 分钟触发）
 # 流程：flock 防重入 → 逐组件解析目标 tag → 防回退闸 → 同 tag 跳过（幂等，不重启 Pod）
 #       → 新 tag 调 dsh-update.sh → 失败由 update.sh 自动 undo 并回退 pinned。
-# B27-I04 目标解析顺序：CLI 覆盖 → 发布清单（latest.yaml，整体收敛）→ targets.env 钉住 →
-#       ACR 自动发现（仅清单缺失或 DSH_SYNC_USE_MANIFEST=0 时回落）。清单存在时禁止回落发现。
+# B27-I04 目标解析顺序：CLI 覆盖 → targets.env 刹车/钉住（hold 优先）→ 发布清单
+#       （latest.yaml，整体收敛）→ ACR 自动发现（仅清单缺失或 DSH_SYNC_USE_MANIFEST=0 时回落）。
+#       清单存在时禁止回落发现；hold 不得被清单覆盖。
 # 边界：ACR 不可达 / 凭据失效时保持现状，不误判升级失败、不 undo、不重启任何 Pod。
 set -u
 
@@ -50,19 +51,8 @@ for comp in $COMPONENTS; do
     continue
   fi
 
-  # 发布清单门（B27-I04）：清单存在且未被 DSH_SYNC_USE_MANIFEST=0 关闭时，只读清单内 tag；
-  # 清单条目缺失/空 → 该组件本轮跳过，不回落自动发现、不用空 DEPLOY 下发。
-  if [ -z "$target" ] && [ "${DSH_SYNC_USE_MANIFEST:-1}" != "0" ] && [ -f "$MANIFEST_FILE" ]; then
-    if mtag=$(manifest_get_tag "$comp") && [ -n "$mtag" ]; then
-      target="$mtag"
-      src=manifest
-      log "MANIFEST $comp pinned=$current -> target=$mtag（发布清单整体收敛，batch=$(manifest_batch)）"
-    else
-      log "MANIFEST_MISSING $comp 清单条目缺失；本轮不自动变更（不回落发现）"
-      continue
-    fi
-  fi
-
+  # targets.env 刹车/钉住（B27-I04 裁决 04 §2：刹车优先于发车）：hold 回答"现在允不允许升"，
+  # 必须先于清单"该升到什么"判定；清单不得覆盖运维 hold，也不得撤销 dsh-rollback.sh 设的 hold。
   if [ -z "$target" ] && [ -f "$TARGETS_ENV" ]; then
     v=$(sed -n "s/^${comp}=//p" "$TARGETS_ENV" | tail -n1 | tr -d ' \t\r')
     if [ -n "$v" ]; then
@@ -71,6 +61,20 @@ for comp in $COMPONENTS; do
         continue
       fi
       target="$v"; src=env
+    fi
+  fi
+
+  # 发布清单门（B27-I04）：仅在 targets.env 未给目标时生效；清单存在且未被
+  # DSH_SYNC_USE_MANIFEST=0 关闭时，只读清单内 tag；清单条目缺失/空 → 该组件本轮跳过，
+  # 不回落自动发现、不用空 DEPLOY 下发。
+  if [ -z "$target" ] && [ "${DSH_SYNC_USE_MANIFEST:-1}" != "0" ] && [ -f "$MANIFEST_FILE" ]; then
+    if mtag=$(manifest_get_tag "$comp") && [ -n "$mtag" ]; then
+      target="$mtag"
+      src=manifest
+      log "MANIFEST $comp pinned=$current -> target=$mtag（发布清单整体收敛，batch=$(manifest_batch)）"
+    else
+      log "MANIFEST_MISSING $comp 清单条目缺失；本轮不自动变更（不回落发现）"
+      continue
     fi
   fi
 
