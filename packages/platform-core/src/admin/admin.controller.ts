@@ -17,6 +17,7 @@ import { MCP_BIND_STORE, MCP_TOKEN_SERVICES } from '../mcp/mcp.module.js';
 import type { McpTokenServices } from '../mcp/mcp-factory.js';
 import type { SessionBindStore } from '../mcp/bind.js';
 import { RuntimeAdminService } from './runtime-admin.service.js';
+import { ReleaseInfoService } from './release-info.service.js';
 import { assertAdminToken } from './admin-auth.js';
 
 /**
@@ -37,6 +38,9 @@ export class AdminController {
     @Inject(MCP_BIND_STORE) private readonly bindStore: SessionBindStore,
   ) {}
 
+  // 版本信息为只读汇总，不注册为 Nest Provider：构造期直接装配，读取失败在服务内降级为 null。
+  private readonly releaseInfo = new ReleaseInfoService();
+
   private guard(token: string | undefined): void {
     assertAdminToken(token, this.config.audit.adminToken);
   }
@@ -45,7 +49,11 @@ export class AdminController {
   @Get('admin/runtime/status')
   async runtimeStatus(@Headers('x-admin-token') token: string | undefined) {
     this.guard(token);
-    return this.runtime.snapshot();
+    const [snapshot, release] = await Promise.all([
+      this.runtime.snapshot(),
+      this.releaseInfo.describe(),
+    ]);
+    return { ...snapshot, ...release };
   }
 
   /** 页面一：对单会话强制回收（受控）。三态：released 200；local-only 200+显式状态；failed 502。 */

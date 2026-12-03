@@ -13,6 +13,9 @@ META_FILE="$DSH_SYNC_DIR/image-meta.json"
 TARGETS_ENV="$DSH_SYNC_DIR/targets.env"
 SUPPRESS_FILE="$DSH_SYNC_DIR/suppress.json"
 LOCK_FILE="$DSH_SYNC_DIR/lock"
+RELEASES_DIR="${RELEASES_DIR:-$DSH_SYNC_DIR/releases}"
+MANIFEST_FILE="${MANIFEST_FILE:-$RELEASES_DIR/latest.yaml}"
+PREV_MANIFEST_FILE="${PREV_MANIFEST_FILE:-$RELEASES_DIR/batch-26.yaml}"
 NAMESPACE="${NAMESPACE:-dsh23}"
 ACR="${ACR:-crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com}"
 ACR_NS="${ACR_NS:-dsh-agent}"
@@ -26,13 +29,80 @@ log() { echo "[$(date -Is)] $*"; }
 
 # 组件映射：ACR 仓库名 / 30002 仓库名 / Deployment / 主容器 / init 容器（可为空）
 # 注意：engine-bridge 在 30002 上叫 dsh-engine-bridge，在 ACR 上叫 engine-bridge，勿混。
+# 降级口径（B27-I04）：targets.env 新表字段（ACR_REPO_<i> / LOCAL_REPO_<i> /
+# K8S_DEPLOY_<i> / K8S_CONTAINER_<i>）存在即覆盖 case 默认；字段缺失/空 → 保留 case
+# 回落值。目标名变体（K8S_DEPLOY 行的 TARGET 后缀字段）仅供人读，禁止脚本读取。
 comp_info() {
+  local _idx _env_val
   case "${1:-}" in
-    platform-core) ACR_REPO=platform-core; LOCAL_REPO=myapps/platform-core;     DEPLOY=platform-core; MAIN_CTR=platform-core; INIT_CTR=ensure-nats-stream ;;
-    engine-bridge) ACR_REPO=engine-bridge; LOCAL_REPO=myapps/dsh-engine-bridge; DEPLOY=engine-bridge; MAIN_CTR=engine-bridge; INIT_CTR="" ;;
-    portal)        ACR_REPO=portal;        LOCAL_REPO=myapps/portal;             DEPLOY=portal;        MAIN_CTR=portal;        INIT_CTR="" ;;
+    platform-core) _idx=1; ACR_REPO=platform-core; LOCAL_REPO=myapps/platform-core;     DEPLOY=platform-core; MAIN_CTR=platform-core; INIT_CTR=ensure-nats-stream ;;
+    engine-bridge) _idx=2; ACR_REPO=engine-bridge; LOCAL_REPO=myapps/dsh-engine-bridge; DEPLOY=engine-bridge; MAIN_CTR=engine-bridge; INIT_CTR="" ;;
+    portal)        _idx=3; ACR_REPO=portal;        LOCAL_REPO=myapps/portal;             DEPLOY=portal;        MAIN_CTR=portal;        INIT_CTR="" ;;
     *) return 1 ;;
   esac
+  if [ -f "$TARGETS_ENV" ]; then
+    _env_val=$(sed -n "s/^ACR_REPO_${_idx}=//p" "$TARGETS_ENV" | tail -n1 | tr -d ' \t\r')
+    [ -n "$_env_val" ] && ACR_REPO="$_env_val"
+    _env_val=$(sed -n "s/^LOCAL_REPO_${_idx}=//p" "$TARGETS_ENV" | tail -n1 | tr -d ' \t\r')
+    [ -n "$_env_val" ] && LOCAL_REPO="$_env_val"
+    _env_val=$(sed -n "s/^K8S_DEPLOY_${_idx}=//p" "$TARGETS_ENV" | tail -n1 | tr -d ' \t\r')
+    [ -n "$_env_val" ] && DEPLOY="$_env_val"
+    _env_val=$(sed -n "s/^K8S_CONTAINER_${_idx}=//p" "$TARGETS_ENV" | tail -n1 | tr -d ' \t\r')
+    [ -n "$_env_val" ] && MAIN_CTR="$_env_val"
+  fi
+  # 显式守卫：必填映射字段为空直接失败，绝不把空 DEPLOY/MAIN_CTR 喂给 kubectl set image / delete。
+  if [ -z "${DEPLOY:-}" ] || [ -z "${MAIN_CTR:-}" ] || [ -z "${ACR_REPO:-}" ] || [ -z "${LOCAL_REPO:-}" ]; then
+    log "comp_info: $1 映射字段缺失（DEPLOY/MAIN_CTR/ACR_REPO/LOCAL_REPO 不得为空）"
+    return 1
+  fi
+  return 0
+}
+
+# ---------- 发布清单（B27-I04：整体升级 / 整体回退的唯一真源） ----------
+
+# manifest_get_tag <comp>：输出清单中该组件 tag；无清单 / 条目缺失 / tag 为空 → rc 1。
+# 清单为 YAML 子集（batch + components.<comp>.tag[.digest]）；VM 无 PyYAML，用正则解析。
+manifest_get_tag() {
+  local comp=$1
+  [ -f "$MANIFEST_FILE" ] || return 1
+  MANIFEST_FILE="$MANIFEST_FILE" COMP="$comp" python3 - <<'PY'
+import os, re, sys
+f, comp = os.environ["MANIFEST_FILE"], os.environ["COMP"]
+try:
+    lines = open(f, encoding="utf-8").read().splitlines()
+except Exception:
+    sys.exit(1)
+for i, ln in enumerate(lines):
+    if re.match(rf"^\s*{re.escape(comp)}:\s*(#.*)?$", ln):
+        base_indent = len(ln) - len(ln.lstrip())
+        block = []
+        for nxt in lines[i + 1:]:
+            if not nxt.strip():
+                continue
+            ind = len(nxt) - len(nxt.lstrip())
+            if ind <= base_indent:
+                break
+            block.append(nxt)
+        m = re.search(r"^\s*tag:\s*([^\s#]+)", "\n".join(block), re.M)
+        if m and m.group(1).strip():
+            print(m.group(1).strip().strip('"').strip("'"))
+            sys.exit(0)
+sys.exit(1)
+PY
+}
+
+# manifest_batch：输出清单批次号（人读审计用）；取不到输出空串。
+manifest_batch() {
+  [ -f "$MANIFEST_FILE" ] || { echo ""; return 1; }
+  MANIFEST_FILE="$MANIFEST_FILE" python3 - <<'PY'
+import os, re, sys
+try:
+    txt = open(os.environ["MANIFEST_FILE"], encoding="utf-8").read()
+except Exception:
+    sys.exit(1)
+m = re.search(r"^\s*batch:\s*([^\s#]+)", txt, re.M)
+print(m.group(1).strip().strip('"').strip("'") if m else "")
+PY
 }
 
 # 现网某组件主容器镜像的 tag 后缀（冒号后一段）

@@ -1,0 +1,27 @@
+# 27 批 · B27-I14：管理端 runtime/status 只读 Deployment 镜像 tag 的最小权限 RBAC
+# 用途：管理端（dsh23 命名空间 default ServiceAccount）仅需 get 本命名空间内 Deployment 的镜像 tag，
+#       供版本取数（ReleaseInfoService Deployment 层）读取；不授予 list/watch/delete/update/patch，
+#       也不授予 pods/secrets/configmaps 等任何其他资源。最小权限，勿扩 verbs。
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: dsh-release-reader
+  namespace: dsh23
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: dsh-release-reader-binding
+  namespace: dsh23
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: dsh-release-reader
+subjects:
+  - kind: ServiceAccount
+    name: default
+    namespace: dsh23

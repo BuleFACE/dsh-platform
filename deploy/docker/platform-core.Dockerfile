@@ -14,7 +14,9 @@ RUN pnpm --filter @dsh/shared... run build \
  && pnpm --filter @dsh/platform-core deploy --prod /out
 
 FROM crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/base-node:24-bookworm-slim AS runtime
+ARG GIT_SHA
 ENV NODE_ENV=production
+ENV GIT_SHA=$GIT_SHA
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
 COPY --chown=node:node deploy/docker/ensure-nats-stream.mjs ./ensure-nats-stream.mjs
