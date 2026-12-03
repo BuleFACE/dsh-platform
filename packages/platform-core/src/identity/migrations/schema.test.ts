@@ -1,0 +1,115 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  AGENT_CREDENTIAL_DDL,
+  AGENT_CREDENTIAL_STATUSES,
+  AGENT_IDENTITY_DDL,
+  AGENT_IDENTITY_STATUSES,
+  AGENT_ID_PREFIX,
+  CREDENTIAL_ID_PREFIX,
+  IDENTITY_DDL,
+  IDENTITY_DDL_DOWN,
+  IDENTITY_MIGRATIONS,
+  REVOCATION_EPOCH_DDL,
+  isAgentCredentialStatus,
+  isAgentIdentityStatus,
+} from './schema.js';
+
+const normalize = (sql: string): string => sql.replace(/\r\n/g, '\n').trimEnd();
+const readSql = (name: string): string => readFileSync(path.join(__dirname, name), 'utf8');
+
+describe('DDL 防漂移闸门（常量 ⇄ .sql 逐字一致）', () => {
+  it('IDENTITY_DDL 与 001_identity.up.sql 一致（仅归一化行尾与末尾空白）', () => {
+    expect(normalize(IDENTITY_DDL)).toBe(normalize(readSql('001_identity.up.sql')));
+  });
+
+  it('IDENTITY_DDL_DOWN 与 001_identity.down.sql 一致', () => {
+    expect(normalize(IDENTITY_DDL_DOWN)).toBe(normalize(readSql('001_identity.down.sql')));
+  });
+
+  it('三段常量都出现在 IDENTITY_DDL 里（防「常量改了、文件没跟」）', () => {
+    for (const part of [AGENT_IDENTITY_DDL, AGENT_CREDENTIAL_DDL, REVOCATION_EPOCH_DDL]) {
+      expect(normalize(IDENTITY_DDL)).toContain(normalize(part));
+    }
+  });
+
+  it('down 逆序删表：revocation_epoch → agent_credential → agent_identity', () => {
+    const down = normalize(IDENTITY_DDL_DOWN);
+    const a = down.indexOf('DROP TABLE IF EXISTS revocation_epoch');
+    const b = down.indexOf('DROP TABLE IF EXISTS agent_credential');
+    const c = down.indexOf('DROP TABLE IF EXISTS agent_identity');
+    expect(a).toBeGreaterThan(-1);
+    expect(b).toBeGreaterThan(a);
+    expect(c).toBeGreaterThan(b);
+  });
+});
+
+describe('三表结构与约束（v2 §4.1 口径）', () => {
+  it('agent_identity：主键 agt 表、组织/责任人非空、三态 CHECK、两个索引', () => {
+    expect(AGENT_IDENTITY_DDL).toContain('CREATE TABLE IF NOT EXISTS agent_identity');
+    expect(AGENT_IDENTITY_DDL).toContain('agent_id       TEXT PRIMARY KEY');
+    expect(AGENT_IDENTITY_DDL).toContain("org_id         TEXT NOT NULL CHECK (org_id <> '')");
+    expect(AGENT_IDENTITY_DDL).toContain("display_name   TEXT NOT NULL CHECK (display_name <> '')");
+    expect(AGENT_IDENTITY_DDL).toContain("responsible_id TEXT NOT NULL CHECK (responsible_id <> '')");
+    expect(AGENT_IDENTITY_DDL).toContain("CHECK (status IN ('active','suspended','retired'))");
+    expect(AGENT_IDENTITY_DDL).toContain('idx_agent_identity_org');
+    expect(AGENT_IDENTITY_DDL).toContain('idx_agent_identity_responsible');
+  });
+
+  it('agent_identity.responsible_id 没有默认值（必须显式给人类责任人）', () => {
+    expect(AGENT_IDENTITY_DDL).not.toContain('responsible_id TEXT NOT NULL DEFAULT');
+  });
+
+  it('agent_credential：只存 secret_hash、明文列不存在、status 两态、expires_at 可空', () => {
+    expect(AGENT_CREDENTIAL_DDL).toContain('CREATE TABLE IF NOT EXISTS agent_credential');
+    expect(AGENT_CREDENTIAL_DDL).toContain("secret_hash   TEXT NOT NULL CHECK (secret_hash <> '')");
+    expect(AGENT_CREDENTIAL_DDL).toContain("CHECK (status IN ('active','revoked'))");
+    expect(AGENT_CREDENTIAL_DDL).toContain('expires_at    TIMESTAMPTZ');
+    expect(AGENT_CREDENTIAL_DDL).toContain('idx_agent_credential_agent');
+    // 明文口令列一个都不许有：库只留 scrypt 哈希。
+    expect(AGENT_CREDENTIAL_DDL).not.toMatch(/\bsecret\s+TEXT/);
+    expect(AGENT_CREDENTIAL_DDL).not.toMatch(/\bpassword\b/i);
+  });
+
+  it('revocation_epoch：agent_id 主键、epoch 递增且 >=1', () => {
+    expect(REVOCATION_EPOCH_DDL).toContain('CREATE TABLE IF NOT EXISTS revocation_epoch');
+    expect(REVOCATION_EPOCH_DDL).toContain('agent_id   TEXT PRIMARY KEY');
+    expect(REVOCATION_EPOCH_DDL).toContain('epoch      BIGINT NOT NULL DEFAULT 1 CHECK (epoch >= 1)');
+  });
+
+  it('三表全幂等：均用 CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS', () => {
+    for (const part of [AGENT_IDENTITY_DDL, AGENT_CREDENTIAL_DDL, REVOCATION_EPOCH_DDL]) {
+      expect(part).toContain('CREATE TABLE IF NOT EXISTS');
+    }
+    expect(IDENTITY_DDL).not.toMatch(/CREATE INDEX (?!IF NOT EXISTS)/);
+  });
+});
+
+describe('取值校验与前缀', () => {
+  it('isAgentIdentityStatus 只认三态', () => {
+    for (const s of AGENT_IDENTITY_STATUSES) expect(isAgentIdentityStatus(s)).toBe(true);
+    expect(isAgentIdentityStatus('deleted')).toBe(false);
+    expect(isAgentIdentityStatus(undefined)).toBe(false);
+  });
+
+  it('isAgentCredentialStatus 只认两态', () => {
+    for (const s of AGENT_CREDENTIAL_STATUSES) expect(isAgentCredentialStatus(s)).toBe(true);
+    expect(isAgentCredentialStatus('expired')).toBe(false);
+    expect(isAgentCredentialStatus(1)).toBe(false);
+  });
+
+  it('id 前缀与仓储口径一致', () => {
+    expect(AGENT_ID_PREFIX).toBe('agt_');
+    expect(CREDENTIAL_ID_PREFIX).toBe('cred_');
+  });
+});
+
+describe('迁移清单', () => {
+  it('001_identity 一条，up/down 均指向目标态常量', () => {
+    expect(IDENTITY_MIGRATIONS).toHaveLength(1);
+    expect(IDENTITY_MIGRATIONS[0].id).toBe('001_identity');
+    expect(IDENTITY_MIGRATIONS[0].up).toBe(IDENTITY_DDL);
+    expect(IDENTITY_MIGRATIONS[0].down).toBe(IDENTITY_DDL_DOWN);
+  });
+});

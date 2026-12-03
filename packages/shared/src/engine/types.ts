@@ -13,6 +13,8 @@
  * 4. 所有地址、超时、模型清单来自配置，代码不含任何环境常量。
  */
 
+import type { PrincipalType } from '../events/types.js';
+
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
@@ -31,6 +33,16 @@ export interface SessionHandle {
   readonly engineRef: string;
   readonly userId: string;
   readonly projectId?: string;
+  /**
+   * 主体三元组（B29-I04 引入，本步只加类型底座，不改行为）。
+   * 语义：三者描述会话的**所有者**，不是本次调用者（调用者身份由事件主体 `Principal`
+   * 另行承载，见 `events/types.ts`）；`principalType` 一旦给出，就必须同时带 `principalId`。
+   * 后续使用：I05（SessionService 写绑定时按此语义落绑定记录 / 审计）、
+   * I08（dsh-bridge.adapter 把三元组透传到桥侧）。
+   */
+  readonly principalType?: PrincipalType;
+  readonly principalId?: string;
+  readonly executorId?: string;
   readonly status: SessionStatus;
   /** ISO8601 */
   readonly createdAt: string;
@@ -40,6 +52,16 @@ export interface SessionHandle {
 export interface SessionOpenRequest {
   userId: string;
   projectId?: string;
+  /**
+   * 主体三元组（B29-I04 引入，本步只加类型底座，不改行为）。
+   * 语义：三者描述会话的**所有者**，不是本次调用者（调用者身份由事件主体 `Principal`
+   * 另行承载，见 `events/types.ts`）；`principalType` 一旦给出，就必须同时带 `principalId`。
+   * 后续使用：I05（SessionService 写绑定时按此语义落绑定记录 / 审计）、
+   * I08（dsh-bridge.adapter 把三元组透传到桥侧）。
+   */
+  principalType?: PrincipalType;
+  principalId?: string;
+  executorId?: string;
   /** 允许外部指定会话 id（幂等重放场景），不指定由引擎生成 */
   sessionId?: SessionId;
   /**

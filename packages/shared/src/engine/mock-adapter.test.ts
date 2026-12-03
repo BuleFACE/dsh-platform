@@ -24,6 +24,34 @@ describe('MockEngineAdapter（五类原语）', () => {
     await expect(adapter.openSession({ userId: '' })).rejects.toBeInstanceOf(EngineError);
   });
 
+  it('主体三元组原样进入句柄（语义=所有者，不是调用者）', async () => {
+    const adapter = new MockEngineAdapter();
+    const handle = await adapter.openSession({
+      userId: 'u1',
+      principalType: 'agent',
+      principalId: 'agent-7',
+      executorId: 'exec-3',
+    });
+    expect(handle.principalType).toBe('agent');
+    expect(handle.principalId).toBe('agent-7');
+    expect(handle.executorId).toBe('exec-3');
+  });
+
+  it('principalType 给出但 principalId 为空时抛 PROTOCOL_ERROR', async () => {
+    const adapter = new MockEngineAdapter();
+    await expect(
+      adapter.openSession({ userId: 'u1', principalType: 'user', principalId: '' }),
+    ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR', retryable: false });
+  });
+
+  it('未提供三元组时句柄不带主体字段（有就带、没有就不带）', async () => {
+    const adapter = new MockEngineAdapter();
+    const handle = await adapter.openSession({ userId: 'u1' });
+    expect(handle.principalType).toBeUndefined();
+    expect(handle.principalId).toBeUndefined();
+    expect(handle.executorId).toBeUndefined();
+  });
+
   it('stream 产出 delta 序列并以 stream.done 收尾', async () => {
     const adapter = new MockEngineAdapter({ withToolCall: false, tokens: ['a', 'b', 'c'] });
     const handle = await adapter.openSession({ userId: 'u1' });

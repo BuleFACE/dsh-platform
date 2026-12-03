@@ -62,12 +62,20 @@ export class MockEngineAdapter implements EngineAdapter {
     if (!request.userId) {
       throw new EngineError('PROTOCOL_ERROR', 'userId 必填', false);
     }
+    // 主体三元组：语义=所有者，不是调用者（B29-I04）。principalType 给了就必须带 principalId。
+    if (request.principalType && !request.principalId) {
+      throw new EngineError('PROTOCOL_ERROR', 'principalType 已给出时 principalId 不能为空', false);
+    }
     const sessionId = request.sessionId ?? `mock-${++this.seq}`;
     const handle: SessionHandle = {
       sessionId,
       engineRef: `mock://engine/${sessionId}`,
       userId: request.userId,
       projectId: request.projectId,
+      // 三元组原样搬运：有就带、没有就不带；后续 I05 落绑定/审计、I08 透传桥侧。
+      ...(request.principalType !== undefined ? { principalType: request.principalType } : {}),
+      ...(request.principalId !== undefined ? { principalId: request.principalId } : {}),
+      ...(request.executorId !== undefined ? { executorId: request.executorId } : {}),
       status: 'ready',
       createdAt: new Date().toISOString(),
     };
