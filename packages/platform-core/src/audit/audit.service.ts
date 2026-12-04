@@ -2,11 +2,86 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import type { PgPoolLike } from './pg-pool.js';
-import type { AuditEventInput, AuditEventRecord, AuditPage, AuditQuery } from './audit.types.js';
+import {
+  AUDIT_PRINCIPAL_PAYLOAD_KEY,
+  formatAuditActor,
+  isAuditActorType,
+  principalFromActor,
+  type AuditEventInput,
+  type AuditEventRecord,
+  type AuditPage,
+  type AuditPrincipalRecord,
+  type AuditQuery,
+} from './audit.types.js';
 
 export const AUDIT_POOL = 'AUDIT_POOL';
 
 const REDACTED = '[REDACTED]';
+
+/** payload 里已带主体时读出来（形状不对就当没有，别让脏值挡住推导）。 */
+function readPrincipalFromPayload(payload: Record<string, unknown> | undefined): AuditPrincipalRecord | undefined {
+  if (payload === undefined || payload === null) return undefined;
+  const raw = payload[AUDIT_PRINCIPAL_PAYLOAD_KEY];
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const type = value.type;
+  const id = typeof value.id === 'string' ? value.id.trim() : '';
+  if (!isAuditActorType(type) || id === '') return undefined;
+  return {
+    type,
+    id,
+    ...(typeof value.executorId === 'string' && value.executorId !== '' ? { executorId: value.executorId } : {}),
+    ...(typeof value.homeId === 'string' && value.homeId !== '' ? { homeId: value.homeId } : {}),
+  };
+}
+
+/**
+ * B29-I07：解析本次审计的主体。优先级：
+ *   1. 入参 `principal`（显式给的最可信）；
+ *   2. `payload.principal`（调用方自己已经拼好）；
+ *   3. 从 `actor` 推导（`agent:agt_x` → agent/agt_x；`platform` → system/platform；裸串 → user/裸串）。
+ */
+export function resolveAuditPrincipal(
+  input: Pick<AuditEventInput, 'actor' | 'principal' | 'payload'>,
+): AuditPrincipalRecord {
+  const explicit = input.principal;
+  if (explicit !== undefined && explicit !== null && isAuditActorType(explicit.type)) {
+    const id = typeof explicit.id === 'string' ? explicit.id.trim() : '';
+    if (id !== '') {
+      return {
+        type: explicit.type,
+        id,
+        ...(typeof explicit.executorId === 'string' && explicit.executorId !== ''
+          ? { executorId: explicit.executorId }
+          : {}),
+        ...(typeof explicit.homeId === 'string' && explicit.homeId !== ''
+          ? { homeId: explicit.homeId }
+          : {}),
+      };
+    }
+  }
+  const fromPayload = readPrincipalFromPayload(input.payload);
+  if (fromPayload !== undefined) return fromPayload;
+  return principalFromActor(input.actor);
+}
+
+/**
+ * B29-I07：actor 串。**老调用方给的 actor 一律原样保留**（改老口径会让历史行与新行对不上，
+ * 且 `query({actor})` 是精确匹配）；只有没给 actor 时才用主体推导出 `<type>:<id>`。
+ */
+export function resolveAuditActor(input: Pick<AuditEventInput, 'actor' | 'principal' | 'payload'>): string {
+  const raw = typeof input.actor === 'string' ? input.actor.trim() : '';
+  if (raw !== '') return raw;
+  return formatAuditActor(resolveAuditPrincipal(input));
+}
+
+/** 把主体并进 payload（`payload.principal` 由服务端统一落，不靠调用方记得）。 */
+export function withAuditPrincipal(
+  payload: Record<string, unknown> | undefined,
+  principal: AuditPrincipalRecord,
+): Record<string, unknown> {
+  return { ...(payload ?? {}), [AUDIT_PRINCIPAL_PAYLOAD_KEY]: principal };
+}
 
 function redactValue(value: unknown, keys: Set<string>, depth: number): unknown {
   if (depth <= 0) return '[TRUNCATED]';
@@ -80,11 +155,18 @@ export class AuditService {
     return this.config.audit.pg?.redactKeys ?? [];
   }
 
-  private buildRecord(input: AuditEventInput, ts: string): AuditEventRecord {
+  /**
+   * B29-I07：记录形状的唯一构造点（内存缓冲、PG 写入、降级缓冲、补写全走这里）。
+   * 主体推导与 `payload.principal` 落盘只在这里做一次——早前 `record()` 与 `buildRecord()`
+   * 各拼一遍，加字段时必然漏一处。
+   */
+  private buildRecord(input: AuditEventInput, ts: string, id: string): AuditEventRecord {
+    const principal = resolveAuditPrincipal(input);
+    const actor = resolveAuditActor(input);
     return {
-      id: `mem-${++this.memorySeq}`,
+      id,
       ts,
-      actor: input.actor,
+      actor,
       scope: input.scope,
       action: input.action,
       status: input.status,
@@ -93,7 +175,8 @@ export class AuditService {
       ...(input.requestId ? { requestId: input.requestId } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.latencyMs !== undefined ? { latencyMs: input.latencyMs } : {}),
-      ...(input.payload ? { payload: sanitizeAuditPayload(input.payload, this.redactKeys()) } : {}),
+      // 主体先并进去，再统一脱敏：主体里的 id 是标识不是秘密，但仍受 redactKeys 约束
+      payload: sanitizeAuditPayload(withAuditPrincipal(input.payload, principal), this.redactKeys()),
     };
   }
 
@@ -130,26 +213,13 @@ export class AuditService {
     const ts = input.ts ?? new Date().toISOString();
     if (!this.pool) {
       if (!this.memoryEnabled) return;
-      this.pushBounded(this.memoryBuffer, this.buildRecord(input, ts));
+      this.memorySeq += 1;
+      this.pushBounded(this.memoryBuffer, this.buildRecord(input, ts, `mem-${this.memorySeq}`));
       return;
     }
     try {
-      await this.insertRecord({
-        id: '',
-        ts,
-        actor: input.actor,
-        scope: input.scope,
-        action: input.action,
-        status: input.status,
-        ...(input.resourceType ? { resourceType: input.resourceType } : {}),
-        ...(input.resourceId ? { resourceId: input.resourceId } : {}),
-        ...(input.requestId ? { requestId: input.requestId } : {}),
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-        ...(input.latencyMs !== undefined ? { latencyMs: input.latencyMs } : {}),
-        ...(input.payload
-          ? { payload: sanitizeAuditPayload(input.payload, this.redactKeys()) }
-          : {}),
-      });
+      // id 由 PG 的 DEFAULT/序列负责，这里传空串只占位（`insertRecord` 不写 id 列）
+      await this.insertRecord(this.buildRecord(input, ts, ''));
       // PG 已恢复：把此前降级缓冲的事件按序补写回 PG
       if (this.degradedBuffer.length > 0) {
         await this.backfillDegraded();
@@ -162,7 +232,8 @@ export class AuditService {
         );
         return;
       }
-      this.pushBounded(this.degradedBuffer, this.buildRecord(input, ts));
+      this.memorySeq += 1;
+      this.pushBounded(this.degradedBuffer, this.buildRecord(input, ts, `mem-${this.memorySeq}`));
       this.logger.warn(
         `审计 PG 写入失败，已降级写入内存缓冲（累计失败 ${this.degradedFailures} 次，缓冲 ${this.degradedBuffer.length}/${this.memoryCapacity()}，重启前可查，PG 恢复后补写）：${String(error)}`,
       );
