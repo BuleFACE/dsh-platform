@@ -192,6 +192,55 @@ describe('ensureOrgEventsStream：建流与对齐（B29-I30）', () => {
     ).rejects.toThrow(/尝试 1 次/);
     expect(manager.calls).toEqual(['info:ORG_EVENTS']);
   });
+
+  /* ───── 真客户端形状守卫（I30 修正）：seam 必须按 `{streams:{info,add,update}}` 建 ───── */
+
+  it('真客户端形状：jetstreamManager() 返回 {streams:{info,add,update}} —— 生产分支从 .streams 取管理面', async () => {
+    const inner = fakeManager(null);
+    const seen: string[] = [];
+    // 与 nats 2.29 的 JetStreamManager 同形：流管理挂在 streams 子面，manager 顶层没有 info/add/update
+    const connection = {
+      jetstreamManager: async () => ({
+        streams: {
+          info: async (name: string) => {
+            seen.push(`info:${name}`);
+            return inner.info(name);
+          },
+          add: async (config: StreamConfig) => {
+            seen.push('add');
+            return inner.add(config);
+          },
+          update: async (name: string, config: StreamConfig) => {
+            seen.push(`update:${name}`);
+            return inner.update(name, config);
+          },
+        },
+      }),
+    };
+
+    const result = await ensureOrgEventsStream(connection);
+
+    expect(result.action).toBe('created');
+    expect(seen).toEqual([`info:${ORG_EVENTS_STREAM}`, 'add']);
+    expect(inner.lastAdded).toMatchObject({ name: 'ORG_EVENTS', subjects: ['dsh.org.>'] });
+  });
+
+  it('旧错形状守卫：manager 顶层只有 info/add/update（没有 streams）→ 明确失败，不得被当成管理面', async () => {
+    const inner = fakeManager(null);
+    const wrongShaped = {
+      jetstreamManager: async () => ({
+        info: inner.info.bind(inner),
+        add: inner.add.bind(inner),
+        update: inner.update.bind(inner),
+      }),
+    };
+
+    await expect(ensureOrgEventsStream(wrongShaped, { attempts: 1 })).rejects.toThrow(
+      /ORG_EVENTS 建流失败（尝试 1 次）/,
+    );
+    // 顶层方法一次都不该被调到：错形状必须炸在这里，而不是「碰巧能用」
+    expect(inner.calls).toEqual([]);
+  });
 });
 
 describe('mergeStreamConfig（B29-I30）', () => {
