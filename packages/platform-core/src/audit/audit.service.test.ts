@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { PlatformConfig } from '../config/config.loader.js';
 import type { PgPoolLike, PgQueryRow } from './pg-pool.js';
-import { AuditService, sanitizeAuditPayload } from './audit.service.js';
+import {
+  AuditService,
+  resolveAuditActor,
+  resolveAuditPrincipal,
+  sanitizeAuditPayload,
+} from './audit.service.js';
+import { formatAuditActor, parseAuditActor, principalFromActor } from './audit.types.js';
 
 /** 内存 fake pool：参数化条件按列名解析，覆盖审计服务用到的全部过滤/分页 */
 class FakePool implements PgPoolLike {
@@ -270,5 +276,156 @@ describe('AuditService 生产化：脱敏 / 保留清理', () => {
   it('CR-017 未启 PG（pool=null）：prune no-op 返回 0', async () => {
     const service = makeService(null);
     await expect(service.prune(30)).resolves.toBe(0);
+  });
+});
+
+describe('B29-I07 审计主体（payload.principal + actor 前缀）', () => {
+  it('formatAuditActor：type:id；空 id 退 unknown；非法 type 落 system', () => {
+    expect(formatAuditActor({ type: 'agent', id: 'agt_x' })).toBe('agent:agt_x');
+    expect(formatAuditActor({ type: 'user', id: ' u-1 ' })).toBe('user:u-1');
+    expect(formatAuditActor({ type: 'agent', id: '   ' })).toBe('agent:unknown');
+    expect(formatAuditActor({ type: 'nope' as never, id: 'x' })).toBe('system:x');
+  });
+
+  it('parseAuditActor：只认 <type>:<id>', () => {
+    expect(parseAuditActor('agent:agt_x')).toEqual({ type: 'agent', id: 'agt_x' });
+    expect(parseAuditActor('service:facade')).toEqual({ type: 'service', id: 'facade' });
+    // 老口径一律不是合法前缀串
+    expect(parseAuditActor('u-1')).toBeNull();
+    expect(parseAuditActor('platform')).toBeNull();
+    expect(parseAuditActor('user:')).toBeNull();
+    expect(parseAuditActor(':x')).toBeNull();
+    expect(parseAuditActor('nope:x')).toBeNull();
+    // id 里允许再有冒号（比如 `agent:org:agt_x` 这种带组织的 id）
+    expect(parseAuditActor('agent:org-1:agt_x')).toEqual({ type: 'agent', id: 'org-1:agt_x' });
+  });
+
+  it('principalFromActor：老 actor 兼容归一', () => {
+    expect(principalFromActor('platform')).toEqual({ type: 'system', id: 'platform' });
+    expect(principalFromActor('u-1')).toEqual({ type: 'user', id: 'u-1' });
+    expect(principalFromActor('agent:agt_x')).toEqual({ type: 'agent', id: 'agt_x' });
+    expect(principalFromActor('')).toEqual({ type: 'system', id: 'unknown' });
+    expect(principalFromActor(undefined)).toEqual({ type: 'system', id: 'unknown' });
+  });
+
+  it('resolveAuditPrincipal 优先级：入参 principal > payload.principal > actor 推导', () => {
+    const payloadPrincipal = { principal: { type: 'user', id: 'from-payload' } };
+    expect(
+      resolveAuditPrincipal({
+        principal: { type: 'agent', id: 'agt_x' },
+        actor: 'user:u-1',
+        payload: payloadPrincipal,
+      }),
+    ).toEqual({ type: 'agent', id: 'agt_x' });
+    expect(resolveAuditPrincipal({ actor: 'u-1', payload: payloadPrincipal })).toEqual({
+      type: 'user',
+      id: 'from-payload',
+    });
+    expect(resolveAuditPrincipal({ actor: 'agent:agt_x' })).toEqual({ type: 'agent', id: 'agt_x' });
+    // payload 里的脏主体不算数，回落到 actor
+    expect(resolveAuditPrincipal({ actor: 'agent:agt_x', payload: { principal: 'garbage' } })).toEqual({
+      type: 'agent',
+      id: 'agt_x',
+    });
+  });
+
+  it('resolveAuditActor：显式 actor 原样保留，缺省才由主体推导', () => {
+    expect(resolveAuditActor({ actor: ' u-1 ' })).toBe('u-1');
+    expect(resolveAuditActor({ actor: 'platform' })).toBe('platform');
+    expect(resolveAuditActor({ principal: { type: 'agent', id: 'agt_x' } })).toBe('agent:agt_x');
+    expect(resolveAuditActor({ actor: 'agent:agt_x' })).toBe('agent:agt_x');
+    expect(resolveAuditActor({})).toBe('system:unknown');
+  });
+
+  it('record 带 principal → actor=agent:agt_x，payload.principal 落库', async () => {
+    const pool = new FakePool();
+    const service = makeService(pool);
+    await service.record({
+      principal: { type: 'agent', id: 'agt_x', executorId: 'pod:butler', homeId: 'home-1' },
+      scope: 'assistant',
+      action: 'butler.wake',
+      status: 'success',
+    });
+    const stored = pool.rows[0]!;
+    expect(stored.actor).toBe('agent:agt_x');
+    expect(stored.payload).toEqual({
+      principal: { type: 'agent', id: 'agt_x', executorId: 'pod:butler', homeId: 'home-1' },
+    });
+  });
+
+  it('record 只给老 actor → actor 不变，主体从 actor 归一进 payload', async () => {
+    const pool = new FakePool();
+    const service = makeService(pool);
+    await service.record({ actor: 'u-1', scope: 'user', action: 'session.open', status: 'success' });
+    await service.record({ actor: 'platform', scope: 'platform', action: 'config.reload', status: 'success' });
+    expect(pool.rows[0]!.actor).toBe('u-1');
+    expect(pool.rows[0]!.payload).toEqual({ principal: { type: 'user', id: 'u-1' } });
+    expect(pool.rows[1]!.payload).toEqual({ principal: { type: 'system', id: 'platform' } });
+  });
+
+  it('payload 已带主体时不覆盖；入参 principal 优先且覆盖', async () => {
+    const pool = new FakePool();
+    const service = makeService(pool);
+    await service.record({
+      actor: 'agent:agt_x',
+      scope: 'assistant',
+      action: 'tool.call',
+      status: 'success',
+      payload: { tool: 'schedule.create', principal: { type: 'user', id: 'u-9' } },
+    });
+    await service.record({
+      actor: 'agent:agt_x',
+      scope: 'assistant',
+      action: 'tool.call',
+      status: 'success',
+      principal: { type: 'agent', id: 'agt_x' },
+      payload: { tool: 'schedule.create', principal: { type: 'user', id: 'u-9' } },
+    });
+    expect(pool.rows[0]!.payload).toEqual({
+      tool: 'schedule.create',
+      principal: { type: 'user', id: 'u-9' },
+    });
+    expect(pool.rows[1]!.payload).toEqual({ tool: 'schedule.create', principal: { type: 'agent', id: 'agt_x' } });
+  });
+
+  it('主体与脱敏共存：payload 里的 token 仍被脱敏，主体保留', async () => {
+    const pool = new FakePool();
+    const service = makeService(pool);
+    await service.record({
+      principal: { type: 'agent', id: 'agt_x' },
+      scope: 'assistant',
+      action: 'tool.call',
+      status: 'failure',
+      payload: { token: 'leak', nested: { apiKey: 'leak' } },
+    });
+    const stored = pool.rows[0]!.payload as Record<string, unknown>;
+    expect(stored.token).toBe('[REDACTED]');
+    expect((stored.nested as Record<string, unknown>).apiKey).toBe('[REDACTED]');
+    expect(stored.principal).toEqual({ type: 'agent', id: 'agt_x' });
+  });
+
+  it('未启 PG 的内存缓冲也带主体，query 查得到', async () => {
+    const service = makeService(null);
+    await service.record({ principal: { type: 'agent', id: 'agt_mem' }, scope: 'assistant', action: 'wake', status: 'success' });
+    const page = await service.query({ action: 'wake' });
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]!.actor).toBe('agent:agt_mem');
+    expect(page.items[0]!.payload).toEqual({ principal: { type: 'agent', id: 'agt_mem' } });
+  });
+
+  it('降级缓冲里的事件同样带主体（PG 抖动后可查、恢复后补写）', async () => {
+    const pool = new FakePool();
+    const service = makeService(pool);
+    pool.failTimes = 1;
+    await service.record({ principal: { type: 'agent', id: 'agt_d' }, scope: 'assistant', action: 'wake', status: 'success' });
+    expect(service.degradedBufferSize).toBe(1);
+    const page = await service.query({ action: 'wake' });
+    expect(page.items[0]!.actor).toBe('agent:agt_d');
+    expect(page.items[0]!.payload).toEqual({ principal: { type: 'agent', id: 'agt_d' } });
+
+    // PG 恢复后补写：一次干净写入会触发 backfill（补写在本次写入之后，故行序是新的在前）
+    await service.record({ principal: { type: 'agent', id: 'agt_d2' }, scope: 'assistant', action: 'wake', status: 'success' });
+    expect(service.degradedBufferSize).toBe(0);
+    expect(pool.rows.map((r) => r.actor)).toEqual(['agent:agt_d2', 'agent:agt_d']);
   });
 });
