@@ -46,6 +46,10 @@ function binding(overrides: Partial<SessionBinding> = {}): SessionBinding {
     sessionId: 'sess-1',
     orgId: 'org-1',
     userId: 'user-pg',
+    principalType: 'user',
+    principalId: 'user-pg',
+    executorId: 'local',
+    homeId: 'legacy',
     state: 'active',
     sourceVersion: 3,
     projectedAt: null,
@@ -215,6 +219,153 @@ describe('C7Authorizer 序4 · PG session_binding 归属回退（DP-4，严格 f
       allowed: false,
       status: 403,
       code: 'SESSION_FORBIDDEN',
+    });
+  });
+
+  it('绑定的主体类型不再被硬编码成 user：agent 会话读三元组', async () => {
+    const authorizer = new C7Authorizer(
+      platformConfig(),
+      sessionsWith(undefined),
+      repoReturning(binding({ principalType: 'agent', principalId: 'agt_1', userId: 'user-owner' })),
+    );
+    await expect(authorizer.authorize('sess-1', 'c7-secret-token')).resolves.toEqual({
+      allowed: true,
+      viewer: { orgId: 'org-1', userId: 'user-owner', principal: { type: 'agent', id: 'agt_1' } },
+    });
+  });
+});
+
+describe('C7Authorizer B29-I47 · 断言档（多组织，绑定是唯一真相源）', () => {
+  const TOKEN = 'c7-secret-token';
+
+  it('断言 org 与绑定一致 → 放行，viewer.orgId 取绑定 org', async () => {
+    const authorizer = new C7Authorizer(
+      platformConfig({ orgId: 'org-1' }),
+      sessionsWith(undefined),
+      repoReturning(binding({ orgId: 'org-b', principalType: 'agent', principalId: 'agt_9', userId: 'u-9' })),
+    );
+    await expect(authorizer.authorize('sess-1', TOKEN, { orgId: 'org-b' })).resolves.toEqual({
+      allowed: true,
+      viewer: { orgId: 'org-b', userId: 'u-9', principal: { type: 'agent', id: 'agt_9' } },
+    });
+  });
+
+  it('两组织各查各自的会话：org-a / org-b 都放行（不再有一个必 404）', async () => {
+    const rows: Record<string, SessionBinding> = {
+      'sess-a': binding({ sessionId: 'sess-a', orgId: 'org-a' }),
+      'sess-b': binding({ sessionId: 'sess-b', orgId: 'org-b' }),
+    };
+    const repo = {
+      get: async (id: string) => rows[id] ?? null,
+    } as unknown as SessionBindingRepository;
+    const authorizer = new C7Authorizer(platformConfig({ orgId: '' }), sessionsWith(undefined), repo);
+    await expect(authorizer.authorize('sess-a', TOKEN, { orgId: 'org-a' })).resolves.toMatchObject({
+      allowed: true,
+      viewer: { orgId: 'org-a' },
+    });
+    await expect(authorizer.authorize('sess-b', TOKEN, { orgId: 'org-b' })).resolves.toMatchObject({
+      allowed: true,
+      viewer: { orgId: 'org-b' },
+    });
+    // 拿 org-a 去查 org-b 的会话 → 不可见
+    await expect(authorizer.authorize('sess-b', TOKEN, { orgId: 'org-a' })).resolves.toMatchObject({
+      allowed: false,
+      status: 404,
+      code: 'SESSION_NOT_FOUND',
+    });
+  });
+
+  it('断言 org 与绑定 org 不一致 → 404（不泄露跨 org 存在性）', async () => {
+    const authorizer = new C7Authorizer(platformConfig(), sessionsWith(undefined), repoReturning(binding({ orgId: 'org-b' })));
+    await expect(authorizer.authorize('sess-1', TOKEN, { orgId: 'org-a' })).resolves.toMatchObject({
+      allowed: false,
+      status: 404,
+      code: 'SESSION_NOT_FOUND',
+    });
+  });
+
+  it('断言档下进程内句柄不能绕过绑定：绑定 org 不匹配仍 404', async () => {
+    const authorizer = new C7Authorizer(
+      platformConfig({ orgId: 'org-1' }),
+      sessionsWith({ userId: 'user-live' }),
+      repoReturning(binding({ orgId: 'org-b' })),
+    );
+    await expect(authorizer.authorize('sess-1', TOKEN, { orgId: 'org-a' })).resolves.toMatchObject({
+      allowed: false,
+      status: 404,
+    });
+  });
+
+  it('断言给出但绑定仓储休眠 → 404（不拿断言当授权依据）', async () => {
+    const authorizer = new C7Authorizer(platformConfig(), sessionsWith({ userId: 'user-live' }));
+    await expect(authorizer.authorize('sess-1', TOKEN, { orgId: 'org-1' })).resolves.toMatchObject({
+      allowed: false,
+      status: 404,
+      code: 'SESSION_NOT_FOUND',
+    });
+  });
+
+  it('断言给出但 PG 无绑定 / 抛错 → 404（fail-closed）', async () => {
+    const noRow = new C7Authorizer(platformConfig(), sessionsWith(undefined), repoReturning(null));
+    await expect(noRow.authorize('sess-1', TOKEN, { orgId: 'org-1' })).resolves.toMatchObject({
+      allowed: false,
+      status: 404,
+    });
+    const broken = new C7Authorizer(platformConfig(), sessionsWith(undefined), repoReturning(new Error('ECONNREFUSED')));
+    await expect(broken.authorize('sess-1', TOKEN, { orgId: 'org-1' })).resolves.toMatchObject({
+      allowed: false,
+      status: 404,
+    });
+  });
+
+  it.each(['terminated', 'expired'] as const)('断言档下终态绑定 %s → 404', async (state) => {
+    const authorizer = new C7Authorizer(platformConfig(), sessionsWith(undefined), repoReturning(binding({ state })));
+    await expect(authorizer.authorize('sess-1', TOKEN, { orgId: 'org-1' })).resolves.toMatchObject({
+      allowed: false,
+      status: 404,
+    });
+  });
+
+  it('断言 org 形状非法（空串/空白/含点号）→ 403', async () => {
+    const authorizer = new C7Authorizer(platformConfig(), sessionsWith(undefined), repoReturning(binding()));
+    for (const orgId of ['', '  ', 'org a', 'org.a']) {
+      await expect(authorizer.authorize('sess-1', TOKEN, { orgId })).resolves.toMatchObject({
+        allowed: false,
+        status: 403,
+        code: 'SESSION_FORBIDDEN',
+      });
+    }
+  });
+
+  it('断言主体与绑定三元组不一致 → 403；一致 → 放行', async () => {
+    const b = binding({ principalType: 'agent', principalId: 'agt_1', userId: 'u-1' });
+    const authorizer = new C7Authorizer(platformConfig(), sessionsWith(undefined), repoReturning(b));
+    await expect(
+      authorizer.authorize('sess-1', TOKEN, { orgId: 'org-1', principal: { type: 'user', id: 'agt_1' } }),
+    ).resolves.toMatchObject({ allowed: false, status: 403, code: 'SESSION_FORBIDDEN' });
+    await expect(
+      authorizer.authorize('sess-1', TOKEN, { orgId: 'org-1', principal: { type: 'user', id: 'u-1' } }),
+    ).resolves.toMatchObject({ allowed: false, status: 403, code: 'SESSION_FORBIDDEN' });
+    await expect(
+      authorizer.authorize('sess-1', TOKEN, { orgId: 'org-1', principal: { type: 'agent', id: 'agt_1' } }),
+    ).resolves.toMatchObject({ allowed: true, viewer: { principal: { type: 'agent', id: 'agt_1' } } });
+  });
+
+  it('绑定三元组不可识别（类型非法/主体 id 空）→ 403', async () => {
+    const bad = binding({ principalType: 'robot' as never, principalId: 'x' });
+    const authorizer = new C7Authorizer(platformConfig(), sessionsWith(undefined), repoReturning(bad));
+    await expect(authorizer.authorize('sess-1', TOKEN, { orgId: 'org-1' })).resolves.toMatchObject({
+      allowed: false,
+      status: 403,
+      code: 'SESSION_FORBIDDEN',
+    });
+  });
+
+  it('断言档不跳过令牌校验：错令牌仍 401', async () => {
+    const authorizer = new C7Authorizer(platformConfig(), sessionsWith(undefined), repoReturning(binding()));
+    await expect(authorizer.authorize('sess-1', 'wrong', { orgId: 'org-1' })).resolves.toMatchObject({
+      allowed: false,
+      status: 401,
     });
   });
 });
