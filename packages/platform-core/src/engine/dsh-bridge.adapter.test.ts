@@ -698,6 +698,102 @@ describe('DshBridgeAdapter 预设下推透传（20 批：dormant 缺省不传）
   });
 });
 
+describe('B29-I08 主体三元组：只落绑定，不下推桥', () => {
+  function scriptedOpen(): Promise<ScriptedBridge> {
+    return startScripted((req) =>
+      req.path === '/v1/sessions' ? { status: 200, body: { sessionId: 's-from-bridge' } } : { status: 404 },
+    );
+  }
+
+  function adapterFor(bridge: ScriptedBridge): DshBridgeAdapter {
+    return new DshBridgeAdapter(
+      {
+        baseUrl: bridge.url,
+        timeoutMs: 2000,
+        idleTimeoutMs: 100,
+        workspaceRoot: '/workspace',
+        paths: PATHS,
+      },
+      undefined,
+    );
+  }
+
+  it('agent 主体 + butler 执行器：原样回带到 handle', async () => {
+    const bridge = await scriptedOpen();
+    const handle = await adapterFor(bridge).openSession({
+      userId: 'owner-1',
+      principalType: 'agent',
+      principalId: 'butler:org-1',
+      executorId: 'butler:org-1',
+    });
+    expect(handle).toMatchObject({
+      principalType: 'agent',
+      principalId: 'butler:org-1',
+      executorId: 'butler:org-1',
+    });
+  });
+
+  it('pod / pc 执行器同样透传（逻辑 id，不是 Pod 名）', async () => {
+    const bridge = await scriptedOpen();
+    const handle = await adapterFor(bridge).openSession({
+      userId: 'u-1',
+      principalType: 'user',
+      principalId: 'u-1',
+      executorId: 'pod:233c93c7-1f00-4a4a-9a1c-2b0f0e7d6c11',
+    });
+    expect(handle.executorId).toBe('pod:233c93c7-1f00-4a4a-9a1c-2b0f0e7d6c11');
+
+    const bridge2 = await scriptedOpen();
+    const handle2 = await adapterFor(bridge2).openSession({
+      userId: 'u-1',
+      principalType: 'user',
+      principalId: 'u-1',
+      executorId: 'pc:DESKTOP-OQ4GF4D',
+    });
+    expect(handle2.executorId).toBe('pc:DESKTOP-OQ4GF4D');
+  });
+
+  it('不给三元组：handle 上不出现这三个键（dormant，既有行为不变）', async () => {
+    const bridge = await scriptedOpen();
+    const handle = await adapterFor(bridge).openSession({ userId: 'u-1' });
+    expect(handle).not.toHaveProperty('principalType');
+    expect(handle).not.toHaveProperty('principalId');
+    expect(handle).not.toHaveProperty('executorId');
+  });
+
+  it('open body 里绝不出现 principalType/principalId/executorId（桥契约不认这三个字段）', async () => {
+    const bridge = await scriptedOpen();
+    await adapterFor(bridge).openSession({
+      userId: 'owner-1',
+      principalType: 'agent',
+      principalId: 'butler:org-1',
+      executorId: 'butler:org-1',
+    });
+    const body = bridge.requests[0]?.body as Record<string, unknown>;
+    expect(body).not.toHaveProperty('principalType');
+    expect(body).not.toHaveProperty('principalId');
+    expect(body).not.toHaveProperty('executorId');
+    expect(body).not.toHaveProperty('principal');
+    // 既有字段照旧
+    expect(String(body.cwd)).toMatch(/^\/workspace\/s-/);
+    expect(typeof body.sessionId).toBe('string');
+  });
+
+  it.each<[string, Record<string, unknown>, RegExp]>([
+    ['principalType 给了但 principalId 缺', { principalType: 'agent' }, /principalId 不能为空/],
+    ['principalId 给了但 principalType 缺', { principalId: 'u-1' }, /principalType 不能为空/],
+    ['principalType 非法', { principalType: 'bot', principalId: 'x' }, /principalType 非法/],
+    ['executorId 非法（大写 local）', { executorId: 'Local' }, /executorId 非法/],
+    ['executorId 非法（未知前缀）', { executorId: 'k8s:pod-1' }, /executorId 非法/],
+  ])('%s → PROTOCOL_ERROR，且不触达桥', async (_label, patch, pattern) => {
+    const bridge = await scriptedOpen();
+    await expect(
+      adapterFor(bridge).openSession({ userId: 'u-1', ...patch } as never),
+    ).rejects.toThrow(pattern as RegExp);
+    expect(bridge.requests).toHaveLength(0);
+  });
+});
+
 describe('DshBridgeAdapter 内部令牌下发（20 批真链路缺陷回归）', () => {
   it('open / turn / close 三请求均携带 x-internal-token（桥侧 fail-closed 401 回归）', async () => {
     const bridge = await start('normal');
