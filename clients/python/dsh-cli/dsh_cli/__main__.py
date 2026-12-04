@@ -57,6 +57,24 @@ def _common_options() -> argparse.ArgumentParser:
     return common
 
 
+def _extend_subparser(subparser: argparse.ArgumentParser, command: str) -> None:
+    """让实现模块自己注册命令专属参数（`add_arguments(parser, command)` 钩子）。
+
+    这样 I53/I54 只写 `auth.py`/`chat.py`，参数面跟着实现走，入口不必回头改。
+    模块还没写时静默跳过——由 `load_runner` 统一报"尚未落地"。
+    """
+    entry = COMMANDS.get(command)
+    if entry is None:
+        return
+    try:
+        module = importlib.import_module(f"dsh_cli.{entry[0]}")
+    except ImportError:
+        return
+    hook = getattr(module, "add_arguments", None)
+    if callable(hook):
+        hook(subparser, command)
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = _common_options()
     parser = argparse.ArgumentParser(
@@ -67,10 +85,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"dsh-cli {__version__}")
     subparsers = parser.add_subparsers(dest="command", metavar="<命令>")
 
-    subparsers.add_parser("login", parents=[common], help="用门户令牌换平台令牌并保存")
-    subparsers.add_parser("logout", parents=[common], help="清除本地凭据")
-    subparsers.add_parser("whoami", parents=[common], help="打印当前组织 / 角色 / 令牌过期时间")
-    subparsers.add_parser("chat", parents=[common], help="和一个 agent 对话（SSE 流式）")
+    help_text = {
+        "login": "用门户令牌换平台令牌并保存",
+        "logout": "清除本地凭据",
+        "whoami": "打印当前组织 / 角色 / 令牌过期时间",
+        "chat": "和一个 agent 对话（SSE 流式）",
+    }
+    for command in COMMANDS:
+        subparser = subparsers.add_parser(command, parents=[common], help=help_text[command])
+        _extend_subparser(subparser, command)
 
     return parser
 
