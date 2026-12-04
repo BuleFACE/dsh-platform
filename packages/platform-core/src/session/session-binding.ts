@@ -16,6 +16,7 @@
  * - NATS KV 投影器（CAS 仅更大版本）+ 重启 PG 重建复验同在后续接线批次。
  */
 
+import { toIso } from '../common/time.js';
 import type { PrincipalType } from '@dsh/shared';
 
 /** DP-4 会话状态机取值。 */
@@ -190,8 +191,8 @@ function mapRow(row: Record<string, unknown> | undefined): SessionBinding {
     sourceVersion: Number(row.source_version),
     projectedAt:
       row.projected_at === null || row.projected_at === undefined ? null : String(row.projected_at),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: toIso(row.created_at, 'session_binding.created_at'),
+    updatedAt: toIso(row.updated_at, 'session_binding.updated_at'),
   };
 }
 

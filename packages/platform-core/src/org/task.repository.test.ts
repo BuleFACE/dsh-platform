@@ -160,7 +160,7 @@ describe('TaskRepository.get', () => {
     expect(result).toMatchObject({
       status: 'in_progress',
       assigneeType: 'human',
-      dueAt: '2026-12-05T09:00:00Z',
+      dueAt: '2026-12-05T09:00:00.000Z',
     });
   });
 
@@ -277,5 +277,27 @@ describe('DDL 防漂移闸门', () => {
     expect(TASK_DDL).toContain('due_at        TIMESTAMPTZ');
     expect(TASK_DDL).toContain('idx_task_org_status');
     expect(TASK_DDL).toContain('idx_task_due_at');
+  });
+});
+
+describe('I-timefix：时间列毫秒不丢', () => {
+  it('due_at 是 Date 时保留毫秒（ticker 到期比较不再退化成秒粒度）', async () => {
+    const pool = new FakePool().enqueue({
+      rows: [taskRow({ due_at: new Date('2026-12-04T13:12:44.369Z') })],
+    });
+    const repo = new TaskRepository(pool);
+    const task = await repo.get('tsk-1');
+    expect(task?.dueAt).toBe('2026-12-04T13:12:44.369Z');
+    expect(JSON.stringify(task)).not.toContain('GMT');
+  });
+
+  it('created_at 是 Date 时保留毫秒；due_at 为 null 仍是 null', async () => {
+    const pool = new FakePool().enqueue({
+      rows: [taskRow({ due_at: null, created_at: new Date('2026-12-04T07:12:44.403Z') })],
+    });
+    const repo = new TaskRepository(pool);
+    const task = await repo.get('tsk-1');
+    expect(task?.createdAt).toBe('2026-12-04T07:12:44.403Z');
+    expect(task?.dueAt).toBeNull();
   });
 });

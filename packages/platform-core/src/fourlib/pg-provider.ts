@@ -8,6 +8,7 @@
  * - 身份枚举 / 空值约束先在内存侧 `validateIdentity` 校验，SQL CHECK 兜底；
  * - 归属校验不在本层（provider 只按选择器存取），由 service / 端口层归属注册表断言。
  */
+import { toIso } from '../common/time.js';
 import type { FourLibResource, ResourceIdentity, ResourceInput } from './fourlib.types.js';
 import { normalizeScopeId, validateIdentity } from './fourlib.types.js';
 import type { FourLibProvider, ResourceSelector } from './provider.js';
@@ -24,8 +25,8 @@ function rowToResource(row: PgQueryRow): FourLibResource {
     ...(row.payload && typeof row.payload === 'object'
       ? { payload: row.payload as Record<string, unknown> }
       : {}),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: toIso(row.created_at, 'pg_provider.created_at'),
+    updatedAt: toIso(row.updated_at, 'pg_provider.updated_at'),
   };
 }
 

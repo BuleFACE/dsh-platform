@@ -1,3 +1,4 @@
+import { toIso } from '../common/time.js';
 import { Injectable, Logger } from '@nestjs/common';
 import type { PgPoolLike } from '../session/session-binding.js';
 
@@ -235,6 +236,6 @@ function mapEpoch(row: Record<string, unknown> | undefined): RevocationEpoch {
     agentId: String(row.agent_id),
     epoch,
     reason: String(row.reason ?? ''),
-    updatedAt: String(row.updated_at),
+    updatedAt: toIso(row.updated_at, 'revocation_epoch.updated_at'),
   };
 }

@@ -15,6 +15,7 @@
  * 不含模块装配（I28）。未接线前是纯库。
  */
 
+import { toIso } from '../common/time.js';
 import { generateUlid } from '@dsh/shared';
 import type { PgPoolLike } from '../session/session-binding.js';
 
@@ -113,8 +114,8 @@ function mapRow(row: Record<string, unknown> | undefined): Preset {
     status: row.status,
     publishedAt:
       row.published_at === null || row.published_at === undefined ? null : String(row.published_at),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: toIso(row.created_at, 'preset.created_at'),
+    updatedAt: toIso(row.updated_at, 'preset.updated_at'),
   };
 }
 

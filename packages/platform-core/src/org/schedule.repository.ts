@@ -19,6 +19,7 @@
  * 工具面（I39）、模块装配（I28）都不在这里。未接线前是纯库。
  */
 
+import { toIso } from '../common/time.js';
 import { generateUlid } from '@dsh/shared';
 import type { PgPoolLike } from '../session/session-binding.js';
 
@@ -123,7 +124,7 @@ function mapRow(row: Record<string, unknown> | undefined): Schedule {
       row.last_fired_at === null || row.last_fired_at === undefined
         ? null
         : String(row.last_fired_at),
-    createdAt: String(row.created_at),
+    createdAt: toIso(row.created_at, 'schedule.created_at'),
   };
 }
 
