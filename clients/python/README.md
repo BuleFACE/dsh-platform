@@ -72,8 +72,9 @@ dsh session close --all
 | 4 | 认证失败 | 门户令牌失效、不在任何组织、内部令牌不对 |
 | 5 | 流中断且不可续 | facade 无续传，已输出内容后断流 |
 | 6 | 远端没有这个对象 | 会话已不存在（`404 SESSION_NOT_FOUND`） |
+| 7 | 版本/状态冲突 | 409 `CONFLICT`（`org config set` 的 `If-Match` 过期；`details.current` 是最新版本）、409 `PRESET_STATE_CONFLICT`（重复 publish）、428（漏 `If-Match`） |
 
-脚本判定：`2` 改参数、`4` 重新登录、`5` 重跑命令、`6` 换对象。
+脚本判定：`2` 改参数、`4` 重新登录、`5` 重跑命令、`6` 换对象、`7` 读到当前版本后带 `--if-match <updatedAt>` 重发（`--if-match '*'` 是"我确实要覆盖、且可能在新建"的显式表态，用于该组织还没有配置行时）。
 
 ## 口径（写死，不各写一套）
 

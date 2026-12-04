@@ -9,9 +9,10 @@
  *    `secretKeyRef` 只要有一个键不在 `02`，Pod 就永远起不来——I63 加
  *    `session-pg-url` 时漏了模板，本条补上并用用例钉住。
  *
- * `PENDING_DEPLOYMENT_ENV` 是**已知缺口**：这些键的凭据已经在 02-secret.yaml 里，
- * 但 04 还没把它们挂成 env（`04` 不在 I60 白名单）。谁去补 04，就必须把对应键
- * 从这个清单删掉——用例会红着提醒他，不会静默放行。
+ * `PENDING_DEPLOYMENT_ENV` 是**已知缺口登记表**：凭据已在 02-secret.yaml 里、但 04 还没挂成
+ * env 的键必须登记在这里，用例会红着提醒"谁补 04 谁删表项"，不静默放行。
+ * **B29-I60fix 已把这张表清空**（9 个键全部挂进 04）；`REQUIRED_SECRET_ENV` 接棒，
+ * 反过来钉死"这 9 个 env 必须存在、且必须指到那把确定的 02 键"。
  */
 
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -107,11 +108,17 @@ const reachableEnvNames = new Set<string>([
 ]);
 
 /**
- * 已知缺口：凭据已在 02，但 04 还没挂 env（04 不在 I60 白名单）。
- * 补 04 的人必须从这里删掉对应项——删了用例才继续绿。
- * 值 = 该 env 该引用的 02 键名；将来补 04 的 env 条目照抄这一列即可。
+ * 已知缺口：凭据已在 02，但 04 还没挂 env。
+ * **B29-I60fix 之后为空**——9 个键都挂上了。留着这张表是因为它比注释更有用：
+ * 将来任何"先补 02、后补 04"的改动都得在这里显式登记一笔，用例红着提醒删表项。
  */
-const PENDING_DEPLOYMENT_ENV: Record<string, string> = {
+const PENDING_DEPLOYMENT_ENV: Record<string, string> = {};
+
+/**
+ * B29-I60fix 的正向闸：identity / org / events / butler 四面**必须**挂进 04，
+ * 且必须是这一把 02 键（不是随手指一个同义键）。值 = `04.env[].valueFrom.secretKeyRef.key`。
+ */
+const REQUIRED_SECRET_ENV: Record<string, string> = {
   DSH__IDENTITY__PG__URL: 'session-pg-url',
   DSH__IDENTITY__ES256_PRIVATEKEY: 'identity-es256-private-key',
   DSH__IDENTITY__ES256_PUBLICKEY: 'identity-es256-public-key',
@@ -144,6 +151,32 @@ describe('B29-I60 · 配置面键名 ↔ 部署 yaml 对账', () => {
     expect([...missing].sort(), '缺口与 PENDING_DEPLOYMENT_ENV 不一致').toEqual(
       Object.keys(PENDING_DEPLOYMENT_ENV).sort(),
     );
+  });
+
+  it('I60fix：九把敏感 env 都进了 04，且逐把指到确定的 02 键', () => {
+    const actual = new Map(pairs.map((pair) => [pair.env, pair.key]));
+    const problems = Object.entries(REQUIRED_SECRET_ENV)
+      .filter(([env, key]) => actual.get(env) !== key)
+      .map(([env, key]) => `${env}→ 期望 ${key}，实际 ${actual.get(env) ?? '未挂'}`);
+    expect(problems, `04-platform-core.yaml 缺挂或挂错键：${problems.join('；')}`).toEqual([]);
+    // 挂进去的必须全是 optional:false（缺料就 fail-fast，不做静默 dormant）
+    const optionalFalse = new Set<string>();
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+        return;
+      }
+      if (node === null || typeof node !== 'object') return;
+      const record = node as Record<string, unknown>;
+      const ref = (record.valueFrom as Record<string, unknown> | undefined)?.secretKeyRef as
+        | Record<string, unknown>
+        | undefined;
+      if (typeof record.name === 'string' && ref && ref.optional === false) optionalFalse.add(record.name);
+      for (const value of Object.values(record)) walk(value);
+    };
+    walk(deployment);
+    const relaxed = Object.keys(REQUIRED_SECRET_ENV).filter((env) => !optionalFalse.has(env));
+    expect(relaxed, `这些 env 没写 optional:false：${relaxed.join(', ')}`).toEqual([]);
   });
 
   it('待补清单里的键，凭据已在 02（不是两头都空）', () => {
