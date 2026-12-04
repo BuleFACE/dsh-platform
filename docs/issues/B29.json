@@ -7,7 +7,7 @@
   "base_branch": "batch/29",
   "base_sha": "680c093",
   "pr_target": "batch/29",
-  "merge_to_main": "deferred（不逐波合，阶段收口点一次性合，PR #31 保持 open）；第 8 波 I30fix→I43→I36→I40（10e0f1d→7d79ec2→d8e781a→e410680，PR #60–#63）；第 9 波 I61→I37→I45→I46（f9eeddf→be2fcc1→6fd25c1→8aaf3ff，PR #64–#67）；第 10 波 I21→I23→I25→I16 squash 合入（4479857 #68→fbd8278 #69→7f30995 #70→9ee8aa5 #71，CI 全 3/3；另 I41fix 时间炸弹修复 PR #72 合 c946599）；第 11 波 I11-扩 e2c8738 / I-timefix 7e4206d / I28 1b50007 / I47 8e3c948 已在本地提交、待顶层推 PR；第 11 波四条 squash 合入（I-timefix 32384da #73 → I11-扩 7fd5b30 #74 → I28 9184838 #75 → I47 01bebc4 #76，CI 全 3/3，无 red 无 rebase）；第 12 波 I14/I15/I17/I06 已派在跑（另裁 I18-挂载 补丁 0.3 人日，第 13 波与 I18 同波）；第 12 波 I14 d024ffd #77 → I15 30553e9 #78 → I17 1806757 #79 squash 合入（CI 全 3/3）；基数口径更正：01bebc4 底为 1183（非 1154）；I06 在跑，第 13 波 I18 + I18-挂载 已派",
+  "merge_to_main": "deferred（不逐波合，阶段收口点一次性合，PR #31 保持 open）；第 8 波 I30fix→I43→I36→I40（10e0f1d→7d79ec2→d8e781a→e410680，PR #60–#63）；第 9 波 I61→I37→I45→I46（f9eeddf→be2fcc1→6fd25c1→8aaf3ff，PR #64–#67）；第 10 波 I21→I23→I25→I16 squash 合入（4479857 #68→fbd8278 #69→7f30995 #70→9ee8aa5 #71，CI 全 3/3；另 I41fix 时间炸弹修复 PR #72 合 c946599）；第 11 波 I11-扩 e2c8738 / I-timefix 7e4206d / I28 1b50007 / I47 8e3c948 已在本地提交、待顶层推 PR；第 11 波四条 squash 合入（I-timefix 32384da #73 → I11-扩 7fd5b30 #74 → I28 9184838 #75 → I47 01bebc4 #76，CI 全 3/3，无 red 无 rebase）；第 12 波 I14/I15/I17/I06 已派在跑（另裁 I18-挂载 补丁 0.3 人日，第 13 波与 I18 同波）；第 12 波 I14 d024ffd #77 → I15 30553e9 #78 → I17 1806757 #79 squash 合入（CI 全 3/3）；基数口径更正：01bebc4 底为 1183（非 1154）；I06 在跑，第 13 波 I18 + I18-挂载 已派；第 15 波 I51 087c9fd → I52 8ebf092 → I53 07801fb → I54 164c1a3 本地提交（顺链切树，全量 pytest 69 passed/1 skipped），待顶层推 PR",
   "total_issues": 63,
   "total_person_days": 25.6,
   "issues": [
@@ -778,10 +778,10 @@
       "depends_on": "I50",
       "person_days": 0.5,
       "wave": 3,
-      "status": "冻结(待I50)",
-      "note": "★",
-      "branch": null,
-      "commit": null
+      "status": "已提交",
+      "note": "★ 17 用例真 HTTP；`clients/python/` 首建（pyproject 唯一入口 + README + .gitignore）",
+      "branch": "issue/29-I51",
+      "commit": "087c9fd"
     },
     {
       "id": "I52",
@@ -792,10 +792,10 @@
       "depends_on": "I51",
       "person_days": 0.4,
       "wave": 4,
-      "status": "冻结(待I50)",
-      "note": "★",
-      "branch": null,
-      "commit": null
+      "status": "已提交",
+      "note": "★ 19 用例；DPAPI 真加解密（文件不含明文令牌）+ 明文降级告警；命令表一次注册齐",
+      "branch": "issue/29-I52",
+      "commit": "8ebf092"
     },
     {
       "id": "I53",
@@ -806,10 +806,10 @@
       "depends_on": "I14",
       "person_days": 0.3,
       "wave": 5,
-      "status": "冻结(待I50)",
-      "note": "—",
-      "branch": null,
-      "commit": null
+      "status": "已提交",
+      "note": "17 用例；树自 I52 提交切（文件归属依赖包骨架）；**越白名单改 `__main__.py` +18 行**（`add_arguments` 钩子）",
+      "branch": "issue/29-I53",
+      "commit": "07801fb"
     },
     {
       "id": "I54",
@@ -820,10 +820,10 @@
       "depends_on": "I52",
       "person_days": 0.5,
       "wave": 5,
-      "status": "冻结(待I50)",
-      "note": "—",
-      "branch": null,
-      "commit": null
+      "status": "已提交",
+      "note": "16 用例；facade SSE（非 AG-UI）；思考→stderr/正文→stdout；断流仅零输出重发；退出码 5",
+      "branch": "issue/29-I54",
+      "commit": "164c1a3"
     },
     {
       "id": "I55",
