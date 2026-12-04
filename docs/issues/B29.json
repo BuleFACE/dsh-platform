@@ -1,13 +1,13 @@
 {
  "batch": "B29",
- "generated_at": "2026-12-04",
+ "generated_at": "2026-12-04T19:20:00+08:00",
  "source": "docs/reviews/B29-启动材料评审-v1.md §3（62 条）+ I63 用户追加",
  "scope_doc": "docs/aaas/15-B29-最小集落地与issue草案-v2.md",
  "base_main": "e17a629",
  "base_branch": "batch/29",
- "base_sha": "8aaf3ff",
+ "base_sha": "9ee8aa5",
  "pr_target": "batch/29",
- "merge_to_main": "deferred（不逐波合，阶段收口点一次性合，PR #31 保持 open）；第 8 波 I30fix→I43→I36→I40（10e0f1d→7d79ec2→d8e781a→e410680，PR #60–#63）；第 9 波 I61→I37→I45→I46（f9eeddf→be2fcc1→6fd25c1→8aaf3ff，PR #64–#67）",
+ "merge_to_main": "deferred（不逐波合，阶段收口点一次性合，PR #31 保持 open）；第 8 波 I30fix→I43→I36→I40（10e0f1d→7d79ec2→d8e781a→e410680，PR #60–#63）；第 9 波 I61→I37→I45→I46（f9eeddf→be2fcc1→6fd25c1→8aaf3ff，PR #64–#67）；第 10 波 I21→I23→I25→I16 squash 合入（4479857 #68→fbd8278 #69→7f30995 #70→9ee8aa5 #71，CI 全 3/3；另 I41fix 时间炸弹修复 PR #72 合 c946599）；第 11 波 I11-扩 e2c8738 / I-timefix 7e4206d / I28 1b50007 / I47 8e3c948 已在本地提交、待顶层推 PR",
  "total_issues": 63,
  "total_person_days": 25.6,
  "issues": [
@@ -158,15 +158,15 @@
    "id": "I11",
    "epic": "E2",
    "epic_name": "服务账号与令牌交换",
-   "summary": "平台自签令牌服务（ES256、kid、12h/5min 两档）",
+   "summary": "平台自签令牌服务（ES256、kid；三档 TTL user 3600 / service 1800 / agent 7200）",
    "whitelist": "`[file] packages/platform-core/src/identity/token.service.ts`",
    "depends_on": [],
    "person_days": 0.5,
    "wave": 1,
-   "status": "已提交",
-   "note": "★ 私钥只从 Secret 引用读",
+   "status": "已提交+扩档已提交",
+   "note": "★ 私钥只从 Secret 引用读；原 27 用例；B29-I11-扩 补 user 档 + 可选 scope/roles（不传不写载荷）+ tokenHasScope，+5 用例",
    "branch": "issue/29-I11",
-   "commit": "5c7e241"
+   "commit": "e2c8738"
   },
   {
    "id": "I12",
@@ -417,10 +417,10 @@
    ],
    "person_days": 0.2,
    "wave": 6,
-   "status": "待派",
-   "note": "—",
-   "branch": null,
-   "commit": null
+   "status": "已提交",
+   "note": "createOrgRuntime 纯函数唯一装配入口 + 休眠优先 + fail-closed 静态令牌；11 用例（同树 1152−11=1141）；真机 16 项 GREEN；HTTP 挂载点无 issue 认领",
+   "branch": "issue/29-I28",
+   "commit": "1b50007"
   },
   {
    "id": "I29",
@@ -705,10 +705,10 @@
    "depends_on": "I05",
    "person_days": 0.5,
    "wave": 3,
-   "status": "冻结(待I50)",
-   "note": "★ 两组织演示必做",
-   "branch": null,
-   "commit": null
+   "status": "已提交",
+   "note": "★ 两组织演示必做；断言档绑定为唯一真相源、viewer 读三元组、legacy 档不变；+13 用例（同树 1154−13=1141）；真机两组织 12 项 GREEN",
+   "branch": "issue/29-I47",
+   "commit": "8e3c948"
   },
   {
    "id": "I48",
@@ -952,6 +952,20 @@
    "note": "infra-owned；**挡 I01/I24 及后续所有 PG 类验收**；人日区间 0.3–0.5",
    "branch": "issue/29-I63",
    "commit": "09030d5"
+  },
+  {
+   "id": "I-timefix",
+   "epic": "E2",
+   "epic_name": "服务账号与令牌交换",
+   "summary": "仓储时间列丢毫秒收口（toIso 统一出口）",
+   "whitelist": "`[file] packages/platform-core/src/common/time.ts`（+8 文件 10 处替换）",
+   "depends_on": [],
+   "person_days": 0.2,
+   "wave": 11,
+   "status": "已提交",
+   "note": "用户裁定不新开 issue，挂 I-timefix；扩面 5 文件待追认；+13 用例（同树 1154−13=1141）；真机 9 项 GREEN",
+   "branch": "issue/29-timefix",
+   "commit": "7e4206d"
   }
  ]
 }
