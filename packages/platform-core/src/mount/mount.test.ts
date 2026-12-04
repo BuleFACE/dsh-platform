@@ -118,10 +118,11 @@ describe('act → Subject.typ 与 scope 翻译', () => {
     expect(actToSubjectType('root')).toBeNull();
   });
 
-  it('rw 展开成控制器认的 read + write', () => {
+  it('preset/task 的 rw 展开成 read + write；agent:rw 原样透传', () => {
     expect(toControllerScopes(['preset:rw']).sort()).toEqual(['preset:read', 'preset:write']);
     expect(toControllerScopes(['task:rw']).sort()).toEqual(['task:read', 'task:write']);
-    expect(toControllerScopes(['agent:rw']).sort()).toEqual(['agent:read', 'agent:write']);
+    // I16fix 之后 I16 内部按 8 词判定，agent:rw 不再展开
+    expect(toControllerScopes(['agent:rw'])).toEqual(['agent:rw']);
   });
 
   it('原子词原样透传、`*` 直通、不新增词', () => {
@@ -193,7 +194,7 @@ describe('authorizePlatformRequest', () => {
     expect(outcome.subject.uid).toBe('agt_1');
     expect(outcome.subject.orgId).toBe('org-a');
     expect(outcome.subject.typ).toBe('agent');
-    expect([...outcome.subject.scopes].sort()).toEqual(['agent:read', 'agent:write', 'session:read']);
+    expect([...outcome.subject.scopes].sort()).toEqual(['agent:rw', 'session:read']);
   });
 });
 
