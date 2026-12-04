@@ -1,6 +1,6 @@
 {
   "batch": "B29",
-  "generated_at": "2026-12-05T02:10:00+08:00",
+  "generated_at": "2026-12-05T03:10:00+08:00",
   "source": "docs/reviews/B29-启动材料评审-v1.md §3（62 条）+ I63 用户追加",
   "scope_doc": "docs/aaas/15-B29-最小集落地与issue草案-v2.md",
   "base_main": "e17a629",
@@ -994,6 +994,20 @@
       "note": "补丁不占 issue 号；同步端口+异步 epoch 用 AsyncLocalStorage；rw→read/write 翻译在装配侧；27 用例、全量 1290、真机 17 项 GREEN",
       "branch": "issue/29-I18-mount",
       "commit": "9694511"
+    },
+    {
+      "id": "I60fix",
+      "epic": "E9",
+      "epic_name": "收口",
+      "summary": "04 补 9 条 secretKeyRef + README 退出码 7 + --agent 走 metadata.agentPreset",
+      "whitelist": "`[file] deploy/platform-core/04-platform-core.yaml` 等 5 文件",
+      "depends_on": "I60",
+      "person_days": 0.15,
+      "wave": 17,
+      "status": "已提交",
+      "note": "顶层裁定选 (b) 单开；PENDING_DEPLOYMENT_ENV 清空改正向表；facade 透传 body.metadata 归 B30",
+      "branch": "issue/29-I60fix",
+      "commit": "333c817"
     }
   ]
 }
