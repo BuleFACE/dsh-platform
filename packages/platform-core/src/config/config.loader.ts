@@ -150,6 +150,11 @@ export interface PlatformConfig {
     warnings: string[];
   };
   c7: C7Config;
+  /** B29-I60：identity / org / butler / events 四组装配面（默认全关，见上方注释块）。 */
+  identity: IdentitySurfaceConfig;
+  org: OrgSurfaceConfig;
+  butler: ButlerSurfaceConfig;
+  events: EventsSurfaceConfig;
 }
 
 export class ConfigError extends Error {
@@ -158,6 +163,111 @@ export class ConfigError extends Error {
     this.name = 'ConfigError';
   }
 }
+
+/* ───────────────────── B29-I60：三组「装配开关」的配置面 ───────────────────── */
+/**
+ * 从 I60 起，`identity` / `org` / `butler` / `events` 四个**装配面**也进 `PlatformConfig`。
+ *
+ * 为什么现在才补：这四组的运行时（I18 / I28 / I46 / I35）当初都是**直接读 `process.env`**
+ * 的纯函数（`createIdentityRuntime` / `createOrgRuntime` / `parseButlerConfig` / `parseEventsConfig`），
+ * 谁也没进 config schema——因为那时 config.loader 不在各自白名单里。I60 是那个白名单。
+ *
+ * 这里的口径**刻意只有三件事**，不多做：
+ *   1. **写默认值**（与各面 `parseXxxConfig` 的默认值逐字相同，改一处必须改两处）；
+ *   2. **给部署 yaml 一份权威键名清单**（导出的 `*_ENV_KEYS` 常量，`deploy-keys.test.ts` 拿它当闸）；
+ *   3. **只在本面对"显式开启却缺料"时 fail-fast**（enabled=true 但缺 PG/私钥）——
+ *      默认全关，所以既有 local/test 部署的启动行为一字不变。
+ *
+ * **不在这里重算运行时**：运行时仍读 env，`PlatformConfig` 只负责"说出它读了什么"。
+ */
+export interface IdentitySurfaceConfig {
+  enabled: boolean;
+  pg: { url: string; poolMax: number };
+  es256: { kid: string; privateKey: string; publicKey: string };
+  portal: { url: string; jwtSecret: string; maxTokenAgeSeconds: number };
+  /** `DSH__IDENTITY__CLIENTSCOPES` 的白名单（服务凭据可用 scope，收敛不放大）。 */
+  clientScopes: Record<string, string[]>;
+  warnings: string[];
+}
+
+export interface OrgSurfaceConfig {
+  enabled: boolean;
+  pg: { url: string; poolMax: number };
+  /** `/v1/orgs`、`/v1/presets`、`/v1/tasks` 的静态令牌；空 = 三个控制器一律 401（fail-closed）。 */
+  token: string;
+  uid: string;
+  /** 空串 = 主体不绑组织（服务主体语义）。 */
+  orgId: string;
+  warnings: string[];
+}
+
+export interface ButlerSurfaceConfig {
+  enabled: boolean;
+  nats: { url: string };
+  ticker: { enabled: boolean; intervalMs: number };
+  limits: { maxConcurrentOrgs: number; maxWakesPerHour: number; maxWakeAttempts: number };
+  /** 空数组 = 不限制（`BUTLER_ORG_ALLOWLIST` 未配置时）。 */
+  orgAllowList: string[];
+  selfPrincipals: string[];
+  mcpServiceToken: string;
+  tickerToken: string;
+  pg: { url: string; poolMax: number };
+  warnings: string[];
+}
+
+export interface EventsSurfaceConfig {
+  enabled: boolean;
+  natsUrl: string;
+  token: string;
+  uid: string;
+  orgId: string;
+  connectTimeoutMs: number;
+  ensureStreamAttempts: number;
+  warnings: string[];
+}
+
+/**
+ * 四组装配面读的 env 键（**只读常量，不参与运行**）。
+ *
+ * 唯一用途：`deploy-keys.test.ts` 拿它和 `deploy/platform-core/01-config.yaml` / `02-secret.yaml`
+ * 逐键对账——**这是"演示当天起不来"的最后一道闸**。改运行时键名必须同时改这里和两个 yaml。
+ */
+export const IDENTITY_ENV_KEYS = [
+  'DSH__IDENTITY__ENABLED',
+  'DSH__IDENTITY__PG__URL',
+  'DSH__IDENTITY__PG__POOLMAX',
+  'DSH__IDENTITY__ES256_PRIVATEKEY',
+  'DSH__IDENTITY__ES256_PUBLICKEY',
+  'DSH__IDENTITY__ES256_KID',
+  'DSH__IDENTITY__CLIENTSCOPES',
+  'DSH__AUTH__PORTALJWTSECRET',
+  'DSH__AUTH__PORTALURL',
+  'DSH__AUTH__MAXTOKENAGESECONDS',
+] as const;
+
+export const ORG_ENV_KEYS = [
+  'DSH__ORG__ENABLED',
+  'DSH__ORG__PG__URL',
+  'DSH__ORG__PG__POOLMAX',
+  'DSH__ORG__TOKEN',
+  'DSH__ORG__UID',
+  'DSH__ORG__ORGID',
+] as const;
+
+export const BUTLER_ENV_KEYS = [
+  'BUTLER_ENABLED',
+  'BUTLER_NATS_URL',
+  'BUTLER_TICKER_ENABLED',
+  'BUTLER_TICKER_INTERVAL_MS',
+  'BUTLER_MAX_CONCURRENT_ORGS',
+  'BUTLER_MAX_WAKES_PER_HOUR',
+  'BUTLER_MAX_WAKE_ATTEMPTS',
+  'BUTLER_ORG_ALLOWLIST',
+  'BUTLER_SELF_PRINCIPALS',
+  'DSH_MCP_SERVICE_TOKEN',
+  'DSH_TICKER_TOKEN',
+] as const;
+
 
 type Plain = Record<string, unknown>;
 
@@ -240,12 +350,99 @@ function lookup(obj: unknown, key: string): unknown {
 }
 
 /** 在 base 中找与 key 规范化后同形的既有键名；找不到则原样返回 key */
-function canonicalKey(base: Plain, key: string): string {
-  const target = normalizeKey(key);
+function canonicalKey(base: Plain, key: string): string {  const target = normalizeKey(key);
   for (const k of Object.keys(base)) {
     if (normalizeKey(k) === target) return k;
   }
   return key;
+}
+
+/**
+ * 扁平表的键：把点也算进归一化里（`a.b` 与 `a_b` 是同一把钥匙）。
+ * 不这么做，env 落下的 `es256_privatekey` 与嵌套写法 `es256.privateKey` 会各查各的。
+ */
+function flatKey(path: string): string {
+  return normalizeKey(path).replace(/\./g, '');
+}
+
+/**
+ * 把一节配置压成「归一化点路径 → 值」的扁平表（B29-I60）。
+ *
+ * 为什么需要它：`applyEnvOverrides` 只按 `__` 切段，`DSH__IDENTITY__ES256_PRIVATEKEY`
+ * 落到的是**平键** `identity.es256_privatekey`，而 yaml 里写的是嵌套 `es256: {privateKey}`。
+ * 两种形状归一后其实是同一个键，用这张表读就不会出现「配了却读到空」。
+ */
+function flattenNormalized(
+  obj: unknown,
+  prefix = '',
+  out = new Map<string, unknown>(),
+): Map<string, unknown> {
+  if (!isPlainObject(obj)) return out;
+  for (const [key, value] of Object.entries(obj)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (isPlainObject(value)) {
+      flattenNormalized(value, path, out);
+      continue;
+    }
+    const normalized = flatKey(path);
+    if (!out.has(normalized)) out.set(normalized, value);
+  }
+  return out;
+}
+
+/**
+ * 扁平表取值：表里的键是「归一化点路径」，查询侧也必须同样归一，
+ * 否则 `es256.privateKey` 与 env 落下的 `es256_privatekey` 会各查各的。
+ */
+function fget(flat: Map<string, unknown>, path: string): unknown {
+  return flat.get(flatKey(path));
+}
+
+/**
+ * butler 这一组读的是 `BUTLER_*`（I46 历史口径），不归 `DSH__` 前缀管，
+ * 所以 `applyEnvOverrides` 收不到；这里补一次，让 `cfg.butler` 与运行时看到的一致。
+ */
+function absorbButlerEnv(cfg: Plain, envVars: Record<string, string | undefined>): Plain {
+  const read = (name: string): string | undefined => {
+    const raw = envVars[name];
+    return raw === undefined || raw.trim() === '' ? undefined : raw;
+  };
+  const patch: Record<string, unknown> = {};
+  const put = (target: string, name: string): void => {
+    const value = read(name);
+    if (value !== undefined) patch[target] = value;
+  };
+  put('enabled', 'BUTLER_ENABLED');
+  put('nats.url', 'BUTLER_NATS_URL');
+  put('ticker.enabled', 'BUTLER_TICKER_ENABLED');
+  put('ticker.intervalMs', 'BUTLER_TICKER_INTERVAL_MS');
+  put('limits.maxConcurrentOrgs', 'BUTLER_MAX_CONCURRENT_ORGS');
+  put('limits.maxWakesPerHour', 'BUTLER_MAX_WAKES_PER_HOUR');
+  put('limits.maxWakeAttempts', 'BUTLER_MAX_WAKE_ATTEMPTS');
+  put('orgAllowList', 'BUTLER_ORG_ALLOWLIST');
+  put('selfPrincipals', 'BUTLER_SELF_PRINCIPALS');
+  put('mcpServiceToken', 'DSH_MCP_SERVICE_TOKEN');
+  put('tickerToken', 'DSH_TICKER_TOKEN');
+  // 与 `parseButlerConfig` 一致：butler 的库就是会话库
+  const sessionPgUrl = read('DSH__SESSION__PG__URL');
+  if (sessionPgUrl !== undefined) patch['pg.url'] = sessionPgUrl;
+
+  const merged: Plain = { ...(isPlainObject(cfg.butler) ? cfg.butler : {}) };
+  for (const [path, value] of Object.entries(patch)) {
+    const segments = path.split('.');
+    let cursor: Plain = merged;
+    segments.forEach((segment, index) => {
+      if (index === segments.length - 1) {
+        // yaml 里显式写了的非空值优先，env 只补缺
+        const current = cursor[segment];
+        if (current === undefined || current === null || current === '') cursor[segment] = value;
+        return;
+      }
+      if (!isPlainObject(cursor[segment])) cursor[segment] = {};
+      cursor = cursor[segment] as Plain;
+    });
+  }
+  return { ...cfg, butler: merged };
 }
 
 /** 深合并：overlay 覆盖 base，数组整体替换（不做逐项合并，避免配置语义歧义）；键名规范化后归并 */
@@ -324,6 +521,8 @@ export function loadConfig(options: LoadConfigOptions): PlatformConfig {
   }
 
   merged = applyEnvOverrides(merged, options.envVars ?? {}) as Plain;
+  // `BUTLER_*` 不在 `DSH__` 前缀下，`applyEnvOverrides` 收不到，单独补（B29-I60）
+  merged = absorbButlerEnv(merged, options.envVars ?? {});
   merged.app = { ...(isPlainObject(merged.app) ? merged.app : {}), env: options.env };
 
   return validate(merged);
@@ -653,6 +852,186 @@ function validate(cfg: Plain): PlatformConfig {
     );
   }
 
+  // ================= B29-I60：四组装配面的配置面（默认全关） =================
+  //
+  // 读法统一走 `flattenNormalized`：yaml 里写嵌套（`es256: {privateKey}`）与 env 覆盖
+  // 留下的"单下划线平键"（`DSH__IDENTITY__ES256_PRIVATEKEY` → `identity.es256_privatekey`）
+  // 归一后是同一个键。不这么做就会踩「yaml 有值但 loader 读不到」的假空值，
+  // 进而触发下面 enabled=true 的 fail-fast，把好好一个 Pod 拒在启动门口。
+  const identityFlat = flattenNormalized(cfg.identity, 'identity');
+  const orgFlat = flattenNormalized(cfg.org, 'org');
+  const butlerFlat = flattenNormalized(cfg.butler, 'butler');
+  const eventsFlat = flattenNormalized(cfg.events, 'events');
+
+  // ---- identity（I18 装配；缺 PG 或 ES256 私钥时该面 dormant，不拒启动）----
+  //
+  // 门户三件套的**权威 env 是 `DSH__AUTH__*`**（I13/I14 就是这么读的），
+  // 所以这里先认 `identity.portal.*`，再回落 `auth.*`——两处都写时前者优先。
+  const identityRaw = isPlainObject(cfg.identity) ? cfg.identity : {};
+  const authFlat = flattenNormalized(cfg.auth, 'auth');
+  const identityEnabled = Boolean(fget(identityFlat, 'identity.enabled') ?? false);
+  const identityPgUrl = String(fget(identityFlat, 'identity.pg.url') ?? '');
+  const identityPgPoolMax = positiveInt(
+    fget(identityFlat, 'identity.pg.poolMax'),
+    5,
+    'identity.pg.poolMax',
+  );
+  const identityKid = String(fget(identityFlat, 'identity.es256.kid') ?? 'dsh-1');
+  const identityPrivateKey = String(fget(identityFlat, 'identity.es256.privateKey') ?? '');
+  const identityPublicKey = String(fget(identityFlat, 'identity.es256.publicKey') ?? '');
+  const identityPortalUrl = String(
+    fget(identityFlat, 'identity.portal.url') ??
+      fget(authFlat, 'auth.portalUrl') ??
+      'http://portal.dsh23.svc.cluster.local:3080',
+  );
+  const identityPortalSecret = String(
+    fget(identityFlat, 'identity.portal.jwtSecret') ?? fget(authFlat, 'auth.portalJwtSecret') ?? '',
+  );
+  const identityMaxTokenAgeSeconds = positiveInt(
+    fget(identityFlat, 'identity.portal.maxTokenAgeSeconds') ?? fget(authFlat, 'auth.maxTokenAgeSeconds'),
+    300,
+    'identity.portal.maxTokenAgeSeconds',
+  );
+  const identityClientScopesRaw =
+    lookup(identityRaw, 'clientScopes') ?? fget(identityFlat, 'identity.clientScopes');
+  const identityClientScopes: Record<string, string[]> = {};
+  const absorbScopes = (source: unknown): void => {
+    for (const [clientId, scopes] of Object.entries(source as Record<string, unknown>)) {
+      if (!Array.isArray(scopes) || scopes.some((scope) => typeof scope !== 'string')) {
+        throw new ConfigError(`identity.clientScopes.${clientId} 必须是字符串数组`);
+      }
+      identityClientScopes[clientId] = [...(scopes as string[])];
+    }
+  };
+  if (typeof identityClientScopesRaw === 'string' && identityClientScopesRaw.trim() !== '') {
+    let parsedScopes: unknown;
+    try {
+      parsedScopes = JSON.parse(identityClientScopesRaw);
+    } catch (error) {
+      throw new ConfigError(`identity.clientScopes 不是合法 JSON：${String(error)}`);
+    }
+    if (!isPlainObject(parsedScopes)) {
+      throw new ConfigError('identity.clientScopes 必须是对象（{"<clientId>":["event:write"]}）');
+    }
+    absorbScopes(parsedScopes);
+  } else if (isPlainObject(identityClientScopesRaw)) {
+    absorbScopes(identityClientScopesRaw);
+  }
+  const identityWarnings: string[] = [];
+  if (identityEnabled && !identityPgUrl.trim()) {
+    throw new ConfigError('identity.enabled=true 但 identity.pg.url 为空（DSH__IDENTITY__PG__URL）');
+  }
+  if (identityEnabled && !identityPrivateKey.trim()) {
+    throw new ConfigError(
+      'identity.enabled=true 但 identity.es256.privateKey 为空（DSH__IDENTITY__ES256_PRIVATEKEY）',
+    );
+  }
+  if (identityEnabled && !identityPortalSecret.trim()) {
+    identityWarnings.push(
+      'identity.portal.jwtSecret 为空：/v1/auth/exchange 会 dormant（门户令牌换不出平台令牌）',
+    );
+  }
+
+  // ---- org（I28 装配；缺 PG 则该面 dormant，三个控制器不挂）----
+  const orgEnabled = Boolean(fget(orgFlat, 'org.enabled') ?? false);
+  const orgPgUrl = String(fget(orgFlat, 'org.pg.url') ?? '');
+  const orgPgPoolMax = positiveInt(fget(orgFlat, 'org.pg.poolMax'), 5, 'org.pg.poolMax');
+  const orgToken = String(fget(orgFlat, 'org.token') ?? '');
+  const orgUid = String(fget(orgFlat, 'org.uid') ?? 'u-org-admin');
+  const orgOrgId = String(fget(orgFlat, 'org.orgId') ?? '');
+  const orgWarnings: string[] = [];
+  if (orgEnabled && !orgPgUrl.trim()) {
+    throw new ConfigError('org.enabled=true 但 org.pg.url 为空（DSH__ORG__PG__URL）');
+  }
+  if (orgEnabled && !orgToken) {
+    orgWarnings.push('org.token 为空：/v1/orgs、/v1/presets、/v1/tasks 一律 401（fail-closed）');
+  }
+  if (orgEnabled && !orgOrgId) {
+    orgWarnings.push('org.orgId 为空：组织主体不绑定组织，跨组织请求不做 403 拦截（仅演示期）');
+  }
+
+  // ---- butler（I46；与 `parseButlerConfig` 的默认值逐字相同）----
+  // 注意这一组是 `BUTLER_*` 前缀（不是 DSH__），`applyEnvOverrides` 不收；
+  // `loadConfig` 里用 `absorbButlerEnv` 把它们先写进 cfg.butler，这里才读得到。
+  const butlerEnabled = Boolean(fget(butlerFlat, 'butler.enabled') ?? false);
+  const butlerNatsUrl = String(fget(butlerFlat, 'butler.nats.url') ?? 'nats://127.0.0.1:4222');
+  const butlerTickerEnabled = Boolean(fget(butlerFlat, 'butler.ticker.enabled') ?? true);
+  const butlerTickerIntervalMs = positiveInt(
+    fget(butlerFlat, 'butler.ticker.intervalMs'),
+    15_000,
+    'butler.ticker.intervalMs',
+  );
+  if (butlerTickerIntervalMs < 1_000) {
+    throw new ConfigError(`butler.ticker.intervalMs 非法：${butlerTickerIntervalMs}（下限 1000，低于即忙轮询）`);
+  }
+  const butlerMaxConcurrentOrgs = positiveInt(
+    fget(butlerFlat, 'butler.limits.maxConcurrentOrgs'),
+    4,
+    'butler.limits.maxConcurrentOrgs',
+  );
+  const butlerMaxWakesPerHour = positiveInt(
+    fget(butlerFlat, 'butler.limits.maxWakesPerHour'),
+    20,
+    'butler.limits.maxWakesPerHour',
+  );
+  const butlerMaxWakeAttempts = positiveInt(
+    fget(butlerFlat, 'butler.limits.maxWakeAttempts'),
+    5,
+    'butler.limits.maxWakeAttempts',
+  );
+  const butlerOrgAllowList = stringListAllowingEmpty(
+    fget(butlerFlat, 'butler.orgAllowList'),
+    [],
+    'butler.orgAllowList',
+  );
+  const butlerSelfPrincipals = stringListAllowingEmpty(
+    fget(butlerFlat, 'butler.selfPrincipals'),
+    [],
+    'butler.selfPrincipals',
+  );
+  const butlerMcpServiceToken = String(fget(butlerFlat, 'butler.mcpServiceToken') ?? '');
+  const butlerTickerToken = String(fget(butlerFlat, 'butler.tickerToken') ?? '');
+  const butlerPgUrl = String(fget(butlerFlat, 'butler.pg.url') ?? '');
+  const butlerPgPoolMax = positiveInt(fget(butlerFlat, 'butler.pg.poolMax'), 5, 'butler.pg.poolMax');
+  const butlerWarnings: string[] = [];
+  if (butlerEnabled && !butlerPgUrl.trim()) {
+    throw new ConfigError('butler.enabled=true 但 butler.pg.url 为空（DSH__SESSION__PG__URL）');
+  }
+  if (butlerEnabled && !butlerTickerToken) {
+    butlerWarnings.push('/v1/ticker/fire 令牌为空（DSH_TICKER_TOKEN）：手动触发一律 401');
+  }
+  if (butlerEnabled && !butlerMcpServiceToken) {
+    butlerWarnings.push('/mcp 服务令牌为空（DSH_MCP_SERVICE_TOKEN）：工具面一律 401');
+  }
+
+  // ---- events（I35 装配；缺省 **开**——它是演示唯一的人工注入入口）----
+  const eventsEnabled = Boolean(fget(eventsFlat, 'events.enabled') ?? true);
+  const eventsNatsUrl = String(fget(eventsFlat, 'events.nats.url') ?? '');
+  const eventsToken = String(fget(eventsFlat, 'events.token') ?? '');
+  const eventsUid = String(fget(eventsFlat, 'events.uid') ?? 'u-events-writer');
+  const eventsOrgId = String(fget(eventsFlat, 'events.orgId') ?? '');
+  const eventsConnectTimeoutMs = positiveInt(
+    fget(eventsFlat, 'events.connectTimeoutMs'),
+    10_000,
+    'events.connectTimeoutMs',
+  );
+  const eventsEnsureStreamAttempts = positiveInt(
+    fget(eventsFlat, 'events.ensureStreamAttempts'),
+    3,
+    'events.ensureStreamAttempts',
+  );
+  const eventsWarnings: string[] = [];
+  if (eventsEnabled && !eventsToken) {
+    eventsWarnings.push(
+      '/v1/events 令牌为空（DSH__EVENTS__TOKEN）：注入端点一律 401——演示时这就是"事件发不出去"',
+    );
+  }
+  if (eventsEnabled && !eventsNatsUrl.trim()) {
+    eventsWarnings.push(
+      'events.nats.url 为空：运行时按 DSH__EVENTS__NATS__URL → BUTLER_NATS_URL → DSH__C7__NATS__URL → DSH__NATS__URL 回落，全空才用 127.0.0.1:4222',
+    );
+  }
+
   return {
     app: { name: String(pick(cfg.app, 'name', 'dsh-platform')), env: String(pick(cfg.app, 'env', 'base')) },
     server: {
@@ -789,6 +1168,52 @@ function validate(cfg: Plain): PlatformConfig {
       allowedToolNames: c7AllowedToolNames,
       allowedArgumentKeys: c7AllowedArgumentKeys,
       warnings: c7Warnings,
+    },
+    identity: {
+      enabled: identityEnabled,
+      pg: { url: identityPgUrl, poolMax: identityPgPoolMax },
+      es256: { kid: identityKid, privateKey: identityPrivateKey, publicKey: identityPublicKey },
+      portal: {
+        url: identityPortalUrl,
+        jwtSecret: identityPortalSecret,
+        maxTokenAgeSeconds: identityMaxTokenAgeSeconds,
+      },
+      clientScopes: identityClientScopes,
+      warnings: identityWarnings,
+    },
+    org: {
+      enabled: orgEnabled,
+      pg: { url: orgPgUrl, poolMax: orgPgPoolMax },
+      token: orgToken,
+      uid: orgUid,
+      orgId: orgOrgId,
+      warnings: orgWarnings,
+    },
+    butler: {
+      enabled: butlerEnabled,
+      nats: { url: butlerNatsUrl },
+      ticker: { enabled: butlerTickerEnabled, intervalMs: butlerTickerIntervalMs },
+      limits: {
+        maxConcurrentOrgs: butlerMaxConcurrentOrgs,
+        maxWakesPerHour: butlerMaxWakesPerHour,
+        maxWakeAttempts: butlerMaxWakeAttempts,
+      },
+      orgAllowList: butlerOrgAllowList,
+      selfPrincipals: butlerSelfPrincipals,
+      mcpServiceToken: butlerMcpServiceToken,
+      tickerToken: butlerTickerToken,
+      pg: { url: butlerPgUrl, poolMax: butlerPgPoolMax },
+      warnings: butlerWarnings,
+    },
+    events: {
+      enabled: eventsEnabled,
+      natsUrl: eventsNatsUrl,
+      token: eventsToken,
+      uid: eventsUid,
+      orgId: eventsOrgId,
+      connectTimeoutMs: eventsConnectTimeoutMs,
+      ensureStreamAttempts: eventsEnsureStreamAttempts,
+      warnings: eventsWarnings,
     },
   };
 }
