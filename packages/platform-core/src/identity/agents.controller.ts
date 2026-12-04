@@ -284,6 +284,8 @@ export class AgentController {
 
   constructor(private readonly options: AgentControllerOptions) {
     this.maxBodyBytes = options.maxBodyBytes ?? AGENT_MAX_BODY_BYTES;
+    // 词表闸门：装配期就炸，别等到某个请求 403 得莫名其妙
+    assertAgentScopeInVocabulary();
   }
 
   async handleHttp(request: AgentHttpRequest): Promise<AgentHttpResponse> {
@@ -305,8 +307,8 @@ export class AgentController {
   }
 
   private async handleCreate(request: AgentHttpRequest, subject: AgentSubject): Promise<AgentHttpResponse> {
-    if (!hasScope(subject, 'agent:write')) {
-      return agentError(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 agent:write');
+    if (!hasAgentScope(subject)) {
+      return agentError(403, 'TOKEN_SCOPE_MISMATCH', `令牌 scope 不覆盖 ${AGENT_SCOPE}`);
     }
     const raw = request.body ?? '';
     if (Buffer.byteLength(raw, 'utf8') > this.maxBodyBytes) {
@@ -344,8 +346,8 @@ export class AgentController {
   }
 
   private async handleList(request: AgentHttpRequest, subject: AgentSubject): Promise<AgentHttpResponse> {
-    if (!hasScope(subject, 'agent:read')) {
-      return agentError(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 agent:read');
+    if (!hasAgentScope(subject)) {
+      return agentError(403, 'TOKEN_SCOPE_MISMATCH', `令牌 scope 不覆盖 ${AGENT_SCOPE}`);
     }
     const rawQuery = request.path.includes('?') ? request.path.slice(request.path.indexOf('?') + 1) : '';
     const parsed = parseAgentListQuery(rawQuery);
@@ -396,6 +398,43 @@ export class AgentController {
       // 观测自爆不拖垮响应
     }
   }
+}
+
+/**
+ * 8 词定稿（第 12 波裁定 2，铁律）。**`/v1/agents` 只用 `agent:rw` 这一个词**：
+ * `POST` 与 `GET` 都判它，`rw` 本身就是读写超集，不需要再造 `agent:read`/`agent:write`。
+ *
+ * 这道闸门的意义（`I16fix` 的由来）：I16 初版判的是 `agent:read`/`agent:write`——那是词表外的
+ * 第 9、第 10 个词。当时的绕法是装配侧把 `agent:rw` 翻译成两个词喂进来，等于让"代码里的第 9 个词"
+ * 继续存在。现在翻译已撤，判定直接落在定稿词上；下面 `AGENT_SCOPE_VOCABULARY` 是**字面量闸门**，
+ * 装配期自检 + 用例双重盯住：本文件出现词表外的词，测试就红。
+ */
+export const AGENT_SCOPE = 'agent:rw';
+
+/** 第 12 波裁定的 8 词（逐字照抄，唯一权威；改它必须改契约）。 */
+export const AGENT_SCOPE_VOCABULARY = [
+  'org:read',
+  'org:write',
+  'preset:rw',
+  'task:rw',
+  'agent:rw',
+  'event:write',
+  'session:read',
+  'ticker:fire',
+] as const;
+
+/**
+ * 装配期自检：`/v1/agents` 认的词必须在 8 词定稿内。**抛错而不是打日志**——
+ * 词表漂移是契约级缺陷，宁可起不来也别带着第 9 个词上线。
+ */
+export function assertAgentScopeInVocabulary(): void {
+  if (!(AGENT_SCOPE_VOCABULARY as readonly string[]).includes(AGENT_SCOPE)) {
+    throw new Error(`agents 端点用了词表外的 scope：${AGENT_SCOPE}（8 词定稿只许 ${AGENT_SCOPE_VOCABULARY.join('/')}）`);
+  }
+}
+
+function hasAgentScope(subject: AgentSubject): boolean {
+  return hasScope(subject, AGENT_SCOPE);
 }
 
 function hasScope(subject: AgentSubject, scope: string): boolean {

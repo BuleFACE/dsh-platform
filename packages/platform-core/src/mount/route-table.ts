@@ -86,22 +86,20 @@ export function actToSubjectType(act: string): 'user' | 'service' | 'agent' | nu
  *
  *   preset:rw → preset:read + preset:write
  *   task:rw   → task:read   + task:write
- *   agent:rw  → agent:read  + agent:write
+ *   agent:rw  → agent:rw（I16fix 之后 I16 内部已按 8 词判定，原样透传）
  *
  * `*` 通配直通（控制器 `hasScope` 认 `*`）。其余词原样透传。
  */
 export function toControllerScopes(scope: readonly string[]): string[] {
   if (scope.includes('*')) return ['*'];
   const out: string[] = [];
-  const rw = new Set(['preset:rw', 'task:rw', 'agent:rw']);
   const pairs: Array<[string, string, string]> = [
     ['preset:rw', 'preset:read', 'preset:write'],
     ['task:rw', 'task:read', 'task:write'],
-    ['agent:rw', 'agent:read', 'agent:write'],
   ];
   for (const word of scope) {
     // `rw` 是超集，控制器不认这个词：展开成 read + write，原词丢掉（免得第 9 个词被记进主体）
-    if (rw.has(word)) continue;
+    if (pairs.some(([rw]) => rw === word)) continue;
     out.push(word);
   }
   for (const [word, read, write] of pairs) {
