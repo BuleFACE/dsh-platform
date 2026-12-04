@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { isUlid } from '@dsh/shared';
 import {
   CLOCK_SKEW_SECONDS,
+  MAX_CLAIM_ITEM_LENGTH,
+  MAX_CLAIM_LIST_ITEMS,
   TOKEN_ENV_KEYS,
   TOKEN_SERVICE,
   TOKEN_TTL_SECONDS,
@@ -11,6 +13,7 @@ import {
   generateEs256KeyPair,
   isTokenActorType,
   isTokenTier,
+  tokenHasScope,
   tokenServiceFromEnv,
   type TokenErrorCode,
 } from './token.service.js';
@@ -70,16 +73,19 @@ function decodeSegment(segment: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(segment, 'base64url').toString('utf8')) as Record<string, unknown>;
 }
 
-describe('两档 TTL 与常量口径', () => {
-  it('agent = 43200s（12h）、service = 300s（5min）', () => {
-    expect(TOKEN_TTL_SECONDS.agent).toBe(43200);
-    expect(TOKEN_TTL_SECONDS.service).toBe(300);
+describe('三档 TTL 与常量口径', () => {
+  it('user = 3600s（1h）、service = 1800s（30min）、agent = 7200s（2h）', () => {
+    expect(TOKEN_TTL_SECONDS.user).toBe(3600);
+    expect(TOKEN_TTL_SECONDS.service).toBe(1800);
+    expect(TOKEN_TTL_SECONDS.agent).toBe(7200);
   });
 
-  it('tier / actorType 只认两档两型', () => {
+  it('tier / actorType 认三档三型，其余一律不认', () => {
     expect(isTokenTier('agent')).toBe(true);
-    expect(isTokenTier('user')).toBe(false);
+    expect(isTokenTier('user')).toBe(true);
+    expect(isTokenTier('bot')).toBe(false);
     expect(isTokenActorType('service')).toBe(true);
+    expect(isTokenActorType('user')).toBe(true);
     expect(isTokenActorType(null)).toBe(false);
   });
 
@@ -91,7 +97,7 @@ describe('两档 TTL 与常量口径', () => {
 });
 
 describe('签发：claims 与头', () => {
-  it('agent 令牌：三段时间、ES256/typ/kid、exp−iat=43200、jti 为 tok_+ULID', () => {
+  it('agent 令牌：三段时间、ES256/typ/kid、exp−iat=7200、jti 为 tok_+ULID', () => {
     const clock = fixedClock();
     const service = makeService({ now: clock.now });
     const issued = service.issue({ subject: 'agt_01HX', orgId: 'org-1', actorType: 'agent' });
@@ -112,20 +118,30 @@ describe('签发：claims 与头', () => {
     expect(payload.org).toBe('org-1');
     expect(payload.act).toBe('agent');
     expect(payload.epoch).toBe(0);
-    expect(Number(payload.exp) - Number(payload.iat)).toBe(43200);
+    expect(Number(payload.exp) - Number(payload.iat)).toBe(7200);
 
     expect(issued.tier).toBe('agent');
-    expect(issued.expiresAt).toBe(new Date((1_800_000_000 + 43200) * 1000).toISOString());
+    expect(issued.expiresAt).toBe(new Date((1_800_000_000 + 7200) * 1000).toISOString());
     expect(issued.tokenId.startsWith('tok_')).toBe(true);
     expect(isUlid(issued.tokenId.slice(4))).toBe(true);
   });
 
-  it('service 令牌 TTL 走 300s 档', () => {
+  it('service 令牌 TTL 走 1800s 档', () => {
     const service = makeService();
     const issued = service.issue({ subject: 'svc_abc', orgId: 'org-1', actorType: 'service' });
     expect(issued.tier).toBe('service');
     const payload = decodeSegment(issued.token.split('.')[1]);
-    expect(Number(payload.exp) - Number(payload.iat)).toBe(300);
+    expect(Number(payload.exp) - Number(payload.iat)).toBe(1800);
+  });
+
+  it('user 令牌 TTL 走 3600s 档（I14 换发的用户令牌靠这一档）', () => {
+    const service = makeService();
+    const issued = service.issue({ subject: 'u-1234', orgId: 'org-1', actorType: 'user' });
+    expect(issued.tier).toBe('user');
+    const payload = decodeSegment(issued.token.split('.')[1]);
+    expect(Number(payload.exp) - Number(payload.iat)).toBe(3600);
+    expect(payload.act).toBe('user');
+    expect(service.verify(issued.token).actorType).toBe('user');
   });
 
   it('epoch 透传；两次签发的 jti 不同', () => {
@@ -168,7 +184,9 @@ describe('验签：正常路径', () => {
     expect(verified.actorType).toBe('agent');
     expect(verified.epoch).toBe(3);
     expect(verified.tokenId).toBe(issued.tokenId);
-    expect(verified.expiresAt).toBe(1_800_000_000 + 43200);
+    expect(verified.expiresAt).toBe(1_800_000_000 + 7200);
+    expect(verified.scope).toEqual([]);
+    expect(verified.roles).toEqual([]);
     expect(verified.fingerprint).toMatch(/^[0-9a-f]{16}$/);
     expect(verified.fingerprint).toBe(service.verify(issued.token).fingerprint);
     expect(verified.fingerprint.length).toBeLessThan(issued.token.length);
@@ -185,6 +203,73 @@ describe('验签：正常路径', () => {
     const issued = oldService.issue({ subject: 'agt_1', orgId: 'org-1', actorType: 'agent' });
     const newService = makeService({ kid: 'k-new' });
     expectTokenError(() => newService.verify(issued.token), 'unknown-kid');
+  });
+});
+
+describe('可选 claim：scope / roles（契约 v1.1.0 §2.2）', () => {
+  it('scope/roles 原样透传，顺序与重复都保留（不 trim、不去重、不排序）', () => {
+    const service = makeService();
+    const issued = service.issue({
+      subject: 'u-1',
+      orgId: 'org-1',
+      actorType: 'user',
+      scope: ['task:rw', 'agent:read'],
+      roles: ['owner', 'member'],
+    });
+    const payload = decodeSegment(issued.token.split('.')[1]);
+    expect(payload.scope).toEqual(['task:rw', 'agent:read']);
+    expect(payload.roles).toEqual(['owner', 'member']);
+    const verified = service.verify(issued.token);
+    expect(verified.scope).toEqual(['task:rw', 'agent:read']);
+    expect(verified.roles).toEqual(['owner', 'member']);
+  });
+
+  it('【守卫】不传 scope 时不臆造：载荷里没有 scope 键，验签得到空数组', () => {
+    const service = makeService();
+    const issued = service.issue({ subject: 'u-1', orgId: 'org-1', actorType: 'user' });
+    const payload = decodeSegment(issued.token.split('.')[1]);
+    expect('scope' in payload).toBe(false);
+    expect('roles' in payload).toBe(false);
+    expect(service.verify(issued.token).scope).toEqual([]);
+    // 无 scope 的令牌对任何范围判定都为 false —— 守卫据此回 403 FORBIDDEN_POLICY
+    expect(tokenHasScope(service.verify(issued.token), 'task:rw')).toBe(false);
+  });
+
+  it('【守卫】roles 不参与鉴权：只有 roles 没有 scope 的令牌过不了范围判定', () => {
+    const service = makeService();
+    const issued = service.issue({
+      subject: 'u-1',
+      orgId: 'org-1',
+      actorType: 'user',
+      roles: ['owner', 'admin'],
+    });
+    const verified = service.verify(issued.token);
+    expect(verified.roles).toEqual(['owner', 'admin']);
+    expect(tokenHasScope(verified, 'task:rw')).toBe(false);
+    // 反过来：scope 里有就过，跟 roles 无关
+    const withScope = service.verify(
+      service.issue({ subject: 'u-1', orgId: 'org-1', actorType: 'user', scope: ['task:rw'] }).token,
+    );
+    expect(tokenHasScope(withScope, 'task:rw')).toBe(true);
+    expect(tokenHasScope(withScope, 'agent:write')).toBe(false);
+    expect(tokenHasScope(withScope, '')).toBe(false);
+  });
+
+  it('scope/roles 形态非法 → bad-claims（非数组 / 空数组 / 空项 / 超限）', () => {
+    const service = makeService();
+    const base = { subject: 'u-1', orgId: 'org-1', actorType: 'user' as const };
+    expectTokenError(() => service.issue({ ...base, scope: 'task:rw' as unknown as string[] }), 'bad-claims');
+    expectTokenError(() => service.issue({ ...base, scope: [] }), 'bad-claims');
+    expectTokenError(() => service.issue({ ...base, scope: [''] }), 'bad-claims');
+    expectTokenError(() => service.issue({ ...base, roles: [1] as unknown as string[] }), 'bad-claims');
+    expectTokenError(
+      () => service.issue({ ...base, scope: Array.from({ length: MAX_CLAIM_LIST_ITEMS + 1 }, (_, i) => `s:${String(i)}`) }),
+      'bad-claims',
+    );
+    expectTokenError(
+      () => service.issue({ ...base, scope: ['x'.repeat(MAX_CLAIM_ITEM_LENGTH + 1)] }),
+      'bad-claims',
+    );
   });
 });
 
