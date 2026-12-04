@@ -10,6 +10,7 @@
  *   `wouldCreateCycle` 用递归 CTE 走祖先链，拦 A→B→A 这类多级环（DDL 只拦一级自环）。
  */
 
+import { toIso } from '../common/time.js';
 import type { PgPoolLike } from '../session/session-binding.js';
 
 /** 成员角色：与 `org_membership.role`（`owner|admin|member`）同一套，避免两张表各说一套。 */
@@ -117,8 +118,8 @@ function mapRow(row: Record<string, unknown> | undefined): OrgConfig {
     members,
     subscriptions: (row.subscriptions as string[] | null) ?? [],
     schedules: (row.schedules as string[] | null) ?? [],
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
+    createdAt: toIso(row.created_at, 'org_config.created_at'),
+    updatedAt: toIso(row.updated_at, 'org_config.updated_at'),
   };
 }
 

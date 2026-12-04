@@ -294,7 +294,7 @@ describe('issueCredential', () => {
       agentId: 'agt_01HXYZ00000000000000000000',
       status: 'active',
       expiresAt: null,
-      createdAt: '2026-12-04T01:00:00Z',
+      createdAt: '2026-12-04T01:00:00.000Z',
     });
     expect(JSON.stringify(credential)).not.toContain('secret');
 
@@ -493,5 +493,37 @@ describe('verifyCredential：换令牌路径', () => {
     const repo = new IdentityRepository(pool);
     await repo.verifyCredential({ agentId: 'agt_x', secret });
     expect(pool.calls[1].text).toContain("status = 'active'");
+  });
+});
+
+describe('I-timefix：时间列毫秒不丢', () => {
+  it('mapAgent 的 created_at 是 Date（pg 原样返回）→ createdAt 保留毫秒，且不是 Date.toString()', async () => {
+    const pool = new FakePool().enqueue({
+      rows: [agentRow({ created_at: new Date('2026-12-04T07:26:42.033Z') })],
+    });
+    const repo = new IdentityRepository(pool);
+    const agent = await repo.getAgent('agt_01HXYZ00000000000000000000');
+    expect(agent?.createdAt).toBe('2026-12-04T07:26:42.033Z');
+    expect(JSON.stringify(agent)).not.toContain('GMT');
+  });
+
+  it('mapCredential 的 created_at / expires_at 同样保毫秒；expires_at 为 null 仍是 null', async () => {
+    const pool = new FakePool().enqueue({
+      rows: [
+        credentialRow({
+          created_at: new Date('2026-12-04T07:26:42.033Z'),
+          expires_at: new Date('2027-01-01T00:00:00.369Z'),
+        }),
+      ],
+    });
+    const repo = new IdentityRepository(pool);
+    const listed = await repo.listCredentials('agt_01HXYZ00000000000000000000');
+    expect(listed[0]?.createdAt).toBe('2026-12-04T07:26:42.033Z');
+    expect(listed[0]?.expiresAt).toBe('2027-01-01T00:00:00.369Z');
+
+    const pool2 = new FakePool().enqueue({ rows: [credentialRow({ expires_at: null })] });
+    const repo2 = new IdentityRepository(pool2);
+    const listed2 = await repo2.listCredentials('agt_01HXYZ00000000000000000000');
+    expect(listed2[0]?.expiresAt).toBeNull();
   });
 });

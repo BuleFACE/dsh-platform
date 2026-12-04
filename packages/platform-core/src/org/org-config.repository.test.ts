@@ -310,3 +310,29 @@ describe('wouldCreateCycle', () => {
     expect(pool.lastCall.params).toEqual(['org-b', 'org-a', 64]);
   });
 });
+
+describe('I-timefix：时间列毫秒不丢', () => {
+  it('updated_at / created_at 是 Date 时保留毫秒（If-Match 靠它区分同秒两次写）', async () => {
+    const pool = new FakePool().enqueue({
+      rows: [
+        orgRow({
+          created_at: new Date('2026-12-04T07:26:42.033Z'),
+          updated_at: new Date('2026-12-04T07:26:42.369Z'),
+        }),
+      ],
+    });
+    const repo = new OrgConfigRepository(pool);
+    const config = await repo.get('org-a');
+    expect(config?.createdAt).toBe('2026-12-04T07:26:42.033Z');
+    expect(config?.updatedAt).toBe('2026-12-04T07:26:42.369Z');
+    expect(JSON.stringify(config)).not.toContain('GMT');
+  });
+
+  it('同一秒内两次写的 updatedAt 不再撞成同一个值', async () => {
+    const a = new FakePool().enqueue({ rows: [orgRow({ updated_at: new Date('2026-12-04T07:26:42.120Z') })] });
+    const b = new FakePool().enqueue({ rows: [orgRow({ updated_at: new Date('2026-12-04T07:26:42.880Z') })] });
+    const first = await new OrgConfigRepository(a).get('org-a');
+    const second = await new OrgConfigRepository(b).get('org-a');
+    expect(first?.updatedAt).not.toBe(second?.updatedAt);
+  });
+});

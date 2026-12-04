@@ -15,6 +15,7 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { generateUlid, isUlid } from '@dsh/shared';
+import { toIso, toIsoOrNull } from '../common/time.js';
 import type { PgPoolLike } from '../session/session-binding.js';
 
 const scrypt = promisify(scryptCb) as (
@@ -177,7 +178,7 @@ function mapAgent(row: Record<string, unknown> | undefined): AgentIdentity {
     displayName: String(row.display_name),
     responsibleId: String(row.responsible_id),
     status,
-    createdAt: String(row.created_at),
+    createdAt: toIso(row.created_at, 'agent_identity.created_at'),
   };
 }
 
@@ -189,8 +190,8 @@ function mapCredential(row: Record<string, unknown> | undefined): AgentCredentia
     credentialId: String(row.credential_id),
     agentId: String(row.agent_id),
     status,
-    expiresAt: row.expires_at === null || row.expires_at === undefined ? null : String(row.expires_at),
-    createdAt: String(row.created_at),
+    expiresAt: toIsoOrNull(row.expires_at, 'agent_credential.expires_at'),
+    createdAt: toIso(row.created_at, 'agent_credential.created_at'),
   };
 }
 
