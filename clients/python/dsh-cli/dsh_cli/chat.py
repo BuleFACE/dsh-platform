@@ -9,6 +9,8 @@
   **一个字都还没输出过**才重发；已经吐过内容就别重试（否则用户看到的是两段回答拼在一起）。
 - 思考/正文分层：facade chunk 上就是 `delta.reasoning_content` 与 `delta.content`。
   正文进 stdout（可管道），思考进 stderr（可丢、可单独看），再给 `--no-think` 一键静音。
+- **`--agent` 走 `body.metadata.agentPreset`**（B29-I60fix 改）：引擎只认这条通道，
+  `body.model` 仅落审计。别改成"把 agent 塞 model"——那只是审计里好看，引擎不选它。
 """
 
 from __future__ import annotations
@@ -42,7 +44,11 @@ DONE = "[DONE]"
 def add_arguments(parser: argparse.ArgumentParser, command: str) -> None:
     if command != "chat":
         return
-    parser.add_argument("--agent", default=None, help="agent ID（同时作为 facade 的 model 名）")
+    parser.add_argument(
+        "--agent",
+        default=None,
+        help="agent 预设 ID：随 body.metadata.agentPreset 下发（body.model 只是审计用的名字）",
+    )
     parser.add_argument("--api-key", default=os.environ.get("DSH_API_KEY"), help="门户访问密钥（$DSH_API_KEY）")
     parser.add_argument(
         "--facade-base",
@@ -198,7 +204,15 @@ def run_chat(args: argparse.Namespace) -> int:
     renderer = Renderer(sys.stdout, sys.stderr, show_thinking=not getattr(args, "no_think", False))
 
     body = {
+        # 仅审计：facade 把 `model` 原样落 session.open 审计（`facade.controller.ts` →
+        # `session.service.ts`），引擎侧**不看**它——`model` 不等于选中的 agent。
         "model": agent,
+        # 选 agent 的唯一通道：`engine/dsh-bridge.adapter.ts` 只读 `request.metadata.agentPreset`
+        # （其次回落部署级 `agentPresetDefault`）。所以 agent 必须走 metadata。
+        # 现状提醒：facade 目前只把 `metadata: {requestId}` 传给 `sessions.open`，
+        # `body.metadata` 尚未透传（B30 一行修复）；本 CLI 先按最终口径发，
+        # 修好后无需再动客户端。留着的 `model` 让审计能看出"这次我想用谁"。
+        "metadata": {"agentPreset": agent},
         "messages": [{"role": "user", "content": prompt}],
         "stream": True,
     }

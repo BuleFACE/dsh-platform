@@ -2,7 +2,8 @@
 
 假平台同时提供 facade 的两个入口：`/v1/chat/completions`（SSE）和 `/v1/auth/exchange`
 （走平台令牌那条路时用）。不打桩 `DshClient`——"到底请求了哪个路径、Authorization 是谁、
-body 里的 model 是不是 agent"必须从线路上看。
+body 里的 `metadata.agentPreset` 是不是 `--agent`"必须从线路上看（B29-I60fix 起 agent 走
+metadata；`body.model` 仅审计，见 `test_chat_agent_goes_through_metadata_agent_preset`）。
 """
 
 from __future__ import annotations
@@ -218,9 +219,22 @@ def test_chat_request_shape(facade: FakeFacade):
     assert request["path"] == "/v1/chat/completions"
     assert request["authorization"] == "Bearer k1"
     body = request["body"]
-    assert body["model"] == "agent-7", "facade 的 model 名就是 agent（LibreChat custom endpoint 口径）"
+    assert body["model"] == "agent-7", "model 保留，但只是审计名（引擎不拿它选 agent）"
     assert body["stream"] is True
     assert body["messages"] == [{"role": "user", "content": "你好 呀"}]
+
+
+def test_chat_agent_goes_through_metadata_agent_preset(facade: FakeFacade):
+    """B29-I60fix：`--agent` 的唯一生效通道是 `metadata.agentPreset`。
+
+    引擎侧（`engine/dsh-bridge.adapter.ts`）只读 `request.metadata.agentPreset`，
+    `body.model` 只落审计；这条用例把 body 形状钉死，防止有人"顺手"把 agent 塞回 model。
+    """
+    main(["chat", "--agent", "preset-chenhui", "--base-url", facade.base_url, "--api-key", "k1", "hi"])
+    body = facade.requests[-1]["body"]
+    assert body["metadata"] == {"agentPreset": "preset-chenhui"}
+    assert body["model"] == "preset-chenhui"
+    assert set(body) == {"model", "metadata", "messages", "stream"}, "多发字段会被 facade 静默丢弃，别加"
 
 
 def test_chat_facade_base_override(facade: FakeFacade):
