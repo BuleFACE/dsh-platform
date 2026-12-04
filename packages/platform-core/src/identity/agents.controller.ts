@@ -1,0 +1,454 @@
+/**
+ * B29-I16 · agent 注册与查询（契约 §3.1-A3）：
+ *   `POST /v1/agents` → `201 {agentId, name, orgId, status:"active", createdAt}`
+ *   `GET  /v1/agents?orgId=&status=` → §1.5 分页
+ *
+ * 契约与表的两处差异（都按"最小偏差 + 记账"处理，见回执 §五）：
+ *   1. 请求是 `{name, orgId, description}`，而 `agent_identity` 表是
+ *      `display_name / responsible_id`（**没有 description 列**）。→ `name` 落 `display_name`；
+ *      `description` **校验后在入口丢弃**（不落库就没有"我存了"的错觉，回执写明）。
+ *   2. `responsible_id` 是 NOT NULL，契约里没有这个字段。→ **取令牌主体 `sub`**（谁建谁负责），
+ *      与 I25 的 `createdBy` 同一口径：由调用方指定的"负责人"等于把问责关系交给客户端。
+ *
+ * 另外两点：
+ *   - `agent 令牌的 sub 即 agentId、typ=agent`（契约 A3 末句）是**签发侧**的事（I14/I15），
+ *     本端点只负责"注册"这一半；令牌账本条不碰。
+ *   - 仓储 `listAgents(orgId, {status, limit})` **只有 limit、没有 cursor**，且默认 100。
+ *     本条用 `AGENT_SCAN_LIMIT = 1000` 一次取回再在内存里做 cursor 分页；超过 1000 个 agent 的组织
+ *     分页会截断（回执 §五-3 登记为 B30 债务）。
+ */
+
+import { timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  AGENT_STATUSES,
+  type AgentIdentity,
+  type AgentStatus,
+  IdentityConflictError,
+  type IdentityRepository,
+  isAgentStatus,
+} from './identity.repository.js';
+
+export const AGENTS_PATH = '/v1/agents';
+export const AGENT_MAX_BODY_BYTES = 16 * 1024;
+export const AGENT_MAX_LIMIT = 200;
+export const AGENT_DEFAULT_LIMIT = 50;
+/** 仓储 `listAgents` 的 limit 是"取多少条"，这里给足再在内存里分页（B30 应下推 SQL）。 */
+export const AGENT_SCAN_LIMIT = 1000;
+export const AGENT_NAME_MAX_LENGTH = 64;
+
+/* ───────────────────────────── 鉴权端口 ───────────────────────────── */
+
+export interface AgentSubject {
+  uid: string;
+  orgId?: string;
+  scopes: string[];
+  typ: 'user' | 'service' | 'agent';
+}
+
+export type AgentAuthResult =
+  | { ok: true; subject: AgentSubject }
+  | { ok: false; status: 401 | 403; code: 'UNAUTHORIZED' | 'TOKEN_SCOPE_MISMATCH'; message: string };
+
+export interface AgentAuthPort {
+  authorize(headers: Record<string, string | undefined>): AgentAuthResult;
+}
+
+function headerValue(headers: Record<string, string | undefined>, name: string): string | undefined {
+  const direct = headers[name];
+  if (direct !== undefined) return direct;
+  const lower = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === lower) return value;
+  }
+  return undefined;
+}
+
+function bearerOf(headers: Record<string, string | undefined>): string | undefined {
+  const auth = headerValue(headers, 'authorization');
+  if (auth === undefined || auth.trim() === '') return undefined;
+  const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
+  return match === null ? undefined : (match[1] ?? '').trim();
+}
+
+/** 演示期实现（fail-closed）；平台令牌（HS256/ES256 + scope + epoch）是 I14/I15/I17 的活。 */
+export function staticAgentTokenAuth(options: { token: string | undefined; subject: AgentSubject }): AgentAuthPort {
+  const want = typeof options.token === 'string' ? options.token.trim() : '';
+  return {
+    authorize(headers) {
+      if (want === '') return { ok: false, status: 401, code: 'UNAUTHORIZED', message: '缺少有效凭据' };
+      const provided = bearerOf(headers);
+      if (provided === undefined || provided === '' || provided.length !== want.length) {
+        return { ok: false, status: 401, code: 'UNAUTHORIZED', message: '缺少有效凭据' };
+      }
+      if (!timingSafeEqual(Buffer.from(provided, 'utf8'), Buffer.from(want, 'utf8'))) {
+        return { ok: false, status: 401, code: 'UNAUTHORIZED', message: '缺少有效凭据' };
+      }
+      return { ok: true, subject: options.subject };
+    },
+  };
+}
+
+/* ───────────────────────────── HTTP 形状 ───────────────────────────── */
+
+export interface AgentHttpRequest {
+  method: string;
+  path: string;
+  headers: Record<string, string | undefined>;
+  body?: string;
+}
+
+export interface AgentHttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface AgentControllerOptions {
+  auth: AgentAuthPort;
+  repository: Pick<IdentityRepository, 'createAgent' | 'listAgents'>;
+  maxBodyBytes?: number;
+  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'list' }) => void;
+}
+
+function jsonResponse(status: number, payload: unknown): AgentHttpResponse {
+  return { status, headers: { 'content-type': 'application/json; charset=utf-8' }, body: JSON.stringify(payload) };
+}
+
+/** 契约 §1.3 错误信封。 */
+export function agentError(
+  status: number,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): AgentHttpResponse {
+  return jsonResponse(status, { error: { code, message, ...(details === undefined ? {} : { details }) } });
+}
+
+/** 时间归一（§7.1）：仓储 `createdAt` 是 `Date.toString()`，出参必须是毫秒 ISO。 */
+export function toIso(value: string | Date | null | undefined, field: string): string {
+  if (value === null || value === undefined || value === '') {
+    throw new Error(`agent：${field} 为空，无法归一成 ISO`);
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  const ms = date.getTime();
+  if (!Number.isFinite(ms)) throw new Error(`agent：${field} 不是合法时刻（${String(value)}）`);
+  return new Date(ms).toISOString();
+}
+
+/* ───────────────────────────── 出参 ───────────────────────────── */
+
+/** 契约 A3 的响应形状：`name`（不是 `displayName`），不含 `responsibleId`。 */
+export interface AgentView {
+  agentId: string;
+  name: string;
+  orgId: string;
+  status: AgentStatus;
+  createdAt: string;
+}
+
+export function toAgentView(agent: AgentIdentity): AgentView {
+  return {
+    agentId: agent.agentId,
+    name: agent.displayName,
+    orgId: agent.orgId,
+    status: agent.status,
+    createdAt: toIso(agent.createdAt, 'createdAt'),
+  };
+}
+
+/* ───────────────────────────── body / query ───────────────────────────── */
+
+export interface AgentCreateBody {
+  name: string;
+  orgId: string | null;
+  /** 契约里有、库里没有：校验通过后丢弃（回执 §五-1）。 */
+  description: string;
+}
+
+export type AgentBodyParse = { ok: true; body: AgentCreateBody } | { ok: false; field: string; message: string };
+
+export function parseAgentCreateBody(raw: string): AgentBodyParse {
+  const trimmed = raw.trim();
+  if (trimmed === '') return { ok: false, field: 'body', message: 'body 不能为空' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, field: 'body', message: 'body 不是合法 JSON' };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, field: 'body', message: 'body 必须是对象' };
+  }
+  const obj = parsed as Record<string, unknown>;
+
+  const name = obj.name;
+  if (typeof name !== 'string' || name.trim() === '') return { ok: false, field: 'name', message: 'name 必填且不能为空' };
+  if (name.trim().length > AGENT_NAME_MAX_LENGTH) {
+    return { ok: false, field: 'name', message: `name 最多 ${String(AGENT_NAME_MAX_LENGTH)} 字` };
+  }
+
+  const orgId = obj.orgId;
+  if (orgId !== undefined && orgId !== null && typeof orgId !== 'string') {
+    return { ok: false, field: 'orgId', message: 'orgId 必须是字符串或 null' };
+  }
+  if (typeof orgId === 'string' && (orgId.trim() === '' || /[\s.]/.test(orgId))) {
+    return { ok: false, field: 'orgId', message: 'orgId 不能为空、不能含空白或点号' };
+  }
+
+  const description = obj.description ?? '';
+  if (typeof description !== 'string') return { ok: false, field: 'description', message: 'description 必须是字符串' };
+  if (description.length > 500) return { ok: false, field: 'description', message: 'description 最多 500 字' };
+
+  return { ok: true, body: { name: name.trim(), orgId: typeof orgId === 'string' ? orgId : null, description } };
+}
+
+export interface AgentListQuery {
+  orgId: string;
+  status?: AgentStatus;
+  limit: number;
+  cursor: string | null;
+}
+
+export type AgentQueryParse = { ok: true; query: AgentListQuery } | { ok: false; code: string; message: string };
+
+export function parseAgentListQuery(rawQuery: string | undefined): AgentQueryParse {
+  const params = new URLSearchParams(rawQuery ?? '');
+  const orgId = (params.get('orgId') ?? '').trim();
+  if (orgId === '') return { ok: false, code: 'INVALID_ARGUMENT', message: 'orgId 必填' };
+  if (/[\s.]/.test(orgId)) return { ok: false, code: 'INVALID_ARGUMENT', message: 'orgId 不能含空白或点号' };
+
+  const statusRaw = (params.get('status') ?? '').trim();
+  let status: AgentStatus | undefined;
+  if (statusRaw !== '') {
+    if (!isAgentStatus(statusRaw)) {
+      return { ok: false, code: 'INVALID_ARGUMENT', message: `status 只能是 ${AGENT_STATUSES.join(' / ')}` };
+    }
+    status = statusRaw;
+  }
+
+  const limitRaw = params.get('limit');
+  let limit = AGENT_DEFAULT_LIMIT;
+  if (limitRaw !== null && limitRaw.trim() !== '') {
+    const parsedLimit = Number(limitRaw);
+    if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+      return { ok: false, code: 'INVALID_LIMIT', message: 'limit 必须是正整数' };
+    }
+    limit = Math.min(parsedLimit, AGENT_MAX_LIMIT);
+  }
+
+  const cursorRaw = params.get('cursor');
+  return {
+    ok: true,
+    query: {
+      orgId,
+      ...(status === undefined ? {} : { status }),
+      limit,
+      cursor: cursorRaw === null || cursorRaw.trim() === '' ? null : cursorRaw.trim(),
+    },
+  };
+}
+
+/* ───────────────────────────── cursor ───────────────────────────── */
+
+/** 仓储 `listAgents` 顺序是 `created_at DESC, agent_id DESC`，cursor 必须同序。 */
+export function encodeAgentCursor(agent: AgentIdentity): string {
+  return Buffer.from(`${toIso(agent.createdAt, 'createdAt')}\u001f${agent.agentId}`, 'utf8').toString('base64url');
+}
+
+export function decodeAgentCursor(cursor: string): { createdAt: string; agentId: string } | null {
+  try {
+    const text = Buffer.from(cursor, 'base64url').toString('utf8');
+    const index = text.indexOf('\u001f');
+    if (index <= 0) return null;
+    const createdAt = text.slice(0, index);
+    const agentId = text.slice(index + 1);
+    if (agentId === '' || !Number.isFinite(new Date(createdAt).getTime())) return null;
+    return { createdAt, agentId };
+  } catch {
+    return null;
+  }
+}
+
+function isAfterDesc(a: { createdAt: string; agentId: string }, b: { createdAt: string; agentId: string }): boolean {
+  const left = new Date(a.createdAt).getTime();
+  const right = new Date(b.createdAt).getTime();
+  if (left !== right) return left < right;
+  return a.agentId < b.agentId;
+}
+
+/* ───────────────────────────── 控制器 ───────────────────────────── */
+
+export class AgentController {
+  readonly maxBodyBytes: number;
+
+  constructor(private readonly options: AgentControllerOptions) {
+    this.maxBodyBytes = options.maxBodyBytes ?? AGENT_MAX_BODY_BYTES;
+  }
+
+  async handleHttp(request: AgentHttpRequest): Promise<AgentHttpResponse> {
+    const method = (request.method ?? 'GET').toUpperCase();
+    const clean = (request.path.split('?')[0] ?? '').replace(/\/+$/, '');
+    if (clean !== AGENTS_PATH) return agentError(404, 'NOT_FOUND', '路由不存在');
+
+    const auth = this.options.auth.authorize(request.headers);
+    if (!auth.ok) {
+      this.notify(new Error(`agent 鉴权失败：${auth.code}`), { phase: 'auth' });
+      return agentError(auth.status, auth.code, auth.message);
+    }
+    const subject = auth.subject;
+
+    if (method === 'POST') return this.handleCreate(request, subject);
+    if (method === 'GET') return this.handleList(request, subject);
+    // 契约 §5 无 405：与 I21/I23/I25/I37 口径一致按 NOT_FOUND 回
+    return agentError(404, 'NOT_FOUND', `不支持 ${method} ${AGENTS_PATH}`);
+  }
+
+  private async handleCreate(request: AgentHttpRequest, subject: AgentSubject): Promise<AgentHttpResponse> {
+    if (!hasScope(subject, 'agent:write')) {
+      return agentError(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 agent:write');
+    }
+    const raw = request.body ?? '';
+    if (Buffer.byteLength(raw, 'utf8') > this.maxBodyBytes) {
+      return agentError(400, 'INVALID_ARGUMENT', `body 超过上限 ${this.maxBodyBytes} 字节`, { field: 'body' });
+    }
+    const parsed = parseAgentCreateBody(raw);
+    if (!parsed.ok) return agentError(400, 'INVALID_ARGUMENT', parsed.message, { field: parsed.field });
+    const body = parsed.body;
+
+    // 跨 org：令牌绑了组织就不许替别的组织注册 agent（§3.2-B1 同款口径，403 不 404）
+    if (subject.orgId !== undefined && body.orgId !== null && body.orgId !== subject.orgId) {
+      return agentError(403, 'ORG_MISMATCH', '跨组织访问被拒绝', { orgId: body.orgId });
+    }
+    // orgId 缺省 → 落到令牌绑定组织；都没有（服务主体且未指定）→ 400：agent 必须挂在某个组织下
+    const targetOrgId = body.orgId ?? subject.orgId ?? null;
+    if (targetOrgId === null) {
+      return agentError(400, 'INVALID_ARGUMENT', 'orgId 必填（或使用绑定组织的令牌）', { field: 'orgId' });
+    }
+
+    try {
+      const created = await this.options.repository.createAgent({
+        orgId: targetOrgId,
+        displayName: body.name,
+        // responsibleId 取令牌主体：谁建谁负责（契约里没有该字段，见文件头）
+        responsibleId: subject.uid,
+      });
+      return jsonResponse(201, toAgentView(created));
+    } catch (error) {
+      if (error instanceof IdentityConflictError) {
+        return agentError(409, 'CONFLICT', 'agent 已存在', { orgId: targetOrgId, name: body.name });
+      }
+      this.notify(asError(error), { phase: 'create' });
+      return agentError(503, 'UPSTREAM_UNAVAILABLE', 'agent 注册失败，稍后重试');
+    }
+  }
+
+  private async handleList(request: AgentHttpRequest, subject: AgentSubject): Promise<AgentHttpResponse> {
+    if (!hasScope(subject, 'agent:read')) {
+      return agentError(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 agent:read');
+    }
+    const rawQuery = request.path.includes('?') ? request.path.slice(request.path.indexOf('?') + 1) : '';
+    const parsed = parseAgentListQuery(rawQuery);
+    if (!parsed.ok) return agentError(400, parsed.code, parsed.message);
+    const query = parsed.query;
+    if (subject.orgId !== undefined && query.orgId !== subject.orgId) {
+      return agentError(403, 'ORG_MISMATCH', '跨组织访问被拒绝', { orgId: query.orgId });
+    }
+
+    try {
+      const rows = await this.options.repository.listAgents(query.orgId, {
+        ...(query.status === undefined ? {} : { status: query.status }),
+        limit: AGENT_SCAN_LIMIT,
+      });
+      let start = 0;
+      if (query.cursor !== null) {
+        const decoded = decodeAgentCursor(query.cursor);
+        if (decoded === null) return agentError(400, 'INVALID_ARGUMENT', 'cursor 不合法');
+        const index = rows.findIndex(
+          (agent) => agent.agentId === decoded.agentId && toIso(agent.createdAt, 'createdAt') === decoded.createdAt,
+        );
+        start =
+          index >= 0
+            ? index + 1
+            : rows.filter(
+                (agent) => !isAfterDesc({ createdAt: toIso(agent.createdAt, 'createdAt'), agentId: agent.agentId }, decoded),
+              ).length;
+      }
+      const page = rows.slice(start, start + query.limit);
+      const hasMore = start + page.length < rows.length;
+      return jsonResponse(200, {
+        items: page.map((agent) => toAgentView(agent)),
+        nextCursor: hasMore && page.length > 0 ? encodeAgentCursor(page[page.length - 1] as AgentIdentity) : null,
+        hasMore,
+        // 扫满上限 → 如实说"可能还有漏的"，别让客户端把"没有下一页"当成"没有更多"
+        ...(rows.length >= AGENT_SCAN_LIMIT ? { truncated: true } : {}),
+      });
+    } catch (error) {
+      this.notify(asError(error), { phase: 'list' });
+      return agentError(503, 'UPSTREAM_UNAVAILABLE', 'agent 列表读取失败，稍后重试');
+    }
+  }
+
+  private notify(error: Error, context: { phase: 'auth' | 'create' | 'list' }): void {
+    try {
+      this.options.onError?.(error, context);
+    } catch {
+      // 观测自爆不拖垮响应
+    }
+  }
+}
+
+function hasScope(subject: AgentSubject, scope: string): boolean {
+  return subject.scopes.includes(scope) || subject.scopes.includes('*');
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
+/* ───────────────────────────── node 薄壳 ───────────────────────────── */
+
+async function readBody(req: IncomingMessage, limit: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += buf.length;
+    if (size > limit) throw new Error('body 超限');
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+export function createAgentNodeHandler(
+  controller: AgentController,
+): (req: IncomingMessage, res: ServerResponse) => void {
+  return (req, res) => {
+    void (async () => {
+      let body = '';
+      try {
+        if ((req.method ?? 'GET').toUpperCase() === 'POST') {
+          body = await readBody(req, controller.maxBodyBytes);
+        }
+      } catch {
+        res.statusCode = 400;
+        res.setHeader('content-type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ error: { code: 'INVALID_ARGUMENT', message: 'body 读取失败或超限' } }));
+        return;
+      }
+      const headers: Record<string, string | undefined> = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        headers[key] = Array.isArray(value) ? value[0] : value;
+      }
+      const response = await controller.handleHttp({
+        method: req.method ?? 'GET',
+        path: req.url ?? '/',
+        headers,
+        body,
+      });
+      res.statusCode = response.status;
+      for (const [key, value] of Object.entries(response.headers)) res.setHeader(key, value);
+      res.end(response.body);
+    })();
+  };
+}
