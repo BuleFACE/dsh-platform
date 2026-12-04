@@ -5,7 +5,7 @@
  "scope_doc": "docs/aaas/15-B29-最小集落地与issue草案-v2.md",
  "base_main": "e17a629",
  "base_branch": "batch/29",
- "base_sha": "1bb459d",
+ "base_sha": "4e1b6f1",
  "pr_target": "batch/29",
  "merge_to_main": "deferred（第 2 波合完一次性合，PR #31 保持 open）",
  "total_issues": 63,
@@ -458,11 +458,11 @@
    "whitelist": "`[file] packages/platform-core/src/org/events/publisher.ts`",
    "depends_on": "I29",
    "person_days": 0.3,
-   "wave": 2,
-   "status": "待派",
+   "wave": 7,
+   "status": "已提交",
    "note": "—",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I31",
+   "commit": "e072406"
   },
   {
    "id": "I32",
@@ -486,11 +486,11 @@
    "whitelist": "`[file] packages/platform-core/src/org/events/dedupe.repository.ts`",
    "depends_on": [],
    "person_days": 0.4,
-   "wave": 2,
-   "status": "待派",
+   "wave": 7,
+   "status": "已提交",
    "note": "—",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I33",
+   "commit": "df6cc60"
   },
   {
    "id": "I34",
@@ -500,11 +500,11 @@
    "whitelist": "`[file] packages/platform-core/src/org/events/consumer.ts`",
    "depends_on": "I30",
    "person_days": 0.5,
-   "wave": 3,
-   "status": "待派",
+   "wave": 7,
+   "status": "已提交",
    "note": "★",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I34",
+   "commit": "403c577"
   },
   {
    "id": "I35",
@@ -610,11 +610,11 @@
    "whitelist": "`[file] packages/platform-core/src/butler/bind-composer.ts`",
    "depends_on": "I27",
    "person_days": 0.5,
-   "wave": 4,
-   "status": "待派",
+   "wave": 7,
+   "status": "已提交",
    "note": "★",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I41",
+   "commit": "1ed06de"
   },
   {
    "id": "I42",
