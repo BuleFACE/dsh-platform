@@ -1,11 +1,24 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { Controller, Get, Headers, Inject, Logger, Optional, Post, Req, Res, UnauthorizedException } from '@nestjs/common';
+import {
+  Controller,
+  ForbiddenException,
+  Get,
+  Headers,
+  Inject,
+  Logger,
+  Optional,
+  Post,
+  Req,
+  Res,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { buildModelList, EngineError, pipeChatCompletion, type ChatCompletionRequest, type EngineAdapter, type SseSink } from '@dsh/shared';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { ENGINE_ADAPTER } from '../engine/engine.module.js';
 import { SessionService } from '../session/session.service.js';
 import { WorkspaceArchiveService } from '../archive/workspace-archive.service.js';
+import { FACADE_AUTH_RESULT_HEADER, type FacadeAuthOutcome, type FacadeAuthGuard } from './facade-auth.guard.js';
 
 interface SseResponse {
   status?: number;
@@ -61,10 +74,21 @@ function parseBearer(authorization: string | undefined): string | undefined {
  * internal 端点本轮不加 Bearer（I-11 internal 部分未修）。
  * I-12：订阅请求 close/aborted，建 AbortController 传入适配器；断连即中止引擎流，
  * 已断连不再向响应补写 error/finish。
+ * I17：鉴权判定交给 `FacadeAuthGuard`（`AUTH_MODE=legacy|shadow|enforce`），本类只负责
+ *   「按判定放行/拒绝」与「shadow 写 `x-dsh-auth-result`」。**不传 guard = 走 I-11 原样逻辑**
+ *   （`facade.controller.test.ts` 是 I-11/I-12/CR-001 的回归网，不在 I17 白名单里，不能改）。
  */
 @Controller()
 export class FacadeController {
   private readonly logger = new Logger('FacadeController');
+
+  /**
+   * 端点 → 该端点要求的 scope（契约 §2.2「标了 scope 要求的端点，令牌无 scope 一律 403」）。
+   * 两个门面端点都只读会话产物/产能：归 `session:read`（8 词定稿里没有 `session:write`，
+   * facade 也不做领域写，见回执 §五-2）。
+   */
+  private static readonly MODELS_SCOPES = ['session:read'] as const;
+  private static readonly CHAT_SCOPES = ['session:read'] as const;
 
   /**
    * 收尾计数指标（内存态，供本地/内网排障观测；不暴露给出站 SSE）。
@@ -77,6 +101,7 @@ export class FacadeController {
     @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
     @Inject(SessionService) private readonly sessions: SessionService,
     @Optional() @Inject(WorkspaceArchiveService) private readonly archive?: WorkspaceArchiveService,
+    @Optional() private readonly authGuard?: FacadeAuthGuard,
   ) {}
 
   private assertBearer(authorization: string | undefined): void {
@@ -84,6 +109,60 @@ export class FacadeController {
     if (!safeKeyEqual(token, this.config.facade.apiKey)) {
       throw new UnauthorizedException({ error: { code: 'UNAUTHORIZED', message: '无效的访问密钥' } });
     }
+  }
+
+  /** 判定 → 放行时返回 principal；拒绝时按 §5 抛 401/403。shadow 在此写判定头。 */
+  private async authorize(
+    authorization: string | undefined,
+    requiredScopes: readonly string[],
+    endpoint: 'models' | 'chat.completions',
+    res?: { setHeader(name: string, value: string): void },
+  ): Promise<string> {
+    if (this.authGuard === undefined) {
+      this.assertBearer(authorization);
+      return this.derivePrincipal();
+    }
+    const guard = this.authGuard;
+    const outcome = await guard.evaluate({ authorization, requiredScopes, endpoint });
+    return this.settleAuth(outcome, res);
+  }
+
+  /** `GET /models` 的同步版（见 `FacadeAuthGuard.evaluateSync` 的说明：跳过 epoch，其余一样严）。 */
+  private authorizeSync(
+    authorization: string | undefined,
+    requiredScopes: readonly string[],
+    endpoint: 'models' | 'chat.completions',
+    res?: { setHeader(name: string, value: string): void },
+  ): string {
+    if (this.authGuard === undefined) {
+      this.assertBearer(authorization);
+      return this.derivePrincipal();
+    }
+    return this.settleAuth(this.authGuard.evaluateSync({ authorization, requiredScopes, endpoint }), res);
+  }
+
+  private settleAuth(
+    outcome: FacadeAuthOutcome,
+    res?: { setHeader(name: string, value: string): void },
+  ): string {
+    if (outcome.resultHeader !== undefined) {
+      // shadow：只判不拦，把结论挂到响应头（契约 §2.1 铁律 3 点名的头名）。
+      res?.setHeader(FACADE_AUTH_RESULT_HEADER, outcome.resultHeader);
+    }
+    if (outcome.allowed) return outcome.principal;
+    if (outcome.tokenDenyReason === 'scope-missing') {
+      throw new ForbiddenException({
+        error: {
+          code: 'FORBIDDEN_POLICY',
+          message: '令牌缺少该端点要求的 scope',
+          details: { missing: outcome.missingScopes ?? [] },
+        },
+      });
+    }
+    if (outcome.tokenDenyReason === 'epoch-stale') {
+      throw new UnauthorizedException({ error: { code: 'EPOCH_STALE', message: '令牌已被吊销' } });
+    }
+    throw new UnauthorizedException({ error: { code: 'UNAUTHORIZED', message: '无效的访问密钥' } });
   }
 
   /**
@@ -99,14 +178,23 @@ export class FacadeController {
   }
 
   @Get('models')
-  listModels(@Headers('authorization') authorization: string | undefined) {
-    this.assertBearer(authorization);
+  listModels(
+    @Headers('authorization') authorization: string | undefined,
+    @Res({ passthrough: true }) res?: { setHeader(name: string, value: string): void },
+  ) {
+    this.authorizeSync(authorization, FacadeController.MODELS_SCOPES, 'models', res);
     return buildModelList(this.config.facade.models, 'dsh');
   }
 
   @Post('chat/completions')
   async chatCompletions(@Req() req: FacadeRequest, @Res() res: SseResponse): Promise<void> {
-    this.assertBearer(req.headers['authorization']);
+    // I17：principal 由守卫给出——legacy/shadow 是 key 短标识（现状），enforce 是 `<act>:<sub>`。
+    const principal = await this.authorize(
+      req.headers['authorization'],
+      FacadeController.CHAT_SCOPES,
+      'chat.completions',
+      res,
+    );
 
     const body = req.body;
     res.setHeader('content-type', 'text/event-stream; charset=utf-8');
@@ -134,7 +222,7 @@ export class FacadeController {
     const requestId = req.headers['x-request-id'];
     // BLK-2：principal 服务端派生；请求体 user 字段被忽略，不进入句柄/审计。
     const handle = await this.sessions.open({
-      userId: this.derivePrincipal(),
+      userId: principal,
       model: body.model,
       ...(typeof body.sessionId === 'string' && body.sessionId ? { sessionId: body.sessionId } : {}),
       ...(requestId ? { metadata: { requestId } } : {}),
