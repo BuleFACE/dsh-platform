@@ -241,10 +241,24 @@
       "depends_on": "I10",
       "person_days": 0.4,
       "wave": 10,
-      "status": "已提交",
-      "note": "契约 §3.1-A3：POST/GET /v1/agents；name→display_name、responsibleId 取令牌主体、description 校验后丢弃（agent_identity 无该列）、跨 org 403 ORG_MISMATCH、AGENT_SCAN_LIMIT=1000 内存 cursor 分页且扫满带 truncated、createdAt 归一毫秒 ISO；14 用例，同树 1067−14=1053 零回归；真机真 PG 真 HTTP 39 项 GREEN（第 3 次抓到 mapAgent 丢毫秒）",
+      "status": "已合入（含 I16fix 待合）",
+      "note": "契约 §3.1-A3：POST/GET /v1/agents；name→display_name、responsibleId 取令牌主体、description 校验后丢弃（agent_identity 无该列）、跨 org 403 ORG_MISMATCH、AGENT_SCAN_LIMIT=1000 内存 cursor 分页且扫满带 truncated、createdAt 归一毫秒 ISO；14 用例，同树 1067−14=1053 零回归；真机真 PG 真 HTTP 39 项 GREEN（第 3 次抓到 mapAgent 丢毫秒）｜第 14 波 `I16fix` 修掉内部判 `agent:read/write` 的缺陷",
       "branch": "issue/29-I16",
       "commit": "b15e07b"
+    },
+    {
+      "id": "I16fix",
+      "epic": "E2",
+      "epic_name": "服务账号与令牌交换",
+      "summary": "I16 补丁：内部改判 `agent:rw`，加\"词表只允许 8 词\"构造期闸门",
+      "whitelist": "`[file] packages/platform-core/src/identity/agents.controller.ts`",
+      "depends_on": "I16",
+      "person_days": 0.1,
+      "wave": 14,
+      "status": "待合入",
+      "note": "批负责人裁定：8 词是铁律，第 9/10 个词即缺陷。18 用例、全量 1252；`agent:read`/`agent:write` 一律 403",
+      "branch": "issue/29-I16fix",
+      "commit": "3b7e013"
     },
     {
       "id": "I17",
@@ -474,11 +488,11 @@
       "whitelist": "`[file] packages/platform-core/src/org/events/events.controller.ts`",
       "depends_on": "I31",
       "person_days": 0.3,
-      "wave": 3,
-      "status": "待派",
-      "note": "对外端点，I50 后开",
-      "branch": null,
-      "commit": null
+      "wave": 14,
+      "status": "待合入",
+      "note": "`POST /v1/events` 注入端点；14 用例、全量 1262；真机 5 项 GREEN（真 NATS 真 ORG_EVENTS）；`/v1/events` 未挂到 server（属 I35）",
+      "branch": "issue/29-I32",
+      "commit": "1505f54"
     },
     {
       "id": "I33",
@@ -662,11 +676,11 @@
         "I43"
       ],
       "person_days": 0.5,
-      "wave": 5,
-      "status": "待派",
-      "note": "★ 本批唯一不可再拆的心脏；前置已降级为「I17 落地后装配」（mainTokenId 由 butler 启动期 MainTokenService 自签，不再依赖把 MainTokenLookup 改查 I17）",
-      "branch": null,
-      "commit": null
+      "wave": 14,
+      "status": "待合入",
+      "note": "`createWakeRunner` 三端口 + 永不抛异常；401/403 `retryable:false`（不死循环）；17 用例、全量 1265；真机 9 项 GREEN（真 PG wake_log + 真 facade 真模型 + 两轮写回）",
+      "branch": "issue/29-I44",
+      "commit": "7997365"
     },
     {
       "id": "I45",
@@ -718,11 +732,11 @@
       "whitelist": "`[file] packages/platform-core/src/c7/trace.controller.ts`、`[file] packages/platform-core/src/c7/c7.controller.ts`",
       "depends_on": "I47",
       "person_days": 0.4,
-      "wave": 6,
-      "status": "冻结(待I50)",
-      "note": "对外端点",
-      "branch": null,
-      "commit": null
+      "wave": 14,
+      "status": "待合入",
+      "note": "`GET /v1/sessions/:id/trace`；断言载体=已验 claims（不新增 HTTP 头）；28 用例、全量 1276；真机 10 项 GREEN；未挂 `c7.module`（属 I35）",
+      "branch": "issue/29-I48",
+      "commit": "3f08e6c"
     },
     {
       "id": "I49",
@@ -735,11 +749,11 @@
         "I48"
       ],
       "person_days": 0.5,
-      "wave": 6,
-      "status": "冻结(待I50)",
-      "note": "—",
-      "branch": null,
-      "commit": null
+      "wave": 14,
+      "status": "待合入",
+      "note": "`TraceService implements TraceEnricher`：wake_log × C7 事件，重试合成一段；18 用例、全量 1294；真机 13 项 GREEN",
+      "branch": "issue/29-I49",
+      "commit": "c01205b"
     },
     {
       "id": "I50",
