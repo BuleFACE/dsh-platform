@@ -1,6 +1,6 @@
 {
   "batch": "B29",
-  "generated_at": "2026-12-04T19:20:00+08:00",
+  "generated_at": "2026-12-05T02:10:00+08:00",
   "source": "docs/reviews/B29-启动材料评审-v1.md §3（62 条）+ I63 用户追加",
   "scope_doc": "docs/aaas/15-B29-最小集落地与issue草案-v2.md",
   "base_main": "e17a629",
@@ -530,11 +530,11 @@
       "whitelist": "`[file] packages/platform-core/src/org/events/events.module.ts`",
       "depends_on": "I32–I34",
       "person_days": 0.2,
-      "wave": 6,
-      "status": "已合入",
-      "note": "—",
-      "branch": null,
-      "commit": "20f863f"
+      "wave": 16,
+      "status": "已提交",
+      "note": "events.module 装配 + 15 用例；顺带导出 EVENTS_ENV_KEYS 供 I60 对账（回执 §三.1 披露超出单文件）",
+      "branch": "issue/29-I35",
+      "commit": "7d6b4c1"
     },
     {
       "id": "I36",
@@ -833,11 +833,11 @@
       "whitelist": "`[file] clients/python/dsh-cli/dsh_cli/sessions.py`",
       "depends_on": "I52",
       "person_days": 0.4,
-      "wave": 5,
-      "status": "已合入",
-      "note": "—",
-      "branch": null,
-      "commit": "cc112bb"
+      "wave": 16,
+      "status": "已提交",
+      "note": "session ls/resume/close + 18 用例 + README 用法/退出码；__main__ 改自注册（+45 行），新增 exit 6",
+      "branch": "issue/29-I55",
+      "commit": "0a1d543"
     },
     {
       "id": "I56",
@@ -850,11 +850,11 @@
         "I49"
       ],
       "person_days": 0.5,
-      "wave": 5,
-      "status": "已合入",
-      "note": "—",
-      "branch": null,
-      "commit": "5803e60"
+      "wave": 16,
+      "status": "已提交",
+      "note": "agent register/trace/log + 15 用例；--agent 走 body.model 在 facade 层不生效（回执 §三.1）",
+      "branch": "issue/29-I56",
+      "commit": "7cd5014"
     },
     {
       "id": "I57",
@@ -868,11 +868,11 @@
         "I37"
       ],
       "person_days": 0.4,
-      "wave": 5,
-      "status": "已合入",
-      "note": "—",
-      "branch": null,
-      "commit": "5cf7107"
+      "wave": 16,
+      "status": "已提交",
+      "note": "event emit/ticker fire/task ls 三命令 + 17 用例；principal 默认不发（发了且不一致会 403）",
+      "branch": "issue/29-I57",
+      "commit": "29b5f15"
     },
     {
       "id": "I58",
@@ -885,11 +885,11 @@
         "I23"
       ],
       "person_days": 0.4,
-      "wave": 5,
-      "status": "已合入",
-      "note": "—",
-      "branch": null,
-      "commit": "e674fbe"
+      "wave": 16,
+      "status": "已提交",
+      "note": "preset push/ls + org config set/show + 18 用例；If-Match 三路；新增 exit 7（README 缺行待裁）",
+      "branch": "issue/29-I58",
+      "commit": "5c77b7c"
     },
     {
       "id": "I59",
@@ -899,11 +899,11 @@
       "whitelist": "`[dir] clients/python/dsh-sdk/dsh_sdk`",
       "depends_on": "I51",
       "person_days": 0.5,
-      "wave": 5,
-      "status": "已合入",
-      "note": "可降级到 B30",
-      "branch": null,
-      "commit": "4a4d26b"
+      "wave": 16,
+      "status": "已提交",
+      "note": "dsh_sdk tasks/events/sessions 三个高层封装 + 16 用例，全经 DshClient.request()",
+      "branch": "issue/29-I59",
+      "commit": "8b8056c"
     },
     {
       "id": "I60",
@@ -919,11 +919,11 @@
         "I46"
       ],
       "person_days": 0.5,
-      "wave": 6,
-      "status": "已合入",
-      "note": "★ 唯一允许改注册文件的 issue",
-      "branch": null,
-      "commit": "a61c5b7"
+      "wave": 16,
+      "status": "已提交",
+      "note": "EventsModule 进 AppModule；config.loader 四装配面 + 键名常量；01/02 yaml 对齐并补 session-pg-url（04 缺 9 条 env 待裁）",
+      "branch": "issue/29-I60",
+      "commit": "03372d8"
     },
     {
       "id": "I61",
@@ -947,11 +947,11 @@
       "whitelist": "`[dir] docs/evidence/29-demo`、`[dir] scripts/demo`",
       "depends_on": "全部",
       "person_days": 0.5,
-      "wave": 7,
-      "status": "在跑",
-      "note": "—",
-      "branch": null,
-      "commit": null
+      "wave": 16,
+      "status": "已提交",
+      "note": "两组织演示脚本 5 个 + G0–G7 三态验收单 + 运行手册 + 假平台冒烟记录",
+      "branch": "issue/29-I62",
+      "commit": "9884a04"
     },
     {
       "id": "I63",
