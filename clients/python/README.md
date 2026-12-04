@@ -34,6 +34,47 @@ dsh --help
 
 Python 3.10+（本机验证用 3.13）。Windows / Linux 同一套代码。
 
+## 命令怎么用
+
+```bash
+# 登录：门户 accessToken 换平台令牌，落盘到 ~/.dsh/credentials.json
+dsh login --base-url http://192.168.66.10:30180/api/dsh --portal-token <门户 accessToken>
+dsh whoami                 # 组织 / 角色 / 权限 / 令牌过期时间（读本地）
+dsh whoami --refresh       # 顺手续一次（= 再换一次，契约没有 refresh token）
+dsh logout                 # 清凭据 + cookie
+
+# 对话（facade SSE；思考进 stderr、正文进 stdout）
+dsh chat --agent butler --api-key <facade apiKey> "今天有什么要我处理的？"
+dsh chat --agent butler --no-think "同上，不要思考过程"
+
+# 会话（C1/C2 只认 X-Internal-Token，所以这几个命令要 --internal-token）
+dsh session ls                          # 列本地记过的会话；`*` 是当前
+dsh session ls --online                 # 顺带 GET bind 探远端还在不在
+dsh session resume s-01J...             # 确认远端存在并设为当前
+dsh session close s-01J... --reason demo
+dsh session close --all
+```
+
+全局选项（可写在子命令前后）：`--base-url`（或 `$DSH_BASE_URL`）、`--ca-bundle`（或 `$DSH_CA_BUNDLE`）、
+`--insecure`（关 TLS 校验，每次都打告警）、`--timeout`（秒）。`--internal-token` / `$DSH_INTERNAL_TOKEN`
+只用于会话面（C1/C2），`--api-key` / `$DSH_API_KEY` 只用于 facade（shadow 档必过）。
+
+新增命令**不需要改 `__main__.py`**：同包模块只要声明 `COMMANDS = {命令: (入口函数名, 帮助)}` 就会被自动收进命令表，
+参数由 `add_arguments(parser, command)` 钩子注册。
+
+## 退出码
+
+| 码 | 含义 | 典型场景 |
+|---|---|---|
+| 0 | 成功 | 正常收完 |
+| 2 | 参数或配置不对 | 缺 `--agent`、缺地址、缺令牌、未知动作 |
+| 3 | 命令尚未落地 | 骨架期命令对应模块还没写 |
+| 4 | 认证失败 | 门户令牌失效、不在任何组织、内部令牌不对 |
+| 5 | 流中断且不可续 | facade 无续传，已输出内容后断流 |
+| 6 | 远端没有这个对象 | 会话已不存在（`404 SESSION_NOT_FOUND`） |
+
+脚本判定：`2` 改参数、`4` 重新登录、`5` 重跑命令、`6` 换对象。
+
 ## 口径（写死，不各写一套）
 
 | 主题 | 口径 |
