@@ -1,0 +1,217 @@
+/**
+ * B29-`I18-挂载` · server 装配收口（纯函数运行时）。
+ *
+ * 一句话：**把四组框架无关控制器接到真 URL 上，并且只在这里接**。
+ *
+ * 为什么做成纯函数：装饰器元数据在 esbuild 下会丢（Nest 起不来），所以验收不能靠起 Nest；
+ * `createMountRuntime()` 与 Nest 的 provider 是同一个函数，冒烟脚本起个 `node:http` 就能打真 HTTP，
+ * 与 I28 `createOrgRuntime` / I18 `createIdentityRuntime` 同一手法——**单测装配 == 运行时装配**。
+ *
+ * 挂载面（六条，ticker 与 `/mcp` 由 I46 的中间件自己接，见 `route-table.ts` 的说明）：
+ *   `/v1/orgs/*` `/v1/presets*` `/v1/tasks*` `/v1/agents` ← 平台令牌（8 词 scope）
+ *   `/v1/auth/exchange` `/v1/auth/token`                ← 自己做鉴权（发令牌的地方）
+ *
+ * 三条硬口径：
+ *   1. **不匹配就返回 `null`**，中间件据此 `next()`。`/mcp`、`/v1/ticker/fire`、facade、healthz
+ *      全部靠这条让出去——控制器永远不许抢别人家的路径。
+ *   2. **控制器用 `alsSubjectAuth()` 重建**，不用 I28/I18 里那套静态令牌 auth：
+ *      平台令牌验签要 epoch（异步），控制器端口是同步的，所以"中间件异步验好 → ALS 带进去"。
+ *      这不改 I21/I23/I25/I16 一行代码（它们只认 `Subject` 形状）。
+ *   3. **休眠 fail-closed 403**（不是 404）：挂载点不该靠"存不存在"判断，缺件要说清缺什么。
+ */
+
+import { AgentController } from '../identity/agents.controller.js';
+import { IdentityRepository } from '../identity/identity.repository.js';
+import {
+  createIdentityRuntime,
+  dormantEndpoint,
+  type IdentityHttpEndpoint,
+  type IdentityRuntime,
+} from '../identity/identity.module.js';
+import { OrgConfigController } from '../org/org-config.controller.js';
+import { PresetController } from '../org/preset.controller.js';
+import { TaskController } from '../org/task.controller.js';
+import { createOrgRuntime, type OrgRuntime } from '../org/org.module.js';
+import type { PgPoolWithEnd } from '../session/session-binding.js';
+import { alsSubjectAuth, authorizePlatformRequest, runWithSubject } from './platform-subject.js';
+import { MOUNT_PATHS, matchMountRoute } from './route-table.js';
+
+/* ───────────────────────────── 形状 ───────────────────────────── */
+
+export interface MountHttpResult {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface MountRequest {
+  method: string;
+  /** 原始 url（含 query）——路由表按路径部分匹配，控制器拿到的是全量 url。 */
+  url: string;
+  headers: Record<string, string | undefined>;
+  body?: string;
+}
+
+export type MountFaceState = 'ready' | 'dormant';
+
+export interface MountRuntimeStatus {
+  /** 挂载的六条路径（启动日志与验收脚本都读这份）。 */
+  routes: readonly string[];
+  org: MountFaceState;
+  identity: MountFaceState;
+  /** 平台令牌验签（= identity 的 ES256 私钥）：没有它，除 `/v1/auth/*` 外一律 403。 */
+  platformAuth: MountFaceState;
+  agents: MountFaceState;
+}
+
+export interface MountRuntime {
+  status(): MountRuntimeStatus;
+  /** 返回 `null` = 不归我管，调用方必须 `next()`。 */
+  handle(request: MountRequest): Promise<MountHttpResult | null>;
+}
+
+export interface MountRuntimeDeps {
+  /** 建池函数（测试注入假池；生产用 `createSessionPgPool`）。org 与 identity 共用这一份。 */
+  createPool?: (connectionString: string, poolMax: number) => PgPoolWithEnd;
+  /** 时钟（测试用）。 */
+  now?: () => number;
+}
+
+/* ───────────────────────────── 小工具 ───────────────────────────── */
+
+const JSON_HEADERS: Record<string, string> = { 'content-type': 'application/json; charset=utf-8' };
+
+/** 契约 §1.3 信封。 */
+export function mountError(status: number, code: string, message: string, details?: Record<string, unknown>): MountHttpResult {
+  return {
+    status,
+    headers: { ...JSON_HEADERS },
+    body: JSON.stringify({ error: { code, message, ...(details === undefined ? {} : { details }) } }),
+  };
+}
+
+function dormantResult(endpoint: string, reason: string): MountHttpResult {
+  return mountError(403, 'FORBIDDEN', `该面不可用：${reason}`, { endpoint });
+}
+
+/* ───────────────────────────── 装配 ───────────────────────────── */
+
+/**
+ * 纯函数装配：给定 env，返回六条路径的挂载运行时。
+ *
+ * 装配本身**零副作用**（不连库、不连 NATS、不监听端口），第一次 `handle()` 才会打库。
+ * 缺件不抛错、只休眠——server 不能因为"演示期没配 ES256 私钥"整个起不来。
+ */
+export function createMountRuntime(
+  env: Record<string, string | undefined> = process.env,
+  deps: MountRuntimeDeps = {},
+): MountRuntime {
+  const orgRuntime: OrgRuntime = createOrgRuntime(env, deps.createPool === undefined ? {} : { createPool: deps.createPool });
+  const identityRuntime: IdentityRuntime = createIdentityRuntime(
+    env,
+    deps.createPool === undefined && deps.now === undefined
+      ? {}
+      : {
+          ...(deps.createPool === undefined ? {} : { createPool: deps.createPool }),
+          ...(deps.now === undefined ? {} : { now: deps.now }),
+        },
+  );
+
+  // 一份连接池给两边用（org 与 identity 读的是同一个 `DSH__SESSION__PG__URL`，建两个池纯浪费）
+  const pool = orgRuntime.pool ?? identityRuntime.pool;
+
+  /* ── org 三面：用 ALS 主体重新装一遍（仓储复用 createOrgRuntime 建的） ── */
+  const orgDormantReason = '未配置 PG（DSH__ORG__PG__URL / DSH__SESSION__PG__URL）';
+  let orgConfigEndpoint: IdentityHttpEndpoint;
+  let presetEndpoint: IdentityHttpEndpoint;
+  let taskEndpoint: IdentityHttpEndpoint;
+  if (orgRuntime.dormant) {
+    orgConfigEndpoint = dormantEndpoint('/v1/orgs/:orgId/config', orgDormantReason);
+    presetEndpoint = dormantEndpoint('/v1/presets', orgDormantReason);
+    taskEndpoint = dormantEndpoint('/v1/tasks', orgDormantReason);
+  } else {
+    const orgConfigs = orgRuntime.orgConfigRepository;
+    const presets = orgRuntime.presetRepository;
+    const tasks = orgRuntime.taskRepository;
+    if (orgConfigs === undefined || presets === undefined || tasks === undefined) {
+      // 装配错就该启动失败：半残的挂载面比起不来更难查。
+      throw new Error('mount 装配失败：org 运行时未休眠但缺仓储（orgConfig/preset/task）');
+    }
+    orgConfigEndpoint = new OrgConfigController({ auth: alsSubjectAuth(), repository: orgConfigs });
+    presetEndpoint = new PresetController({ auth: alsSubjectAuth(), repository: presets });
+    taskEndpoint = new TaskController({ auth: alsSubjectAuth(), repository: tasks });
+  }
+
+  /* ── /v1/agents：要仓储（PG）但不该被"缺 ES256 私钥"连坐 ── */
+  let agentsEndpoint: IdentityHttpEndpoint;
+  if (pool === undefined) {
+    agentsEndpoint = dormantEndpoint('/v1/agents', orgDormantReason);
+  } else {
+    agentsEndpoint = new AgentController({ auth: alsSubjectAuth(), repository: new IdentityRepository(pool) });
+  }
+
+  /* ── 平台令牌：验签 + epoch（identity 的 TokenService / RevocationService） ── */
+  const verifier = identityRuntime.tokenService;
+  const epochs = identityRuntime.revocationService;
+  const platformAuthDormantReason = identityRuntime.dormant
+    ? 'identity 模块休眠（未配置 ES256 私钥 DSH__IDENTITY__ES256_PRIVATEKEY 或 PG），平台令牌无法验证'
+    : 'identity 模块未提供令牌服务';
+
+  const status = (): MountRuntimeStatus => ({
+    routes: [...MOUNT_PATHS],
+    org: orgRuntime.dormant ? 'dormant' : 'ready',
+    identity: identityRuntime.dormant ? 'dormant' : 'ready',
+    platformAuth: verifier === undefined ? 'dormant' : 'ready',
+    agents: pool === undefined ? 'dormant' : 'ready',
+  });
+
+  async function handle(request: MountRequest): Promise<MountHttpResult | null> {
+    const rawUrl = request.url === '' ? '/' : request.url;
+    const path = rawUrl.split('?')[0] ?? '/';
+    const match = matchMountRoute(request.method, path);
+    // ① 不归我管 → 让出去。`/mcp`（I46）、`/v1/ticker/fire`（I37）、facade、healthz 全走这条。
+    if (match === null) return null;
+
+    const httpRequest = {
+      method: request.method,
+      path: rawUrl,
+      headers: request.headers,
+      ...(request.body === undefined ? {} : { body: request.body }),
+    };
+
+    // ② 发令牌的两个面自己做鉴权（它们校验的是门户令牌/服务凭据，不是平台令牌）
+    if (match.selfAuth) {
+      const endpoint = match.route === 'auth-exchange' ? identityRuntime.authController : identityRuntime.serviceAuthController;
+      return endpoint.handleHttp(httpRequest);
+    }
+
+    // ③ 平台令牌面
+    if (verifier === undefined) return dormantResult(path, platformAuthDormantReason);
+
+    const outcome = await authorizePlatformRequest({
+      authorization: request.headers.authorization,
+      requiredScope: match.requiredScope,
+      verifier: {
+        verify: (token: string) => verifier.verify(token),
+      },
+      ...(epochs === undefined ? {} : { epochs: { epochOf: (id: string) => epochs.epochOf(id) } }),
+    });
+    if (!outcome.ok) {
+      return mountError(outcome.status, outcome.code, outcome.message, outcome.details);
+    }
+
+    const endpoint =
+      match.route === 'orgs'
+        ? orgConfigEndpoint
+        : match.route === 'presets'
+          ? presetEndpoint
+          : match.route === 'tasks'
+            ? taskEndpoint
+            : agentsEndpoint;
+
+    // ④ 主体进 ALS，控制器同步的 auth 端口从那里读（不再验第二遍）
+    return runWithSubject(outcome.subject, () => endpoint.handleHttp(httpRequest));
+  }
+
+  return { status, handle };
+}
