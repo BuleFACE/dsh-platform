@@ -79,10 +79,10 @@
    ],
    "person_days": 0.5,
    "wave": 3,
-   "status": "待派",
+   "status": "已提交",
    "note": "★ 现无绑定用例",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I05",
+   "commit": "e8822dd"
   },
   {
    "id": "I06",
@@ -177,10 +177,10 @@
    "depends_on": "I09",
    "person_days": 0.4,
    "wave": 2,
-   "status": "待派",
+   "status": "已提交",
    "note": "—",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I12",
+   "commit": "1f95f4e"
   },
   {
    "id": "I13",
@@ -398,10 +398,10 @@
    ],
    "person_days": 0.5,
    "wave": 3,
-   "status": "待派",
+   "status": "已提交",
    "note": "★ 不含 agentPreset 字段",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I27",
+   "commit": "fea08df"
   },
   {
    "id": "I28",
@@ -563,10 +563,10 @@
    "depends_on": "I24",
    "person_days": 0.5,
    "wave": 2,
-   "status": "待派",
+   "status": "已提交",
    "note": "工具侧按 `trigger_event_id` 幂等",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I38",
+   "commit": "a606492"
   },
   {
    "id": "I39",
