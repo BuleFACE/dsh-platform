@@ -351,7 +351,7 @@ describe('B29-I41 bind-composer：预设 mcp[] → SignedFragment → /bind 合�
   });
 
   it('端到端：合成结果投给真 BindService，绑定成功且工具集=预设声明（三级交集不收紧）', () => {
-    const h = makeHarness();
+    const h = makeHarness({ now: () => Date.now() }); // 真 BindService 用真钟校验 expiresAt，固定时刻的片段在这里会过期
     const mt = issueMain(h);
     const nonceStore = makeNonceStore('bind-composer-e2e-');
     const fragmentService = new McpFragmentService(new HmacFragmentVerifier(SECRET), POLICY, nonceStore);
@@ -380,7 +380,7 @@ describe('B29-I41 bind-composer：预设 mcp[] → SignedFragment → /bind 合�
   });
 
   it('端到端重放：同一份合成结果 bind 第二次被 nonce 一次性消费拒掉（403 FORBIDDEN_POLICY）', () => {
-    const h = makeHarness();
+    const h = makeHarness({ now: () => Date.now() }); // 真 BindService 用真钟校验 expiresAt，固定时刻的片段在这里会过期
     const mt = issueMain(h);
     const nonceStore = makeNonceStore('bind-composer-replay-');
     const fragmentService = new McpFragmentService(new HmacFragmentVerifier(SECRET), POLICY, nonceStore);
@@ -404,7 +404,7 @@ describe('B29-I41 bind-composer：预设 mcp[] → SignedFragment → /bind 合�
   });
 
   it('端到端：endpoint 不在 MCPHub 白名单时由 /bind 层拒（合成层不越权替它判）', () => {
-    const h = makeHarness();
+    const h = makeHarness({ now: () => Date.now() }); // 真 BindService 用真钟校验 expiresAt，固定时刻的片段在这里会过期
     const mt = issueMain(h);
     const nonceStore = makeNonceStore('bind-composer-wl-');
     const fragmentService = new McpFragmentService(new HmacFragmentVerifier(SECRET), POLICY, nonceStore);
