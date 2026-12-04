@@ -93,10 +93,10 @@
       "depends_on": "I02",
       "person_days": 0.3,
       "wave": 4,
-      "status": "在跑",
-      "note": "落点清单写进 issue 正文",
-      "branch": null,
-      "commit": null
+      "status": "已提交",
+      "note": "15 用例、全量 1198、免真机；回执列 8 处落点（session-binding/session.service/session-projector/c7-authorizer/butler-mcp）；#7 接线挂 I48",
+      "branch": "issue/29-I06",
+      "commit": "73a45ff"
     },
     {
       "id": "I07",
@@ -269,10 +269,10 @@
       "depends_on": "I14–I16",
       "person_days": 0.2,
       "wave": 6,
-      "status": "待派",
-      "note": "—",
-      "branch": null,
-      "commit": null
+      "status": "已提交",
+      "note": "createIdentityRuntime 纯函数 + 9 DI token；休眠只由 no-pg/no-es256-key 触发，休眠端点 403 非 404；15 用例、全量 1263、真机 11 项 GREEN",
+      "branch": "issue/29-I18",
+      "commit": "021d6e2"
     },
     {
       "id": "I19",
@@ -966,6 +966,20 @@
       "note": "用户裁定不新开 issue，挂 I-timefix；扩面 5 文件待追认；+13 用例（同树 1154−13=1141）；真机 9 项 GREEN",
       "branch": "issue/29-timefix",
       "commit": "32384da"
+    },
+    {
+      "id": "I18-挂载",
+      "epic": "E2",
+      "epic_name": "服务账号与令牌交换",
+      "summary": "server 装配收口：identity/org/ticker/mcp 四组 controller 挂到真 URL + act→typ 映射",
+      "whitelist": "`[dir] packages/platform-core/src/mount` + `[file] packages/platform-core/src/app.module.ts`",
+      "depends_on": "I18",
+      "person_days": 0.3,
+      "wave": 13,
+      "status": "已提交",
+      "note": "补丁不占 issue 号；同步端口+异步 epoch 用 AsyncLocalStorage；rw→read/write 翻译在装配侧；27 用例、全量 1290、真机 17 项 GREEN",
+      "branch": "issue/29-I18-mount",
+      "commit": "9694511"
     }
   ]
 }
