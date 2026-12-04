@@ -5,9 +5,9 @@
  "scope_doc": "docs/aaas/15-B29-最小集落地与issue草案-v2.md",
  "base_main": "e17a629",
  "base_branch": "batch/29",
- "base_sha": "5b8ca56",
+ "base_sha": "e410680",
  "pr_target": "batch/29",
- "merge_to_main": "deferred（第 2 波合完一次性合，PR #31 保持 open）；第 7 波已按 I31→I33→I34→I41 squash 合入 batch/29（4e1b6f1→5b8ca56，PR #56–#59，CI 3/3）",
+ "merge_to_main": "deferred（不逐波合，阶段收口点一次性合，PR #31 保持 open）；第 7 波 I31→I33→I34→I41（4e1b6f1→5b8ca56，PR #56–#59）、第 8 波 I30fix→I43→I36→I40（10e0f1d→7d79ec2→d8e781a→e410680，PR #60–#63，CI 3/3）",
  "total_issues": 63,
  "total_person_days": 25.6,
  "issues": [
@@ -210,7 +210,7 @@
    "person_days": 0.5,
    "wave": 6,
    "status": "冻结(待I50)",
-   "note": "★ 对外端点",
+   "note": "对外端点。契约 §3.1-A1 已定死：Authorization: Bearer <portal accessToken>（LibreChat HS256），平台用 portal-jwt-secret 验签 + maxTokenAgeSeconds 卡 iat；members 映射 admin→owner、其余→member。portal-jwt-secret/maxTokenAgeSeconds（I13 收尾）未落地前只能联调、不能验收",
    "branch": null,
    "commit": null
   },
@@ -551,10 +551,10 @@
    ],
    "person_days": 0.4,
    "wave": 4,
-   "status": "待派",
-   "note": "演示不能等真实 09:00",
-   "branch": null,
-   "commit": null
+   "status": "已提交",
+   "note": "TickerScheduler（定时轮重叠跳过+手动轮排队+扫描成功事件全发无上限+单条失败不打断+asOf 拨钟不改幂等键）+ 框架无关 TickerController（B5 形状、§1.3 信封、§5 词表、GET→404、未配令牌 fail-closed 401）；真机抓到并修 safeSubject 漏 domain 段；30/30，同树 1013−30=983；鉴权待切平台令牌（I14/I15）",
+   "branch": "issue/29-I37",
+   "commit": "6c7474c"
   },
   {
    "id": "I38",
@@ -664,7 +664,7 @@
    "person_days": 0.5,
    "wave": 5,
    "status": "待派",
-   "note": "★ 本批唯一不可再拆的心脏",
+   "note": "★ 本批唯一不可再拆的心脏；前置已降级为「I17 落地后装配」（mainTokenId 由 butler 启动期 MainTokenService 自签，不再依赖把 MainTokenLookup 改查 I17）",
    "branch": null,
    "commit": null
   },
@@ -677,10 +677,10 @@
    "depends_on": "I43",
    "person_days": 0.4,
    "wave": 5,
-   "status": "待派",
-   "note": "—",
-   "branch": null,
-   "commit": null
+   "status": "已提交",
+   "note": "backoff.ts：1s×2^n 抖动只向下收封顶 60s；decideRetry（permanent→exhausted→retry）；HourlyWakeLimiter 以 wake_log 为账本算滚动 1 小时窗口；DeadLetterRecorder 写新 dead 行（不改历史）；createWakeGovernor().afterFailure()；25/25，同树 1008−25=983；真库验证 used=3 限流/retryAfterMs≈30min/死信行也计入上限",
+   "branch": "issue/29-I45",
+   "commit": "f824ff7"
   },
   {
    "id": "I46",
@@ -691,10 +691,10 @@
    "depends_on": "I40–I45",
    "person_days": 0.2,
    "wave": 6,
-   "status": "待派",
-   "note": "—",
-   "branch": null,
-   "commit": null
+   "status": "已提交",
+   "note": "butler.module.ts：parseButlerConfig + ButlerRuntime（连 NATS→ensureOrgEventsStream→发布器/扫描器/定时器→HTTP 控制器→（有 runner 才）唤醒循环）+ ButlerBootstrap + ButlerHttpMiddleware（forRoutes * 只拦 /mcp 与 /v1/ticker/fire，不改 main.ts）；org-wake 唯一性三重保证（单点 starter/runner 注入/源码级守卫）；默认 false 休眠零副作用、enabled 无库 fail-fast；真机抓到并修 DSH__C7__NATS__URL 不认导致回落 127.0.0.1（CONNECTION_REFUSED）、stop() 后 status 仍报 wakeLoop=running；15/15，同树 998−15=983；真机冒烟含删流自愈/唯一消费者/两个 HTTP 面/wake_log 闭环",
+   "branch": "issue/29-I46",
+   "commit": "894f032"
   },
   {
    "id": "I47",
@@ -750,10 +750,10 @@
    "depends_on": "D-1~D-3",
    "person_days": 0.4,
    "wave": 0,
-   "status": "待派",
-   "note": "★★ 顶层做；E2/E3/E7/E8 并行的前提",
-   "branch": null,
-   "commit": null
+   "status": "已提交",
+   "note": "★★ 顶层自己写完（479 行）。钉死五件事：POST /v1/auth/exchange（门户 JWT HS256 + maxTokenAgeSeconds 卡 iat）、members 映射（admin→owner，其余 member）、mainTokenId 由 butler 启动期自签（不改 MainTokenLookup 查 I17）、claims 定稿（sub/typ/org/roles/scope/epoch/iat/exp/jti，scope 唯一鉴权依据）、两套 SSE 不许混（AG-UI 帧只有 id:+data:，不加 event:）",
+   "branch": "top/docs-protocol",
+   "commit": "df24d09"
   },
   {
    "id": "I51",
@@ -920,10 +920,10 @@
    "depends_on": "I30",
    "person_days": 0.3,
    "wave": 6,
-   "status": "待派",
-   "note": "同时给 `DSH_SESSIONS` 补 max-bytes",
-   "branch": null,
-   "commit": null
+   "status": "已提交",
+   "note": "ensure-nats-stream.mjs 重写为纯函数+CLI 双用（readConfig/desiredStreams/diffStream/mergeStreamConfig/ensureOne/ensureStreams/connectWithRetry）；新增 NATS_ORG_STREAM/NATS_ORG_SUBJECT/NATS_ORG_MAX_BYTES，DSH_SESSIONS 补 NATS_SESSION_MAX_BYTES（默认 256MiB）；org 流 7d/2min/1 副本与 I30 逐字对齐；23-available-set.yaml initContainer env 1→7；node --test 11/11；真机抓到并修 isNotFound 用 includes(404) 误判；yaml 未 apply（会重建 Deployment）",
+   "branch": "issue/29-I61",
+   "commit": "576e785"
   },
   {
    "id": "I62",
