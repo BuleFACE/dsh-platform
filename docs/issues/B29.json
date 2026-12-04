@@ -5,7 +5,7 @@
  "scope_doc": "docs/aaas/15-B29-最小集落地与issue草案-v2.md",
  "base_main": "e17a629",
  "base_branch": "batch/29",
- "base_sha": "8dfc8ae",
+ "base_sha": "1bb459d",
  "pr_target": "batch/29",
  "merge_to_main": "deferred（第 2 波合完一次性合，PR #31 保持 open）",
  "total_issues": 63,
@@ -47,11 +47,11 @@
    "whitelist": "`[file] packages/platform-core/src/session/session-projector.ts`",
    "depends_on": "I02",
    "person_days": 0.3,
-   "wave": 3,
-   "status": "待派",
-   "note": "—",
-   "branch": null,
-   "commit": null
+   "wave": 6,
+   "status": "已提交",
+   "note": "投影加三元组+executorId/homeId（userId 标 deprecated），normalizeProjectedBinding 补缺键；14/14 用例，同树排除本条 793+14=807，build+lint 绿",
+   "branch": "issue/29-I03",
+   "commit": "f6775c2"
   },
   {
    "id": "I04",
@@ -106,11 +106,11 @@
    "whitelist": "`[file] packages/platform-core/src/audit/audit.types.ts`、`[file] packages/platform-core/src/audit/audit.service.ts`",
    "depends_on": "I05",
    "person_days": 0.3,
-   "wave": 5,
-   "status": "待派",
-   "note": "跨线（audit）",
-   "branch": null,
-   "commit": null
+   "wave": 6,
+   "status": "已提交",
+   "note": "跨线（audit）；主体落 payload.principal（不动表结构）、actor 统一 type:id 且老 actor 原样保留；24/24 用例，同树排除本条 788+24=812",
+   "branch": "issue/29-I07",
+   "commit": "4824b36"
   },
   {
    "id": "I08",
@@ -444,11 +444,11 @@
    "whitelist": "`[file] packages/platform-core/src/org/events/stream.ts`",
    "depends_on": "I29",
    "person_days": 0.4,
-   "wave": 2,
-   "status": "待派",
-   "note": "★",
-   "branch": null,
-   "commit": null
+   "wave": 6,
+   "status": "已提交",
+   "note": "★ 不属 I50 冻结门；三态 created/updated/unchanged + 漂移只对齐 8 字段 + 404 四重兼容 + 退避 3 次；11/11 用例，同树排除本条 801+11=812；接线属 I28",
+   "branch": "issue/29-I30",
+   "commit": "2d0192f"
   },
   {
    "id": "I31",
@@ -579,11 +579,11 @@
     "I20"
    ],
    "person_days": 0.4,
-   "wave": 2,
-   "status": "待派",
-   "note": "—",
-   "branch": null,
-   "commit": null
+   "wave": 6,
+   "status": "已提交",
+   "note": "组织/归属取上下文，归属 agentId→principalId；org.members 只回 uid+role（不带 displayName）；17/17 用例，同树排除本条 801+17=818",
+   "branch": "issue/29-I39",
+   "commit": "197d2e3"
   },
   {
    "id": "I40",
