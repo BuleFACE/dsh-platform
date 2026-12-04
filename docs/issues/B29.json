@@ -5,9 +5,9 @@
  "scope_doc": "docs/aaas/15-B29-最小集落地与issue草案-v2.md",
  "base_main": "e17a629",
  "base_branch": "batch/29",
- "base_sha": "4e1b6f1",
+ "base_sha": "5b8ca56",
  "pr_target": "batch/29",
- "merge_to_main": "deferred（第 2 波合完一次性合，PR #31 保持 open）",
+ "merge_to_main": "deferred（第 2 波合完一次性合，PR #31 保持 open）；第 7 波已按 I31→I33→I34→I41 squash 合入 batch/29（4e1b6f1→5b8ca56，PR #56–#59，CI 3/3）",
  "total_issues": 63,
  "total_person_days": 25.6,
  "issues": [
@@ -446,9 +446,11 @@
    "person_days": 0.4,
    "wave": 6,
    "status": "已提交",
-   "note": "★ 不属 I50 冻结门；三态 created/updated/unchanged + 漂移只对齐 8 字段 + 404 四重兼容 + 退避 3 次；11/11 用例，同树排除本条 801+11=812；接线属 I28",
+   "note": "★ 不属 I50 冻结门；三态 created/updated/unchanged + 漂移只对齐 8 字段 + 404 四重兼容 + 退避 3 次；11/11 用例，同树排除本条 801+11=812；接线属 I28；**第 8 波修正（bb0b18a，挂 I30 名下不新编号）**：生产分支取 jetstreamManager().streams（真 nats 2.29 形状），补 2 条真形状守卫用例（13/13），真机默认路径 unchanged/drifted=[]",
    "branch": "issue/29-I30",
-   "commit": "2d0192f"
+   "commit": "2d0192f",
+   "fix_commit": "bb0b18a",
+   "fix_wave": 8
   },
   {
    "id": "I31",
@@ -531,11 +533,11 @@
     "I29"
    ],
    "person_days": 0.5,
-   "wave": 3,
-   "status": "待派",
-   "note": "★",
-   "branch": null,
-   "commit": null
+   "wave": 8,
+   "status": "已提交",
+   "note": "★ 键 tick:<scheduleId>:<fireAt>（本轮触发时刻）/ tick:<taskId>:<dueAt>；event_id 确定性（sha256→26 位 ULID 字符集）；排程 markFired 条件 UPDATE 抢占，0 行记 concurrent-claim；任务不推进状态；**真机抓到 pg timestamptz 运行时是 Date，直拼键得到 Date.toString（随时区变）→ 新增 toIso 统一归一**；19/19 用例，同树 921+19=940；真机 scan1 两条 ISO 键事件、schedule fired、scan2 仅任务且 event_id 相同",
+   "branch": "issue/29-I36",
+   "commit": "40b2b88"
   },
   {
    "id": "I37",
@@ -596,11 +598,11 @@
     "I39"
    ],
    "person_days": 0.4,
-   "wave": 3,
-   "status": "待派",
-   "note": "—",
-   "branch": null,
-   "commit": null
+   "wave": 8,
+   "status": "已提交",
+   "note": "★ 服务令牌独立（DSH_MCP_SERVICE_TOKEN，Bearer / X-Dsh-Service-Token），timingSafeEqual + 拒空白 + 先比长度，未配置即 401（fail-closed）；不复用用户主令牌/派生令牌/archive.internalToken；组织上下文由平台注入（x-dsh-org-id/trigger-event/principal），缺失即 -32602；initialize 协商 2025-03-26/2025-06-18 并下发会话号；JSON-RPC 单条/批量；24/24 用例，同树 921+24=945；**真库+真 HTTP 冒烟过**（401 → initialize → tools 5 → task.create 落 PG → 重放幂等 → task.get/schedule.create/org.members → 缺上下文 -32602）",
+   "branch": "issue/29-I40",
+   "commit": "78291c7"
   },
   {
    "id": "I41",
@@ -641,11 +643,11 @@
     "I42"
    ],
    "person_days": 0.5,
-   "wave": 4,
-   "status": "待派",
-   "note": "★ 自身事件不触发自己",
-   "branch": null,
-   "commit": null
+   "wave": 8,
+   "status": "已提交",
+   "note": "★ 自身事件不触发自己；不复用 I34 串行 runOrgEventConsumer（await handler 会堵整个 org），复用 ensureOrgEventConsumer + parseOrgEventMessage 自建拉取，在飞上限 maxConcurrentOrgs=4；consumer=durable 全名 org-<name>；ok→complete+ack / failed→release+nak(到 max_deliver 转 term)/retryable:false→dead+term；17/17 用例，同树 921+17=938；真机 org-wave8-smoke received=3/selfSkipped=1/ok=2，processed_event 2 行、wake_log 2 行 ok",
+   "branch": "issue/29-I43",
+   "commit": "b3696d0"
   },
   {
    "id": "I44",
