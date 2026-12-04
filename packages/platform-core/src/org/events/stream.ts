@@ -70,7 +70,12 @@ export interface OrgEventsStreamResult {
   drifted: string[];
 }
 
-/** 单测 seam：只依赖 nats.js manager 的四个方法，不碰真连接。 */
+/**
+ * 单测 seam：只依赖 nats.js **流管理子面**的四个方法，不碰真连接。
+ *
+ * 注意形状：真客户端是 `(await conn.jetstreamManager()).streams`，不是 manager 顶层。
+ * `ensureOrgEventsStream` 的生产分支取的正是 `.streams`；注入 seam 走 `options.manager`（直接给这个子面）。
+ */
 export interface StreamsManagerLike {
   info(name: string): Promise<{ config: StreamConfig }>;
   add(config: StreamConfig): Promise<{ config: StreamConfig }>;
@@ -150,7 +155,9 @@ export async function ensureOrgEventsStream(
     try {
       const manager = options.manager
         ? await options.manager()
-        : ((await connection.jetstreamManager()) as unknown as StreamsManagerLike);
+        // 真 nats 客户端的流管理在 `JetStreamManager.streams` 上（`info/add/update` 不在 manager 顶层）。
+        // 这条 `.streams` 是 I30 首版漏掉的一环：注入 seam 恰好长成了顶层形状，单测全绿、真机必炸。
+        : ((await connection.jetstreamManager()) as unknown as { streams: StreamsManagerLike }).streams;
       return await ensureOnce(manager, desired);
     } catch (error) {
       lastError = error;
