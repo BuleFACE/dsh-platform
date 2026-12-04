@@ -11,7 +11,10 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_DEFAULT_LIMIT,
   AGENT_MAX_LIMIT,
+  AGENT_SCOPE,
   AGENT_SCAN_LIMIT,
+  AGENT_SCOPE_VOCABULARY,
+  assertAgentScopeInVocabulary,
   AgentController,
   type AgentControllerOptions,
   type AgentHttpRequest,
@@ -59,7 +62,7 @@ function makeController(
       subject: {
         uid: 'u-1234',
         ...(options.orgId === null ? {} : { orgId: options.orgId ?? ORG }),
-        scopes: options.scopes ?? ['agent:read', 'agent:write'],
+        scopes: options.scopes ?? ['agent:rw'],
         typ: 'user',
       },
     }),
@@ -168,6 +171,7 @@ describe('AgentController · create', () => {
     expect(res.status).toBe(403);
     expect(JSON.parse(res.body).error.code).toBe('ORG_MISMATCH');
 
+    // I16fix：agent:read / agent:write 是词表外的第 9、第 10 个词，不再被认；没有 agent:rw 就 403
     const readOnly = makeController({ scopes: ['agent:read'] });
     expect((await readOnly.controller.handleHttp(req({ method: 'POST', body: JSON.stringify({ name: 'x' }) }))).status).toBe(403);
     expect((await makeController().controller.handleHttp(req({ method: 'POST', body: JSON.stringify({ name: 'x' }), headers: {} }))).status).toBe(401);
@@ -285,5 +289,45 @@ describe('createAgentNodeHandler（真 HTTP 一把）', () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+});
+
+describe('I16fix · scope 词表闸门（8 词铁律）', () => {
+  it('8 词定稿逐字一致', () => {
+    expect([...AGENT_SCOPE_VOCABULARY]).toEqual([
+      'org:read',
+      'org:write',
+      'preset:rw',
+      'task:rw',
+      'agent:rw',
+      'event:write',
+      'session:read',
+      'ticker:fire',
+    ]);
+  });
+
+  it('/v1/agents 只认 agent:rw，且落在 8 词内', () => {
+    expect(AGENT_SCOPE).toBe('agent:rw');
+    expect([...AGENT_SCOPE_VOCABULARY]).toContain(AGENT_SCOPE);
+    expect(() => assertAgentScopeInVocabulary()).not.toThrow();
+  });
+
+  it('只带词表外的 agent:read / agent:write → 403（第 9、第 10 个词不再生效）', async () => {
+    for (const scopes of [['agent:read'], ['agent:write'], ['agent:read', 'agent:write']]) {
+      const { controller } = makeController({ scopes });
+      const listed = await controller.handleHttp(req({ method: 'GET', path: `/v1/agents?orgId=${ORG}` }));
+      expect(listed.status).toBe(403);
+      expect(JSON.parse(listed.body).error.code).toBe('TOKEN_SCOPE_MISMATCH');
+      const created = await controller.handleHttp(req({ method: 'POST', body: JSON.stringify({ name: 'x' }) }));
+      expect(created.status).toBe(403);
+    }
+  });
+
+  it('agent:rw 同时覆盖建与查；通配 * 也覆盖', async () => {
+    const rw = makeController();
+    expect((await rw.controller.handleHttp(req({ method: 'GET', path: `/v1/agents?orgId=${ORG}` }))).status).toBe(200);
+    expect((await rw.controller.handleHttp(req({ method: 'POST', body: JSON.stringify({ name: 'x' }) }))).status).toBe(201);
+    const star = makeController({ scopes: ['*'] });
+    expect((await star.controller.handleHttp(req({ method: 'GET', path: `/v1/agents?orgId=${ORG}` }))).status).toBe(200);
   });
 });
