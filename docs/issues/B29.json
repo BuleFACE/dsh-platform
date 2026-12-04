@@ -121,10 +121,10 @@
    "depends_on": "I04",
    "person_days": 0.4,
    "wave": 4,
-   "status": "待派",
+   "status": "已提交",
    "note": "跨线；不传给桥，只落绑定",
-   "branch": null,
-   "commit": null
+   "branch": "issue/29-I08",
+   "commit": "6ca15f0"
   },
   {
    "id": "I09",
@@ -194,7 +194,7 @@
    "status": "已提交",
    "note": "★ 唯一允许出现门户 URL 的文件",
    "branch": "issue/29-I13",
-   "commit": "af360f4"
+   "commit": "872c3e8"
   },
   {
    "id": "I14",
