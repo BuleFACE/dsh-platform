@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionBinding, SessionBindingRepository } from './session-binding.js';
 import {
+  normalizeProjectedBinding,
   SessionKvProjector,
   type ProjectedBinding,
   type SessionKvStore,
@@ -11,6 +12,10 @@ function binding(overrides: Partial<SessionBinding> = {}): SessionBinding {
     sessionId: 'sess-1',
     orgId: 'org-1',
     userId: 'user-1',
+    principalType: 'user',
+    principalId: 'user-1',
+    executorId: 'local',
+    homeId: 'legacy',
     state: 'active',
     sourceVersion: 1,
     projectedAt: null,
@@ -136,5 +141,112 @@ describe('SessionKvProjector.rebuildAll（重启从 PG 真相源重建）', () =
   it('空 PG → 0/0', async () => {
     const projector = new SessionKvProjector(new FakeRepo().asRepo(), new FakeKv());
     await expect(projector.rebuildAll(NOW)).resolves.toEqual({ projected: 0, skipped: 0 });
+  });
+});
+
+// ---- B29-I03：投影带三元组、旧值缺键容错 ----
+
+describe('SessionKvProjector · 投影带主体三元组（B29-I03）', () => {
+  it('agent 主体 + butler 执行器 + 非 legacy 工作区全量投影', async () => {
+    const repo = new FakeRepo();
+    repo.bindings.set(
+      'sess-a',
+      binding({
+        sessionId: 'sess-a',
+        userId: 'owner-1',
+        principalType: 'agent',
+        principalId: 'butler:org-1',
+        executorId: 'butler:org-1',
+        homeId: 'home-butler',
+        sourceVersion: 3,
+      }),
+    );
+    const kv = new FakeKv();
+    const projector = new SessionKvProjector(repo.asRepo(), kv);
+
+    await projector.project('sess-a', NOW);
+    expect(kv.store.get('sess-a')).toMatchObject({
+      principalType: 'agent',
+      principalId: 'butler:org-1',
+      executorId: 'butler:org-1',
+      homeId: 'home-butler',
+      userId: 'owner-1',
+      sourceVersion: 3,
+    });
+  });
+
+  it('KV 里的老值（无三元组键）不阻塞覆盖：仍按 PG 版本 CAS 写入新形状', async () => {
+    const repo = new FakeRepo();
+    repo.bindings.set('sess-1', binding({ sourceVersion: 2, executorId: 'pc:DESKTOP-1' }));
+    const kv = new FakeKv();
+    kv.store.set('sess-1', {
+      sessionId: 'sess-1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      state: 'active',
+      sourceVersion: 1,
+      projectedAt: '2026-12-01T04:00:00Z',
+    } as unknown as ProjectedBinding);
+    const projector = new SessionKvProjector(repo.asRepo(), kv);
+
+    await expect(projector.project('sess-1', NOW)).resolves.toEqual({ projected: true, sourceVersion: 2 });
+    expect(kv.store.get('sess-1')).toMatchObject({
+      principalType: 'user',
+      principalId: 'user-1',
+      executorId: 'pc:DESKTOP-1',
+    });
+  });
+});
+
+describe('normalizeProjectedBinding · 旧值缺键容错（B29-I03）', () => {
+  it('老值只带 sessionId/userId/state → 补 user 主体、local 执行器、legacy 工作区', () => {
+    expect(
+      normalizeProjectedBinding({
+        sessionId: 'sess-old',
+        orgId: 'org-1',
+        userId: 'u-1',
+        state: 'active',
+        sourceVersion: 3,
+        projectedAt: '2026-11-01T00:00:00Z',
+      }),
+    ).toEqual({
+      sessionId: 'sess-old',
+      orgId: 'org-1',
+      userId: 'u-1',
+      principalType: 'user',
+      principalId: 'u-1',
+      executorId: 'local',
+      homeId: 'legacy',
+      state: 'active',
+      sourceVersion: 3,
+      projectedAt: '2026-11-01T00:00:00Z',
+    });
+  });
+
+  it('缺 sourceVersion → 0（最老，任何 PG 版本都能覆盖）；缺 projectedAt → 空串', () => {
+    const out = normalizeProjectedBinding({ sessionId: 's', userId: 'u', state: 'suspended' });
+    expect(out?.sourceVersion).toBe(0);
+    expect(out?.projectedAt).toBe('');
+    expect(out?.orgId).toBe('');
+  });
+
+  it('脏 principalType / 空 principalId → 回落 user 主体（不因一个字段丢掉整条读模型）', () => {
+    const out = normalizeProjectedBinding({
+      sessionId: 's',
+      userId: 'u-9',
+      principalType: 'bot',
+      principalId: '',
+      state: 'active',
+    });
+    expect(out).toMatchObject({ principalType: 'user', principalId: 'u-9' });
+  });
+
+  it('不可救的值返回 null：非对象 / 缺 sessionId / state 非法', () => {
+    expect(normalizeProjectedBinding(null)).toBeNull();
+    expect(normalizeProjectedBinding('x')).toBeNull();
+    expect(normalizeProjectedBinding([])).toBeNull();
+    expect(normalizeProjectedBinding({ state: 'active' })).toBeNull();
+    expect(normalizeProjectedBinding({ sessionId: 's', state: 'weird' })).toBeNull();
+    expect(normalizeProjectedBinding({ sessionId: 's', state: 'active', userId: '', principalId: '' })).toBeNull();
   });
 });
