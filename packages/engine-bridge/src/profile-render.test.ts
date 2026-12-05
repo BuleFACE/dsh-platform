@@ -121,7 +121,7 @@ describe('renderProfilePatch · 四例快照', () => {
     expect(result.patchYamlText).not.toContain('plain-token');
   });
 
-  it('带一个 mcp 条目：落 mcp-manager.config.servers，不进顶层插件行', () => {
+  it('带一个 mcp 条目：作为 - insert: 的 dsh-mcp-client 行，不写 mcp-manager.servers', () => {
     const preset = makePreset({
       plugins: [
         {
@@ -141,20 +141,21 @@ describe('renderProfilePatch · 四例快照', () => {
     const result = renderProfilePatch(preset, ORG, ROUTES);
     const yaml = result.patchYamlText;
 
-    // 落在 mcp-manager 行的 servers 段。
-    expect(yaml).toContain('- id: mcp-manager');
-    expect(yaml).toContain('  config:');
-    expect(yaml).toContain('    servers:');
-    expect(yaml).toContain('      "docs-mcp":');
-    expect(yaml).toContain('        transport: "streamable-http"');
-    expect(yaml).toContain('        url: "https://mcp.local/docs"');
-    expect(yaml).toContain('        headers: {}');
-    expect(yaml).toContain('        toolCallTimeoutMs: 10000');
-    expect(yaml).toContain('        failOnStartupError: false');
+    // 落在 - insert: 下的 mcp-client 行；id = mcp-<serverName>，serverName 对得上。
+    expect(yaml).toContain('- insert:');
+    expect(yaml).toContain('- id: "mcp-docs-mcp"');
+    expect(yaml).toContain(`name: "${MCP_CLIENT_PACKAGE}"`);
+    expect(yaml).toContain('serverName: "docs-mcp"');
+    expect(yaml).toContain('transport: "streamable-http"');
+    expect(yaml).toContain('url: "https://mcp.local/docs"');
+    expect(yaml).toContain('headers: {}');
 
-    // 不得渲染成顶层 mcp-client 插件行。
-    expect(yaml).not.toContain(`name: "${MCP_CLIENT_PACKAGE}"`);
-    expect(yaml).not.toContain(`name: '${MCP_CLIENT_PACKAGE}'`);
+    // 不走 manager 形状：headless 未挂 mcp-manager，写 servers 段会 entry not found。
+    expect(yaml).not.toContain('mcp-manager');
+    expect(yaml).not.toContain('servers:');
+    // 进程级固化行不带超时/启动失败开关（这些归 per-turn 合成 patch）。
+    expect(yaml).not.toContain('toolCallTimeoutMs');
+    expect(yaml).not.toContain('failOnStartupError');
 
     // 常规插件仍在预设子插件行下。
     expect(yaml).toContain('- id: "memory"');
@@ -175,16 +176,14 @@ describe('renderProfilePatch · 四例快照', () => {
         '        name: "@dsh/plugin-memory"',
         '        config:',
         '          window: 20',
-        '- id: mcp-manager',
-        "  name: '@deepseek-ai/dsh-mcp-manager'",
-        '  config:',
-        '    servers:',
-        '      "docs-mcp":',
+        '- insert:',
+        '    - id: "mcp-docs-mcp"',
+        `      name: "${MCP_CLIENT_PACKAGE}"`,
+        '      config:',
+        '        serverName: "docs-mcp"',
         '        transport: "streamable-http"',
         '        url: "https://mcp.local/docs"',
         '        headers: {}',
-        '        toolCallTimeoutMs: 10000',
-        '        failOnStartupError: false',
         '- id: agent-default-model',
         "  name: '@deepseek-ai/dsh-agent-default-model'",
         '  config:',
@@ -193,6 +192,37 @@ describe('renderProfilePatch · 四例快照', () => {
         '',
       ].join('\n'),
     );
+  });
+
+  it('stdio 形态 mcp 条目：command/args/env/cwd 进 config，不写 url/headers', () => {
+    const preset = makePreset({
+      plugins: [
+        {
+          name: 'local-mem',
+          package: MCP_CLIENT_PACKAGE,
+          config: {
+            transport: 'stdio',
+            command: 'npx',
+            args: ['-y', '@deepseek-ai/mem-server'],
+            env: { MEM_HOME: '/data/mem' },
+            cwd: '/opt/mem',
+          },
+        },
+      ],
+    });
+
+    const result = renderProfilePatch(preset, ORG, ROUTES);
+    const yaml = result.patchYamlText;
+
+    expect(yaml).toContain('- id: "mcp-local-mem"');
+    expect(yaml).toContain('serverName: "local-mem"');
+    expect(yaml).toContain('transport: "stdio"');
+    expect(yaml).toContain('command: "npx"');
+    expect(yaml).toContain('args: ["-y", "@deepseek-ai/mem-server"]');
+    expect(yaml).toContain('"MEM_HOME": "/data/mem"');
+    expect(yaml).toContain('cwd: "/opt/mem"');
+    expect(yaml).not.toContain('url:');
+    expect(yaml).not.toContain('headers:');
   });
 });
 

@@ -25,8 +25,11 @@ export interface PoolKey {
   readonly profile: string;
   readonly modelRoute: string;
   /**
-   * 预设 id（可空）。**必须进池键**：一个常驻进程只挂一个预设（`--preset` 是进程级参数），
-   * 预设不同就不能共用进程，否则后到的会话会跑在别的预设上。空 = 未指定预设。
+   * 预设 id（可空）。**必须进池键**：一个常驻进程只挂一个预设，预设不同就不能共用进程，
+   * 否则后到的会话会跑在别的预设上。空 = 未指定预设。
+   *
+   * 返工口径（B30-I18-rework）：闭包 CLI 没有 `--preset` 开关，预设由 bridge 侧
+   * 单向渲染成 patch 文件，经 `--patch` 下传；本字段只承担进程分组事实，不再参与 argv 拼装。
    */
   readonly preset?: string;
 }
@@ -370,14 +373,13 @@ export class SdkHost {
     const command = this.opts.dshCommand;
     const file = command[0] ?? 'dsh';
     const prefix = command.slice(1);
-    const preset = (spec.key.preset ?? '').trim();
+    // 闭包 CLI 只认 `--profile <内置 profile 名>` 与可重复的 `--patch <路径>`；
+    // 没有 `--preset` 开关（实测 unknown option '--preset'）。预设由 bridge 侧渲染成
+    // patch 产物后经 `spec.patches` 下传；`spec.key.preset` 仅用于进程分组，不进 argv。
     const argv: string[] = [
       ...prefix,
       '--profile',
       spec.key.profile,
-      // B30-I18：预设 id 单列一个槽位（来自池键的 preset 段）；缺省整段不出现，
-      // 不是传空串——闭包按"无预设"起进程。`--profile` 永远只放内置 profile 名。
-      ...(preset === '' ? [] : ['--preset', preset]),
       ...spec.patches.flatMap((patch) => ['--patch', patch]),
     ];
     const env: NodeJS.ProcessEnv = { DSH_HOME: spec.home };

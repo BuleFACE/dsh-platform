@@ -3,10 +3,13 @@ import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { SdkHost, type SdkChild, type SpawnFn } from './sdk-host.js';
 import { EngineRunner, type TurnSink } from './runner.js';
 import type { BridgeConfig, SessionRecord } from './types.js';
+import type { PresetManifestResolver, PresetRenderBundle } from './runner.js';
+import type { RenderPlugin } from './profile-render.js';
 
 /**
  * B30-I13 · SDK 常驻通道桥接测试。
@@ -48,13 +51,37 @@ function makeFakeChild(): FakeChild {
   return child;
 }
 
+/**
+ * 默认预设渲染输入包：任意预设 id 都能渲染出合法 patch（供既有池复用用例走通主路径）。
+ * 失败路径用例再注入自定义 resolver / 落盘目录。
+ */
+function makeBundle(
+  presetId: string,
+  overrides: Partial<{ model: string; plugins: RenderPlugin[] }> = {},
+): PresetRenderBundle {
+  return {
+    preset: {
+      presetId,
+      name: `管家-${presetId}`,
+      systemPrompt: '',
+      model: overrides.model ?? 'echo-model',
+      plugins: overrides.plugins ?? [],
+    },
+    org: { orgId: 'org-1', name: '演示组织', responsibilities: '平台运维' },
+    routes: [{ route: 'echo', provider: 'echo', models: ['echo-model'] }],
+  };
+}
+
+const defaultResolver: PresetManifestResolver = (presetId) => makeBundle(presetId);
+
 interface Harness {
   host: SdkHost;
   runner: EngineRunner;
   children: FakeChild[];
   queryCount: { n: number };
-  /** 每次 spawn 的 argv（B30-I18：用于断言 `--profile` / `--preset` 两个槽位各放什么）。 */
+  /** 每次 spawn 的 argv（B30-I18-rework：断言 `--profile` 与 `--patch` 槽位；闭包无 `--preset`）。 */
   argvs: string[][];
+  workspaceRoot: string;
 }
 
 function makeHarness(
@@ -62,6 +89,8 @@ function makeHarness(
     modelRoute?: string;
     maxProcesses?: number;
     resolveModelRoute?: (record: SessionRecord) => string;
+    presetResolver?: PresetManifestResolver;
+    presetPatchDir?: string;
   } = {},
 ): Harness {
   const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-bridge-ws-'));
@@ -118,8 +147,10 @@ function makeHarness(
   runner.attachSdkHost(host, {
     modelRoute: options.modelRoute ?? 'route-x',
     resolveModelRoute: options.resolveModelRoute,
+    presetResolver: options.presetResolver ?? defaultResolver,
+    presetPatchDir: options.presetPatchDir,
   });
-  return { host, runner, children, queryCount, argvs };
+  return { host, runner, children, queryCount, argvs, workspaceRoot };
 }
 
 function collectSink(): { lines: string[]; sink: TurnSink } {
@@ -365,63 +396,140 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
 });
 
 /**
- * B30-I18 · `--profile` 与 `--preset` 分槽。
+ * B30-I18-rework · 预设渲染成 patch，宿主只传 `--profile` + `--patch`。
  *
- * 真机现场（I17 第三轮）：`record.agentPreset`（调用方塞的是 agentId）被当 profile 名传给闭包，
- * 闭包回 `profile "agt_..." does not exist`，turn 恒 INITIALIZE_FAILED。这里钉死两件事：
- * ① `--profile` 恒为内置 profile 名（缺省 headless），永不吃 agentId；
- * ② 预设 id 只进 `--preset`，且为空时**整段不出现**（不是传空串）。
+ * 闭包 CLI 没有 `--preset`（真机实测 `unknown option '--preset'`）。返工口径：
+ * 渲染层把预设 manifest 单向渲染成 patch 文件，宿主 argv 只放内置 profile 名与 `--patch <产物>`；
+ * 预设 id 仍进池键（一个常驻进程只挂一个预设，进程级事实不变）。
  */
-describe('B30-I18 `--profile` / `--preset` 分槽', () => {
+describe('B30-I18-rework 预设 → patch 单向渲染', () => {
   function argvOf(harness: Harness): string[] {
     const argv = harness.argvs[0];
     expect(argv).toBeDefined();
     return argv as string[];
   }
 
-  it('会话带 agentId（最小集现状）→ agentId 只进 --preset，--profile 仍是 headless', async () => {
+  it('预设存在 → 产物文件真实生成、绝对路径进 --patch、YAML 可解析；argv 无 --preset', async () => {
     const harness = makeHarness();
     const { runner, host } = harness;
-    const a = runner.openSession({ sessionId: 'session-i18', agentPreset: 'agt_01M9389AX5JRP1SS9F6WSDTRKQ' });
-    runner.startTurn(a.sessionId, 'hello', collectSink().sink);
-    await waitFor(() => harness.queryCount.n > 0);
-
-    const argv = argvOf(harness);
-    expect(argv[argv.indexOf('--profile') + 1]).toBe('headless');
-    expect(argv[argv.indexOf('--preset') + 1]).toBe('agt_01M9389AX5JRP1SS9F6WSDTRKQ');
-    expect(argv.filter((arg) => arg === '--profile')).toHaveLength(1);
-    expect(argv.filter((arg) => arg === '--preset')).toHaveLength(1);
-    // 池键也只由内置 profile 构成：agentId 不参与进程分组
-    expect(
-      host.get({ profile: 'headless', preset: 'agt_01M9389AX5JRP1SS9F6WSDTRKQ', modelRoute: 'route-x' }),
-    ).toBeDefined();
-    expect(host.get({ profile: 'agt_01M9389AX5JRP1SS9F6WSDTRKQ', modelRoute: 'route-x' })).toBeUndefined();
-    // 没有预设的会话与带预设的会话不共用进程
-    expect(host.get({ profile: 'headless', modelRoute: 'route-x' })).toBeUndefined();
-  });
-
-  it('会话不带预设 → 不传 --preset（闭包按无预设起进程），--profile 仍为 headless', async () => {
-    const harness = makeHarness();
-    const { runner } = harness;
-    const a = runner.openSession({ sessionId: 'session-i18-none' });
-    runner.startTurn(a.sessionId, 'hello', collectSink().sink);
+    const a = runner.openSession({ sessionId: 'session-i18', agentPreset: 'ps_demo' });
+    const sink = collectSink();
+    runner.startTurn(a.sessionId, 'hello', sink.sink);
     await waitFor(() => harness.queryCount.n > 0);
 
     const argv = argvOf(harness);
     expect(argv[argv.indexOf('--profile') + 1]).toBe('headless');
     expect(argv).not.toContain('--preset');
+    const patchIdx = argv.indexOf('--patch');
+    expect(patchIdx).toBeGreaterThanOrEqual(0);
+    const patchFile = argv[patchIdx + 1] as string;
+    expect(path.isAbsolute(patchFile)).toBe(true);
+    expect(fs.existsSync(patchFile)).toBe(true);
+    const parsed = parseYaml(fs.readFileSync(patchFile, 'utf8'));
+    expect(Array.isArray(parsed)).toBe(true);
+    // 池键 preset 段保留：进程分组事实不变，预设 id 不参与 profile 槽
+    expect(host.get({ profile: 'headless', preset: 'ps_demo', modelRoute: 'route-x' })).toBeDefined();
+    expect(host.get({ profile: 'ps_demo', modelRoute: 'route-x' })).toBeUndefined();
   });
 
-  it('内建 profile 可经装配参数覆盖（DSH_PRESET_PROFILE 语义），不影响 --preset 槽位', async () => {
+  it('预设带 mcp-client 插件 → 产物 - insert: 行含 dsh-mcp-client 与 serverName', async () => {
+    const resolver: PresetManifestResolver = (id) =>
+      makeBundle(id, {
+        plugins: [
+          {
+            name: 'docs-mcp',
+            package: '@deepseek-ai/dsh-mcp-client',
+            config: { transport: 'streamable-http', url: 'https://mcp.local/docs' },
+          },
+        ],
+      });
+    const harness = makeHarness({ presetResolver: resolver });
+    const { runner } = harness;
+    const a = runner.openSession({ sessionId: 'session-i18-mcp', agentPreset: 'ps_mcp' });
+    const sink = collectSink();
+    runner.startTurn(a.sessionId, 'hello', sink.sink);
+    await waitFor(() => harness.queryCount.n > 0);
+
+    const argv = argvOf(harness);
+    const patchFile = argv[argv.indexOf('--patch') + 1] as string;
+    const text = fs.readFileSync(patchFile, 'utf8');
+    expect(text).toContain('- insert:');
+    expect(text).toContain('@deepseek-ai/dsh-mcp-client');
+    expect(text).toContain('serverName: "docs-mcp"');
+    expect(text).not.toContain('mcp-manager');
+    expect(text).not.toContain('servers:');
+    expect(Array.isArray(parseYaml(text))).toBe(true);
+  });
+
+  it('会话不带预设 → 不产生 --patch，也无 --preset，--profile 仍为 headless', async () => {
+    const harness = makeHarness();
+    const { runner } = harness;
+    const a = runner.openSession({ sessionId: 'session-i18-none' });
+    const sink = collectSink();
+    runner.startTurn(a.sessionId, 'hello', sink.sink);
+    await waitFor(() => harness.queryCount.n > 0);
+
+    const argv = argvOf(harness);
+    expect(argv[argv.indexOf('--profile') + 1]).toBe('headless');
+    expect(argv).not.toContain('--preset');
+    expect(argv).not.toContain('--patch');
+  });
+
+  it('内建 profile 可经装配参数覆盖（DSH_PRESET_PROFILE 语义），预设产物走 --patch', async () => {
     const harness = makeHarness();
     const { runner, host } = harness;
-    runner.attachSdkHost(host, { modelRoute: 'route-x', profile: 'headless-safe' });
+    runner.attachSdkHost(host, {
+      modelRoute: 'route-x',
+      profile: 'headless-safe',
+      presetResolver: defaultResolver,
+    });
     const a = runner.openSession({ sessionId: 'session-i18-profile', agentPreset: 'preset-7' });
-    runner.startTurn(a.sessionId, 'hello', collectSink().sink);
+    const sink = collectSink();
+    runner.startTurn(a.sessionId, 'hello', sink.sink);
     await waitFor(() => harness.queryCount.n > 0);
 
     const argv = argvOf(harness);
     expect(argv[argv.indexOf('--profile') + 1]).toBe('headless-safe');
-    expect(argv[argv.indexOf('--preset') + 1]).toBe('preset-7');
+    expect(argv).not.toContain('--preset');
+    const patchIdx = argv.indexOf('--patch');
+    expect(patchIdx).toBeGreaterThanOrEqual(0);
+    expect(fs.existsSync(argv[patchIdx + 1] as string)).toBe(true);
+  });
+
+  it('预设不存在（解析器返回 undefined）→ PRESET_NOT_FOUND 错误终态，不起进程、不静默跑无预设', async () => {
+    const harness = makeHarness({ presetResolver: () => undefined });
+    const { runner, host, children } = harness;
+    const a = runner.openSession({ sessionId: 'session-i18-miss', agentPreset: 'ps_missing' });
+    const sink = collectSink();
+    runner.startTurn(a.sessionId, 'hello', sink.sink);
+    await waitFor(() => sink.lines.some((line) => JSON.parse(line).code === 'PRESET_NOT_FOUND'));
+    expect(children).toHaveLength(0);
+    expect(host.snapshot()).toHaveLength(0);
+  });
+
+  it('渲染失败（模型不在路由表）→ PRESET_RENDER_FAILED 错误终态，不静默回退无预设', async () => {
+    const resolver: PresetManifestResolver = (id) => makeBundle(id, { model: 'unknown-model' });
+    const harness = makeHarness({ presetResolver: resolver });
+    const { runner, host, children } = harness;
+    const a = runner.openSession({ sessionId: 'session-i18-render', agentPreset: 'ps_bad' });
+    const sink = collectSink();
+    runner.startTurn(a.sessionId, 'hello', sink.sink);
+    await waitFor(() => sink.lines.some((line) => JSON.parse(line).code === 'PRESET_RENDER_FAILED'));
+    expect(children).toHaveLength(0);
+    expect(host.snapshot()).toHaveLength(0);
+  });
+
+  it('patch 落盘失败（目录被既有文件占用）→ PRESET_PATCH_WRITE_FAILED 错误终态', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-bridge-writefail-'));
+    const blocker = path.join(ws, 'blocker');
+    fs.writeFileSync(blocker, 'occupied');
+    const harness = makeHarness({ presetPatchDir: path.join(blocker, 'sub') });
+    const { runner, host, children } = harness;
+    const a = runner.openSession({ sessionId: 'session-i18-write', agentPreset: 'ps_write' });
+    const sink = collectSink();
+    runner.startTurn(a.sessionId, 'hello', sink.sink);
+    await waitFor(() => sink.lines.some((line) => JSON.parse(line).code === 'PRESET_PATCH_WRITE_FAILED'));
+    expect(children).toHaveLength(0);
+    expect(host.snapshot()).toHaveLength(0);
   });
 });
