@@ -71,14 +71,76 @@ services:
   # ── base 运行时（alpha.3 dsh 闭包；镜像归 I02 产出）──────────────────────────
   # B30 D-7：engine-bridge 是 base 进程的父进程，dsh 以 SDK 子进程方式被拉起；
   # 本服务承载运行时镜像，运行时闭包经共享卷对 engine-bridge 可见（只读挂载）。
-  # 常驻形态 / 入口命令随 I02 的 dsh-runtime.Dockerfile 定稿后对齐；本文件不写死启动命令。
+  #
+  # B30-I17：镜像里的闭包在 `/usr/local/lib/node_modules/@deepseek-ai/dsh`，而卷挂在
+  # `/app/runtime/dsh`，此前**没有任何一步把两者接起来**（卷恒空 → bridge 找不到
+  # `lib/profile-boot.js`）。这里改成「幂等填充 + 常驻」：卷空才 cp，非空跳过（重启不覆盖），
+  # 填完 `sleep infinity` 当纯供给容器。镜像本身不动（不重建 I02 产物）。
+  # 命名卷初始属主是 root，node 用户（uid 1000）写不进去 → 本服务以 root 跑。
   dsh-runtime:
     image: ${IMAGE_REGISTRY}/dsh-agent/dsh-runtime-test:${IMAGE_TAG:-b30-76ea941}
     container_name: dsh-runtime
     restart: unless-stopped
+    user: "0:0"
     networks: [dsh-net]
+    environment:
+      DSH_RUNTIME_SRC: ${DSH_RUNTIME_SRC:-/usr/local/lib/node_modules/@deepseek-ai/dsh}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        src="$${DSH_RUNTIME_SRC}"
+        dst=/app/runtime/dsh
+        if [ ! -d "$${src}" ]; then
+          echo "[dsh-runtime] 闭包源不存在：$${src}（镜像形状变了？）" >&2
+          exit 1
+        fi
+        if [ -z "$$(ls -A "$${dst}" 2>/dev/null)" ]; then
+          echo "[dsh-runtime] runtime-bundle 为空，从 $${src} 填充"
+          cp -a "$${src}/." "$${dst}/"
+          echo "[dsh-runtime] 填充完成：$$(ls -A "$${dst}" | wc -l) 个条目"
+        else
+          echo "[dsh-runtime] runtime-bundle 已有 $$(ls -A "$${dst}" | wc -l) 个条目，跳过拷贝（幂等）"
+        fi
+        if [ ! -f "$${dst}/lib/profile-boot.js" ]; then
+          echo "[dsh-runtime] 填充后仍缺 lib/profile-boot.js，拒绝常驻" >&2
+          exit 1
+        fi
+        exec sleep infinity
     volumes:
       - runtime-bundle:/app/runtime/dsh
+
+  # ── bootstrap（一次性：建表 + 种一个联调服务主体）──────────────────────────────
+  # B30-I17：最小集此前没有建表步骤（initdb 只 CREATE DATABASE），也没有任何服务主体，
+  # 于是 `POST /v1/auth/token` 无处校验、CLI 拿不到平台令牌。本服务用 platform-core 镜像里的
+  # node + pg，按顺序执行仓内既有 `.sql` 迁移（只读挂载，**不复制 DDL**，避免两份真相），
+  # 再幂等 upsert 一个服务主体（凭据只存 scrypt 哈希；明文只在 `.env`，不入库、不回显）。
+  # 迁移全为 `IF NOT EXISTS`，重复 up 安全。
+  bootstrap:
+    image: ${IMAGE_REGISTRY}/dsh-agent/platform-core-test:${IMAGE_TAG:-b30-76ea941}
+    container_name: dsh-bootstrap
+    restart: "no"
+    networks: [dsh-net]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DSH__SESSION__PG__URL: ${DSH__SESSION__PG__URL}
+      BOOTSTRAP_ORG: ${BOOTSTRAP_ORG:-org-a}
+      BOOTSTRAP_CLIENT_ID: ${BOOTSTRAP_CLIENT_ID:-svc-e2e}
+      BOOTSTRAP_CLIENT_SECRET: ${BOOTSTRAP_CLIENT_SECRET}
+      BOOTSTRAP_DISPLAY_NAME: ${BOOTSTRAP_DISPLAY_NAME:-b30-e2e 服务主体}
+    entrypoint: ["node", "/bootstrap/seed.mjs"]
+    volumes:
+      - ./bootstrap:/bootstrap:ro
+      - ../../packages/platform-core/src/identity/migrations/001_identity.up.sql:/bootstrap/sql/10-identity.sql:ro
+      - ../../packages/platform-core/src/org/migrations/001_org_config.sql:/bootstrap/sql/20-org-config.sql:ro
+      - ../../packages/platform-core/src/org/migrations/002_preset.sql:/bootstrap/sql/21-preset.sql:ro
+      - ../../packages/platform-core/src/org/migrations/003_task.sql:/bootstrap/sql/22-task.sql:ro
+      - ../../packages/platform-core/src/org/migrations/004_schedule.sql:/bootstrap/sql/23-schedule.sql:ro
+      - ../../packages/platform-core/src/session/migrations/001_session_binding.up.sql:/bootstrap/sql/30-session-binding.sql:ro
+      - ../../packages/platform-core/src/session/migrations/002_org_membership.up.sql:/bootstrap/sql/31-org-membership.sql:ro
+      - ../../packages/platform-core/src/session/migrations/003_session_binding_principal.up.sql:/bootstrap/sql/32-session-binding-principal.sql:ro
 
   # ── engine-bridge（薄网关 = base 的 SDK 宿主）────────────────────────────────
   engine-bridge:
@@ -141,6 +203,9 @@ services:
         condition: service_started
       engine-bridge:
         condition: service_started
+      # 建表 + 种子主体必须成功，否则 /v1/auth/token 无处校验、端点全 503
+      bootstrap:
+        condition: service_completed_successfully
     environment:
       # 运行环境 / 服务监听
       DSH__APP__ENV: ${DSH_APP_ENV:-test}
@@ -172,6 +237,9 @@ services:
       DSH__IDENTITY__PG__URL: ${DSH__IDENTITY__PG__URL}
       DSH__IDENTITY__ES256_PRIVATEKEY: ${DSH__IDENTITY__ES256_PRIVATEKEY}
       DSH__IDENTITY__ES256_PUBLICKEY: ${DSH__IDENTITY__ES256_PUBLICKEY}
+      # 服务凭据可申请的 scope 白名单（JSON：{"<clientId>":["agent:rw","preset:rw"]}）；
+      # 缺省空 = 任何 scope 请求都 403。clientId 与 bootstrap 种子主体同一个。
+      DSH__IDENTITY__CLIENTSCOPES: ${DSH__IDENTITY__CLIENTSCOPES:-{}}
       DSH__AUTH__PORTALJWTSECRET: ${DSH__AUTH__PORTALJWTSECRET}
       DSH__ORG__PG__URL: ${DSH__ORG__PG__URL}
       DSH__ORG__TOKEN: ${DSH__ORG__TOKEN}

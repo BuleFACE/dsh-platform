@@ -142,6 +142,9 @@ class DshClient:
         *,
         portal_token: str | None = None,
         portal_token_provider: Callable[[], str | None] | None = None,
+        access_token: str | None = None,
+        access_token_expires_at: float | None = None,
+        access_token_org_id: str | None = None,
         cookie_jar_path: str | Path | None = None,
         ca_bundle: str | Path | None = None,
         verify_tls: bool = True,
@@ -164,6 +167,24 @@ class DshClient:
         self._jar: LWPCookieJar = load_jar(self._cookie_path)
         self._on_token_refreshed = on_token_refreshed
         self._tokens: TokenSet | None = None
+        # B30-I17：允许直接注入一枚**已换好的**平台令牌（服务凭据换来的、无门户令牌的场景）。
+        # 只在**没有门户令牌**时生效：有门户令牌就照旧每次 exchange（既有语义不变，
+        # 门户侧轮换/吊销能立刻反映到下一次请求）。
+        seeded = (access_token or "").strip()
+        if seeded != "" and self.portal_token is None:
+            expires_at = (
+                float(access_token_expires_at)
+                if access_token_expires_at is not None
+                else self._clock() + 3600.0
+            )
+            self._tokens = TokenSet(
+                access_token=seeded,
+                token_type="Bearer",
+                expires_at=expires_at,
+                org_id=access_token_org_id,
+                roles=[],
+                scope=[],
+            )
         self._context = build_ssl_context(ca_bundle, verify=verify_tls)
         self._opener = urllib.request.build_opener(
             urllib.request.HTTPCookieProcessor(self._jar),
@@ -212,6 +233,11 @@ class DshClient:
 
         portal = self.portal_token
         if not portal:
+            if self._tokens is not None:
+                raise DshAuthError(
+                    "平台令牌已过期，且本地没有门户令牌可换新的：重新 `dsh login`"
+                    "（服务凭据登录就再用 --client-id/--client-secret 换一枚）"
+                )
             raise DshAuthError("缺少门户令牌：先用 `dsh login` 或给 DshClient 传 portal_token")
 
         response = self._send(

@@ -46,9 +46,10 @@ docker compose down -v      # 停栈并删数据卷（联调重置用）
 | mongo | `${MONGO_IMAGE:-mongo:7}` | 27017 | 27017 | — | `MONGO_ROOT_USERNAME`、`MONGO_ROOT_PASSWORD` |
 | nats | `${NATS_IMAGE:-nats:2.10-alpine}` | 4222 | 4222 | — | （无业务 env） |
 | postgres | `${POSTGRES_IMAGE:-postgres:16-alpine}` | 5432 | 5432 | — | `POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` |
-| dsh-runtime | `${IMAGE_REGISTRY}/dsh-agent/dsh-runtime-test:${IMAGE_TAG:-b30-76ea941}` | — | — | — | （运行时自身，无业务 env） |
+| dsh-runtime | `${IMAGE_REGISTRY}/dsh-agent/dsh-runtime-test:${IMAGE_TAG:-b30-76ea941}` | — | — | — | `DSH_RUNTIME_SRC`（闭包源路径，缺省 `/usr/local/lib/node_modules/@deepseek-ai/dsh`） |
+| bootstrap | 同 platform-core 镜像 | — | — | postgres(healthy) | `DSH__SESSION__PG__URL`、`BOOTSTRAP_ORG`、`BOOTSTRAP_CLIENT_ID`、`BOOTSTRAP_CLIENT_SECRET`、`BOOTSTRAP_DISPLAY_NAME` |
 | engine-bridge | `${IMAGE_REGISTRY}/dsh-agent/engine-bridge-test:${IMAGE_TAG:-b30-76ea941}` | 8100 | 8100 | nats、dsh-runtime | `DSH_BRIDGE_HOST`、`DSH_BRIDGE_PORT`、`DSH_EVENT_STORE`、`NATS_URL`、`DSH_INTERNAL_TOKEN`、`DSH_RUNTIME_DIR`、`DSH_BIN`、`DSH_BIN_ARGS`、`DSH_PRESET_ENABLED`、`DSH_PRESET_PROFILE`、`DSH_PRESET_HOME`、`DSH_WORKSPACE_ROOT`、`DSH_BRIDGE_PASSTHROUGH_ENV`、`DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DSH_ARCHIVE_PLATFORM_URL`、`DSH_ARCHIVE_INTERNAL_TOKEN` |
-| platform-core | `${IMAGE_REGISTRY}/dsh-agent/platform-core-test:${IMAGE_TAG:-b30-76ea941}` | 3100 | 3100 | mongo(healthy)、postgres(healthy)、nats、engine-bridge | 非敏感：`DSH__APP__ENV`、`DSH__SERVER__HOST`、`DSH__SERVER__PORT`、`DSH__LOGGING__LEVEL`、`DSH__ENGINE__ADAPTER`、`DSH__ENGINE__RESOLVER`、`DSH__ENGINE__BASEURL`、`DSH__ENGINE__TIMEOUTMS`、`DSH__STORAGE__MONGO__URI`、`DSH__STORAGE__MONGO__DBNAME`、`BUTLER_NATS_URL`、`DSH__EVENTS__NATS__URL`；凭据：`DSH__FACADE__APIKEY`、`DSH__MCP__FRAGMENT__HMACSECRET`、`DSH__ARCHIVE__INTERNALTOKEN`、`DSH__AUDIT__INGESTTOKEN`、`DSH__AUDIT__ADMINTOKEN`、`DSH__ENGINE__SCHEDULERTOKEN`、`DSH__FOURLIB__PG__URL`、`DSH__AUDIT__PG__URL`、`DSH__SESSION__PG__URL`、`DSH__IDENTITY__PG__URL`、`DSH__IDENTITY__ES256_PRIVATEKEY`、`DSH__IDENTITY__ES256_PUBLICKEY`、`DSH__AUTH__PORTALJWTSECRET`、`DSH__ORG__PG__URL`、`DSH__ORG__TOKEN`、`DSH__EVENTS__TOKEN`、`DSH_TICKER_TOKEN`、`DSH_MCP_SERVICE_TOKEN` |
+| platform-core | `${IMAGE_REGISTRY}/dsh-agent/platform-core-test:${IMAGE_TAG:-b30-76ea941}` | 3100 | 3100 | mongo(healthy)、postgres(healthy)、nats、engine-bridge、bootstrap(completed) | 非敏感：`DSH__APP__ENV`、`DSH__SERVER__HOST`、`DSH__SERVER__PORT`、`DSH__LOGGING__LEVEL`、`DSH__ENGINE__ADAPTER`、`DSH__ENGINE__RESOLVER`、`DSH__ENGINE__BASEURL`、`DSH__ENGINE__TIMEOUTMS`、`DSH__STORAGE__MONGO__URI`、`DSH__STORAGE__MONGO__DBNAME`、`BUTLER_NATS_URL`、`DSH__EVENTS__NATS__URL`、`DSH__IDENTITY__CLIENTSCOPES`；凭据：`DSH__FACADE__APIKEY`、`DSH__MCP__FRAGMENT__HMACSECRET`、`DSH__ARCHIVE__INTERNALTOKEN`、`DSH__AUDIT__INGESTTOKEN`、`DSH__AUDIT__ADMINTOKEN`、`DSH__ENGINE__SCHEDULERTOKEN`、`DSH__FOURLIB__PG__URL`、`DSH__AUDIT__PG__URL`、`DSH__SESSION__PG__URL`、`DSH__IDENTITY__PG__URL`、`DSH__IDENTITY__ES256_PRIVATEKEY`、`DSH__IDENTITY__ES256_PUBLICKEY`、`DSH__AUTH__PORTALJWTSECRET`、`DSH__ORG__PG__URL`、`DSH__ORG__TOKEN`、`DSH__EVENTS__TOKEN`、`DSH_TICKER_TOKEN`、`DSH_MCP_SERVICE_TOKEN` |
 
 ## 5. 变量
 
@@ -82,6 +83,13 @@ docker compose down -v      # 停栈并删数据卷（联调重置用）
 ## 8. 边界与已知偏差
 
 - 白名单仅 `deploy/compose/**`；未改 `deploy/platform-core/**`、`deploy/releases/latest.yaml` 或任何 k8s 清单。
-- `dsh-runtime` 服务的常驻形态 / 入口命令随 I02 的 `dsh-runtime.Dockerfile` 定稿后对齐；本编排先按独立服务声明镜像与共享卷，未写死启动命令。
+- **B30-I17 起 `dsh-runtime` 有明确形态**：卷空则从镜像内 `/usr/local/lib/node_modules/@deepseek-ai/dsh`
+  幂等 `cp -a` 到 `/app/runtime/dsh`，填完 `sleep infinity` 常驻（供给容器）；卷非空跳过拷贝。
+  填完仍缺 `lib/profile-boot.js` 就非零退出，**不静默常驻**。镜像本身未改（I02 产物不动）。
+- **B30-I17 起补 `bootstrap` 一次性服务**：按序执行仓内既有 `.sql`（只读挂载，不复制 DDL）+ 幂等种一个
+  服务主体（凭据只存 scrypt 哈希）。最小集此前**没有建表步骤**，平台端点一打库就 503。
 - 单机编排中 engine-bridge 走 `DSH__ENGINE__RESOLVER=static` 直连桥地址，不经调度器；调度器（warmpool）不在本最小集内。
 - NATS JetStream 流（`DSH_SESSIONS` / `ORG_EVENTS`）的初始化脚本在 k8s 侧由 init 容器承担；compose 形态下的流初始化方式待 I15 端到端验收脚本一并补齐。
+- `initdb/01-create-databases.sql` 只在**空数据目录**首启执行；已有卷不会重跑——所以建表放在每次 `up` 都会跑的
+  `bootstrap` 里（迁移全 `IF NOT EXISTS`），不要指望 `initdb` 补表。
+

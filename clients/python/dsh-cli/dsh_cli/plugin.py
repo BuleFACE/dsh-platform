@@ -61,6 +61,9 @@ def _client(args: argparse.Namespace, base_url: str) -> DshClient:
     return DshClient(
         base_url,
         portal_token=saved.portal_token if saved else None,
+        access_token=saved.access_token if saved else None,
+        access_token_expires_at=saved.expires_at if saved else None,
+        access_token_org_id=saved.org_id if saved else None,
         cookie_jar_path=credentials.cookie_path(),
         ca_bundle=args.ca_bundle,
         verify_tls=not getattr(args, "insecure", False),
