@@ -13,5 +13,8 @@
   },
   "dependencies": {
     "nats": "2.29.3"
+  },
+  "devDependencies": {
+    "yaml": "2.9.1"
   }
 }
