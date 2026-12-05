@@ -285,6 +285,12 @@ export interface SdkHostAttachOptions {
   model?: string;
   /** DSH_HOME 注入常驻进程；缺省取 `config.preset.home` / `DSH_HOME` / 工作区下 `.sdk-home`。 */
   home?: string;
+  /**
+   * 内置 profile 名（B30-I18）：进池键的 `profile` 段、装配 `--profile`。
+   * 缺省取 `config.preset.profile` / `DSH_PRESET_PROFILE` / `headless`。
+   * **与预设 id 严格分开**——预设 id 走 `SdkLaunchSpec.preset`（`--preset`）。
+   */
+  profile?: string;
 }
 
 /** 常驻进程内一条 JSON-RPC 待决请求。 */
@@ -336,7 +342,9 @@ export class EngineRunner {
   private presetChannel: PresetChannel | null = null;
   /** I13：SDK 常驻进程池；未装配时 turn 走 legacy one-shot 通道（I14 撤出主路径）。 */
   private sdkHost: SdkHost | null = null;
-  private sdkOptions: Required<Pick<SdkHostAttachOptions, 'modelRoute' | 'provider' | 'model' | 'home'>> | null = null;
+  private sdkOptions: Required<
+    Pick<SdkHostAttachOptions, 'modelRoute' | 'provider' | 'model' | 'home' | 'profile'>
+  > | null = null;
   private sdkRouteResolver: ((record: SessionRecord) => string) | null = null;
   private readonly sdkBridges = new Map<string, SdkEntryBridge>();
   version = 'unknown';
@@ -406,6 +414,10 @@ export class EngineRunner {
       provider: options.provider ?? process.env.DSH_SDK_PROVIDER ?? 'deepseek-official',
       model: options.model ?? process.env.DSH_SDK_MODEL ?? 'deepseek-v4-flash',
       home,
+      // 内置 profile 名（`--profile` 槽位）；缺省对齐薄驱动：DSH_PRESET_PROFILE 或 headless。
+      profile:
+        (options.profile ?? this.config.preset?.profile ?? process.env.DSH_PRESET_PROFILE ?? '').trim() ||
+        'headless',
     };
     this.sdkRouteResolver = options.resolveModelRoute ?? null;
   }
@@ -1173,10 +1185,16 @@ export class EngineRunner {
       return;
     }
     const modelRoute = this.sdkRouteResolver?.(record) ?? opts.modelRoute;
+    // B30-I18：`--profile` 只放内置 profile 名（进程级固定），会话请求的预设 id 走 `--preset`。
+    // 老实现把 `record.agentPreset`（调用方常塞 agentId）填进 profile 槽，闭包报
+    // `profile "agt_..." does not exist`。这里两者严格分开，且预设为空就不传。
+    const preset = (record.agentPreset ?? '').trim();
     const spec: SdkLaunchSpec = {
       key: {
-        profile: record.agentPreset?.trim() || 'default',
+        profile: opts.profile,
         modelRoute,
+        // 预设进池键：一个常驻进程只挂一个预设，不同预设不能共用进程。
+        ...(preset === '' ? {} : { preset }),
       },
       patches: [],
       home: opts.home,

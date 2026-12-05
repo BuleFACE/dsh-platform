@@ -9,8 +9,8 @@
   "pr_target": "batch/30",
   "runtime_version": "dsh 0.2.3-alpha.3",
   "merge_to_main": "本批暂不合 main；每波只合进 batch/30",
-  "total_issues": 17,
-  "total_person_days": 8.5,
+  "total_issues": 18,
+  "total_person_days": 9.0,
   "waves": {
     "1": "I01–I08（草案第 1 波 I01–I04 + 第 2 波 I05–I08 合并，8 条并行；用户拍板）",
     "2": "I09 / I11 / I12（等用户确认后再派）",
@@ -18,7 +18,8 @@
     "4": "I14",
     "5": "I15",
     "6": "I16",
-    "7": "I17（用户追加，真机必过项）"
+    "7": "I17（用户追加，真机必过项）",
+    "8": "I18（用户追加，SDK 宿主参数分槽）"
   },
   "issues": [
     {
@@ -310,6 +311,24 @@
       ],
       "receipt": "docs/reviews/B30-I17-回执.md",
       "merge_sha": "a8dd860"
+    },
+    {
+      "id": "I18",
+      "title": "SDK 宿主 --profile / --preset 分槽（agentId 不再当 profile 名）",
+      "effort": "0.5",
+      "depends": [
+        "I12",
+        "I17"
+      ],
+      "wave": 8,
+      "status": "in_review",
+      "branch": "issue/30-I18",
+      "pr": null,
+      "whitelist": [
+        "packages/engine-bridge/**"
+      ],
+      "receipt": "docs/reviews/B30-I18-回执.md",
+      "merge_sha": null
     }
   ],
   "progress": [
@@ -328,5 +347,5 @@
     "2026-12-05 21:20 · I15 merged f92e3dc (#117)；batch/30=f92e3dc（16/16 全部合入）",
     "2026-12-05 21:20 · I15 merged f92e3dc (#117)；batch/30=f92e3dc（16/16 全部合入）"
   ],
-  "status": "merged"
+  "status": "in_review"
 }
