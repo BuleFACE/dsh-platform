@@ -109,7 +109,7 @@ services:
           echo "[dsh-runtime] runtime-bundle 已有 $$(ls -A "$${dst}" | wc -l) 个条目，跳过拷贝（幂等）"
         fi
         # B30-I32：幂等补齐回声插件。放在闭包填充 / 跳过之后、fail-fast 之前：
-        # 若先建 `plugins/` 再做闭包填充的空卷探测，`ls -A "$dst"` 会误判卷非空、
+        # 若先建 `plugins/` 再做闭包填充的空卷探测，`ls -A "$${dst}"` 会误判卷非空、
         # 跳过闭包拷贝（实测仿真复现）。目录已建、文件已在则跳过（重启不重复拷贝、不覆盖）；
         # 源来自只读挂载 `/plugins-src`。
         mkdir -p "$${dst}/plugins"
@@ -284,6 +284,12 @@ services:
       DSH__STORAGE__MONGO__DBNAME: "dsh"
       # NATS（butler / events 同一条）
       BUTLER_NATS_URL: "nats://nats:4222"
+      # B30-I34：butler 总开关与唤醒范围。`butler.module.ts` 缺省**休眠**（`BUTLER_ENABLED!=true` 时不连
+      # NATS、不建流、不起定时器），所以部署侧必须能传进来；`ORG_ALLOWLIST` 空 = 不限定组织，
+      # `SELF_PRINCIPALS` 空 = 子主体不跳过（管家自己的事件不排除）。
+      BUTLER_ENABLED: ${BUTLER_ENABLED:-false}
+      BUTLER_ORG_ALLOWLIST: ${BUTLER_ORG_ALLOWLIST:-}
+      BUTLER_SELF_PRINCIPALS: ${BUTLER_SELF_PRINCIPALS:-}
       DSH__EVENTS__NATS__URL: "nats://nats:4222"
 
       # ── 守卫类凭据（fail-fast，缺失即拒启动；值一律来自 .env / 部署环境）─────────
