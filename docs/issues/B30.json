@@ -300,16 +300,16 @@
         "I15"
       ],
       "wave": 7,
-      "status": "in_review",
+      "status": "merged",
       "branch": "issue/30-I17",
-      "pr": null,
+      "pr": 120,
       "whitelist": [
         "deploy/compose/**",
         "clients/python/**",
         "packages/platform-core/src/mount/mount.module.ts"
       ],
       "receipt": "docs/reviews/B30-I17-回执.md",
-      "merge_sha": null
+      "merge_sha": "a8dd860"
     }
   ],
   "progress": [
@@ -328,5 +328,5 @@
     "2026-12-05 21:20 · I15 merged f92e3dc (#117)；batch/30=f92e3dc（16/16 全部合入）",
     "2026-12-05 21:20 · I15 merged f92e3dc (#117)；batch/30=f92e3dc（16/16 全部合入）"
   ],
-  "status": "in_review"
+  "status": "merged"
 }
