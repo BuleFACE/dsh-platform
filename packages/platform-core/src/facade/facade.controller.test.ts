@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { UnauthorizedException } from '@nestjs/common';
 import type { PlatformConfig } from '../config/config.loader.js';
-import { MockEngineAdapter, EngineError, type ChatCompletionRequest, type EngineAdapter } from '@dsh/shared';
-import { FacadeController } from './facade.controller.js';
+import { MockEngineAdapter, EngineError, type ChatCompletionRequest, type EngineAdapter, type SessionOpenRequest } from '@dsh/shared';
+import { FacadeController, type FacadeOrgQuery, type FacadePresetQuery } from './facade.controller.js';
 import { SessionService } from '../session/session.service.js';
 import { AuditService } from '../audit/audit.service.js';
+import type { OrgConfig } from '../org/org-config.repository.js';
+import type { Preset } from '../org/preset.repository.js';
 
 const API_KEY = 'facade-secret-key';
 
@@ -44,6 +46,7 @@ function makeConfig(): PlatformConfig {
       allowNoAuth: false,
       warnings: [],
     },
+    c7: { orgId: 'org_demo' },
   } as unknown as PlatformConfig;
 }
 
@@ -211,7 +214,7 @@ describe('FacadeController 断连中止（I-12）', () => {
     const crypto = await import('node:crypto');
     class CapturingAdapter extends MockEngineAdapter {
       opened: string[] = [];
-      async openSession(request: { userId: string }) {
+      override async openSession(request: { userId: string }) {
         this.opened.push(request.userId);
         return super.openSession(request);
       }
@@ -258,5 +261,145 @@ describe('FacadeController 收尾关闭失败（CR-001）', () => {
     // 出站流不携带底层关闭异常原文
     expect(res.chunks.join('')).not.toContain('ENGINE_UNAVAILABLE');
     expect(res.ended).toBe(true);
+  });
+});
+
+describe('FacadeController I05 预设随会话打开下发', () => {
+  class OpenCapturingAdapter extends MockEngineAdapter {
+    opened: SessionOpenRequest[] = [];
+    override async openSession(request: SessionOpenRequest) {
+      this.opened.push(request);
+      return super.openSession(request);
+    }
+  }
+
+  function makePreset(): Preset {
+    return {
+      presetId: 'ps_demo',
+      name: '演示预设',
+      orgId: null,
+      version: 1,
+      manifest: {
+        systemPrompt: '你是演示助手',
+        model: 'qwen3-flash-next',
+        mcp: [{ server: 'http://127.0.0.1:8300/mcp', tools: ['demo_tool'] }],
+      },
+      status: 'published',
+      publishedAt: '2026-12-05T00:00:00.000Z',
+      createdAt: '2026-12-05T00:00:00.000Z',
+      updatedAt: '2026-12-05T00:00:00.000Z',
+    };
+  }
+
+  function makeOrg(): OrgConfig {
+    return {
+      orgId: 'org_demo',
+      name: '演示组织',
+      parentOrgId: null,
+      responsibilities: '负责演示',
+      members: [],
+      subscriptions: [],
+      schedules: [],
+      createdAt: '2026-12-05T00:00:00.000Z',
+      updatedAt: '2026-12-05T00:00:00.000Z',
+    };
+  }
+
+  function makeAudit(): AuditService {
+    return { record: async () => undefined } as unknown as AuditService;
+  }
+
+  function makeSubject(
+    adapter: OpenCapturingAdapter,
+    presetQuery?: FacadePresetQuery,
+    orgQuery?: FacadeOrgQuery,
+  ): FacadeController {
+    return new FacadeController(
+      makeConfig(),
+      adapter,
+      new SessionService(adapter, makeAudit()),
+      undefined,
+      undefined,
+      presetQuery,
+      orgQuery,
+    );
+  }
+
+  it('有预设：合成的 systemPrompt/model/plugins 随会话打开请求下发', async () => {
+    const adapter = new OpenCapturingAdapter({ tokens: ['好'] });
+    const preset = makePreset();
+    const controller = makeSubject(adapter, { get: async () => preset }, { get: async () => makeOrg() });
+    const body = { ...BODY, metadata: { agentPreset: preset.presetId } } as ChatCompletionRequest;
+    const req = makeReq(body, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    await controller.chatCompletions(req, res);
+
+    expect(adapter.opened).toHaveLength(1);
+    const open = adapter.opened[0]!;
+    // 合成模型覆盖请求体模型
+    expect(open.model).toBe('qwen3-flash-next');
+    // systemPrompt = 预设人格段 + 组织段
+    expect(open.systemPrompt).toContain('你是演示助手');
+    expect(open.systemPrompt).toContain('演示组织');
+    // 插件（合成 mcp[]）与审计元信息随 metadata 下发
+    expect(open.metadata?.agentPreset).toBe(preset.presetId);
+    expect(open.metadata?.plugins).toEqual([
+      expect.objectContaining({ server: 'http://127.0.0.1:8300/mcp', tools: ['demo_tool'] }),
+    ]);
+    expect(open.metadata?.presetMeta).toMatchObject({ presetId: preset.presetId, presetVersion: 1 });
+    expect(res.ended).toBe(true);
+  });
+
+  it('无预设：open 请求与基线逐字一致（不挂 systemPrompt/plugins，model 取 body.model）', async () => {
+    const adapter = new OpenCapturingAdapter({ tokens: ['好'] });
+    const controller = makeSubject(adapter);
+    const req = makeReq(BODY, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    await controller.chatCompletions(req, res);
+
+    expect(adapter.opened).toHaveLength(1);
+    const open = adapter.opened[0]!;
+    expect(open.model).toBe(BODY.model);
+    expect(open.systemPrompt).toBeUndefined();
+    expect(open.metadata).toBeUndefined();
+  });
+
+  it('预设不存在：按无预设降级，open 请求不挂合成结果，对话不中断', async () => {
+    const adapter = new OpenCapturingAdapter({ tokens: ['好'] });
+    const controller = makeSubject(
+      adapter,
+      { get: async () => null },
+      { get: async () => makeOrg() },
+    );
+    const body = { ...BODY, metadata: { agentPreset: 'ps_missing' } } as ChatCompletionRequest;
+    const req = makeReq(body, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    await controller.chatCompletions(req, res);
+
+    expect(adapter.opened).toHaveLength(1);
+    const open = adapter.opened[0]!;
+    expect(open.model).toBe(BODY.model);
+    expect(open.systemPrompt).toBeUndefined();
+    expect(open.metadata).toBeUndefined();
+    expect(res.ended).toBe(true);
+  });
+
+  it('agentPreset 为空串 / 非字符串：视为未传，按基线处理', async () => {
+    const adapter = new OpenCapturingAdapter({ tokens: ['好'] });
+    const preset = makePreset();
+    const controller = makeSubject(adapter, { get: async () => preset }, { get: async () => makeOrg() });
+    const body = { ...BODY, metadata: { agentPreset: '   ' } } as ChatCompletionRequest;
+    const req = makeReq(body, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    await controller.chatCompletions(req, res);
+
+    const open = adapter.opened[0]!;
+    expect(open.model).toBe(BODY.model);
+    expect(open.systemPrompt).toBeUndefined();
+    expect(open.metadata).toBeUndefined();
   });
 });
