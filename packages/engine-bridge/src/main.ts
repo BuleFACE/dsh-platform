@@ -5,6 +5,7 @@ import { BridgeArchivist } from './archive/bridge-archivist.js';
 import { createArchiveHook } from './archive/http-archive-hook.js';
 import { createBridgeMcpRuntime } from './mcp/mcp-runtime.js';
 import { createEventStore } from './events/factory.js';
+import { SdkHost } from './sdk-host.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -22,6 +23,17 @@ async function main(): Promise<void> {
         isBusy: (sid) => runner.hasActiveTurn(sid),
       }),
     );
+  }
+  // I13：SDK 常驻进程池。DSH_SDK_HOST_ENABLED=1 时装配；未装配时 turn 走 legacy one-shot 通道
+  //（headless 撤出主路径与默认开关翻转归 I14）。stdout 行与状态变化回注 runner 做协议解析/事件归键。
+  if (process.env.DSH_SDK_HOST_ENABLED === '1') {
+    const sdkHost = new SdkHost({
+      dshCommand: config.dshCommand,
+      onStdoutLine: (entry, line) => runner.feedSdkLine(entry, line),
+      onStateChange: (entry, from, to) => runner.feedSdkStateChange(entry, from, to),
+    });
+    runner.attachSdkHost(sdkHost);
+    sdkHost.start();
   }
   try {
     await runner.init();
@@ -43,10 +55,15 @@ async function main(): Promise<void> {
   const shutdown = (signal: string) => {
     console.log(`[bridge] 收到 ${signal}，停止接收新请求并关闭会话...`);
     server.close(() => {
-      void eventStore.close().finally(() => {
-        console.log('[bridge] 已退出');
-        process.exit(0);
-      });
+      void runner
+        .shutdownSdkHost()
+        .catch(() => undefined)
+        .finally(() => {
+          void eventStore.close().finally(() => {
+            console.log('[bridge] 已退出');
+            process.exit(0);
+          });
+        });
     });
     setTimeout(() => process.exit(1), 5_000).unref();
   };
