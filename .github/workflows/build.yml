@@ -1,10 +1,14 @@
 # 26 批 · GitHub Actions 云端 runner 构建（方案②，替代退役的 Gitee Go）
 # 触发：push 到 main 或 feat/**；workflow_dispatch 手动触发。
-# 发布策略（B27-I03）：仅 main 分支构建后推送 ACR；feat/** 及其他 ref 只构建核验、不推送，
+# 发布策略（B27-I03，B30-I02 未改）：仅 main 分支构建后推送 ACR；feat/** 及其他 ref 只构建核验、不推送，
 #   避免功能分支镜像烧额度并与主干共用 v<run_number> 版本序列，被同步器按 created 排序误选。
-# 镜像：<ACR_REGISTRY>/dsh-agent/<image>:v<github.run_number>（仅 main 推送时生成 tag）
+# B30-I02 测试镜像口径：workflow_dispatch 勾选 push_test_image 后，推送独立测试仓库名
+#   <image>-test，tag b30-<提交号前 7 位>；发布仓库名与 v<run_number> 口径不变。隔离原因：
+#   同步器在清单缺失时按"最新创建"自动发现，测试镜像若落发布仓库名下，会被误选为升级目标。
+# 镜像：
 #   - platform-core  ← deploy/docker/platform-core.Dockerfile（context＝仓根）
 #   - engine-bridge  ← deploy/docker/engine-bridge.Dockerfile（context＝仓根）
+#   - dsh-runtime    ← deploy/docker/dsh-runtime.Dockerfile（context＝仓根）
 # 注意：VM 内网 registry(30002) 上 engine-bridge 名为 dsh-engine-bridge，与本 ACR 名 engine-bridge 无关。
 # 凭据：ACR_REGISTRY / ACR_USERNAME / ACR_PASSWORD 存于仓库 Actions secrets，本文件零硬编码。
 name: dsh-image-build
@@ -15,6 +19,11 @@ on:
       - main
       - 'feat/**'
   workflow_dispatch:
+    inputs:
+      push_test_image:
+        description: '是否推送测试镜像（推到 <镜像名>-test 仓库名，tag b30-<sha 前 7 位>；不勾选仅构建核验、不推送）'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -84,6 +93,8 @@ jobs:
             dockerfile: deploy/docker/platform-core.Dockerfile
           - image: engine-bridge
             dockerfile: deploy/docker/engine-bridge.Dockerfile
+          - image: dsh-runtime
+            dockerfile: deploy/docker/dsh-runtime.Dockerfile
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -112,13 +123,31 @@ jobs:
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
-      - name: 发布策略（仅 main 推送 ACR，其余 ref 仅构建核验）
+      - name: 解析推送目标（main 发布口径 / -test 测试口径 / 仅核验）
+        id: push-target
         shell: bash
         run: |
+          set -euo pipefail
+          IMAGE="${{ matrix.image }}"
+          SHA7="${GITHUB_SHA:0:7}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
           if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
-            echo "本次 ref=${GITHUB_REF}：构建后推送 ACR"
+            # 既有口径（B27-I03，逐字保留）：main 推送发布仓库 <image>:v<run_number>
+            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "repo=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "tag=v${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            echo "本次 ref=${GITHUB_REF}：构建后推送发布仓库 ${IMAGE}:v${GITHUB_RUN_NUMBER}"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${{ inputs.push_test_image }}" = "true" ]; then
+            # B30-I02 测试口径：手动触发且勾选推送测试镜像 → <image>-test:b30-<sha 前 7 位>
+            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "repo=${IMAGE}-test" >> "$GITHUB_OUTPUT"
+            echo "tag=b30-${SHA7}" >> "$GITHUB_OUTPUT"
+            echo "手动触发且勾选推送测试镜像：推送 ${IMAGE}-test:b30-${SHA7}"
           else
-            echo "本次 ref=${GITHUB_REF}：非 main，仅构建核验，不推送 ACR"
+            echo "push=false" >> "$GITHUB_OUTPUT"
+            echo "repo=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "tag=dev" >> "$GITHUB_OUTPUT"
+            echo "本次 ref=${GITHUB_REF}（event=${GITHUB_EVENT_NAME}）：仅构建核验，不推送 ACR"
           fi
 
       - name: Build and push ${{ matrix.image }}
@@ -126,6 +155,6 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.ref == 'refs/heads/main' }}
-          tags: ${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ matrix.image }}:v${{ github.run_number }}
+          push: ${{ steps.push-target.outputs.push == 'true' }}
+          tags: ${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ steps.push-target.outputs.repo }}:${{ steps.push-target.outputs.tag }}
           build-args: GIT_SHA=${{ github.sha }}
