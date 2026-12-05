@@ -141,6 +141,7 @@ function makeHarness(
   const host = new SdkHost({
     spawn,
     maxProcesses: options.maxProcesses,
+    ensureProfileDir: () => undefined,
     onStdoutLine: (entry, line) => runner.feedSdkLine(entry, line),
     onStateChange: (entry, from, to) => runner.feedSdkStateChange(entry, from, to),
   });
@@ -418,7 +419,7 @@ describe('B30-I18-rework 预设 → patch 单向渲染', () => {
     await waitFor(() => harness.queryCount.n > 0);
 
     const argv = argvOf(harness);
-    expect(argv[argv.indexOf('--profile') + 1]).toBe('headless');
+    expect(argv[argv.indexOf('--profile') + 1]).toBe('sdk');
     expect(argv).not.toContain('--preset');
     const patchIdx = argv.indexOf('--patch');
     expect(patchIdx).toBeGreaterThanOrEqual(0);
@@ -461,7 +462,7 @@ describe('B30-I18-rework 预设 → patch 单向渲染', () => {
     expect(Array.isArray(parseYaml(text))).toBe(true);
   });
 
-  it('会话不带预设 → 不产生 --patch，也无 --preset，--profile 仍为 headless', async () => {
+  it('会话不带预设 → 不产生 --patch，也无 --preset，--profile 为 SDK profile（sdk）', async () => {
     const harness = makeHarness();
     const { runner } = harness;
     const a = runner.openSession({ sessionId: 'session-i18-none' });
@@ -470,12 +471,12 @@ describe('B30-I18-rework 预设 → patch 单向渲染', () => {
     await waitFor(() => harness.queryCount.n > 0);
 
     const argv = argvOf(harness);
-    expect(argv[argv.indexOf('--profile') + 1]).toBe('headless');
+    expect(argv[argv.indexOf('--profile') + 1]).toBe('sdk');
     expect(argv).not.toContain('--preset');
     expect(argv).not.toContain('--patch');
   });
 
-  it('内建 profile 可经装配参数覆盖（DSH_PRESET_PROFILE 语义），预设产物走 --patch', async () => {
+  it('池键 profile 段可经装配参数覆盖；argv --profile 固定 SDK profile（与池键分离）', async () => {
     const harness = makeHarness();
     const { runner, host } = harness;
     runner.attachSdkHost(host, {
@@ -489,7 +490,8 @@ describe('B30-I18-rework 预设 → patch 单向渲染', () => {
     await waitFor(() => harness.queryCount.n > 0);
 
     const argv = argvOf(harness);
-    expect(argv[argv.indexOf('--profile') + 1]).toBe('headless-safe');
+    expect(argv[argv.indexOf('--profile') + 1]).toBe('sdk');
+    expect(host.get({ profile: 'headless-safe', preset: 'preset-7', modelRoute: 'route-x' })).toBeDefined();
     expect(argv).not.toContain('--preset');
     const patchIdx = argv.indexOf('--patch');
     expect(patchIdx).toBeGreaterThanOrEqual(0);

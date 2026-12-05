@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 /**
  * SDK 宿主（常驻 base 进程池，B30-I12）。
@@ -104,6 +106,13 @@ export interface SdkHostOptions {
   readonly sleep?: (ms: number) => Promise<void>;
   /** 注入时钟（测试用，可控空闲 / 心跳超时）；缺省 `Date.now`。 */
   readonly now?: () => number;
+  /**
+   * SDK 宿主使用的闭包 profile 名；缺省取 `DSH_SDK_PROFILE`，再缺省 `sdk`。
+   * 与池键 `key.profile`（进程分组事实）分离：argv `--profile` 只指向启动时幂等创建的 SDK profile。
+   */
+  readonly sdkProfile?: string;
+  /** 注入 profile 目录幂等创建函数（测试用）；缺省 `ensureSdkProfileDir`。 */
+  readonly ensureProfileDir?: (home: string, profile: string) => void;
 }
 
 /** 对外暴露的常驻进程视图（实时回读记录字段）。 */
@@ -167,6 +176,46 @@ const DEFAULT_EXIT_WAIT_MS = 3_000;
 const DEFAULT_KILL_WAIT_MS = 1_000;
 const DEFAULT_SWEEP_INTERVAL_MS = 5_000;
 
+/** SDK 宿主使用的闭包 profile 名（B30-I25）；`DSH_PRESET_PROFILE` 只留给薄驱动通道。 */
+const DEFAULT_SDK_PROFILE = 'sdk';
+
+/** SDK profile 目录挂载的 bundle 清单（与闭包 `dsh.profile.bundles` 同构）。 */
+const SDK_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'] as const;
+
+/**
+ * 幂等创建 SDK profile 目录：`$DSH_HOME/profiles/<profile>/`。
+ * 已存在的文件一律不覆盖（对齐闭包 `initProfile` 语义）；缺文件才补写。
+ * 不建目录闭包启动即报 `profile "xxx" does not exist`。
+ *
+ * @returns profile 目录绝对路径。
+ */
+export function ensureSdkProfileDir(home: string, profile: string): string {
+  const dir = join(home, 'profiles', profile);
+  mkdirSync(dir, { recursive: true });
+
+  const manifestPath = join(dir, 'package.json');
+  if (!existsSync(manifestPath)) {
+    const manifest = {
+      name: `dsh-profile-${profile}`,
+      private: true,
+      dependencies: {},
+      dsh: { profile: { bundles: [...SDK_PROFILE_BUNDLES] } },
+    };
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, undefined, 2)}\n`);
+  }
+
+  const rootConfigPath = join(dir, 'cordis.yml');
+  if (!existsSync(rootConfigPath)) writeFileSync(rootConfigPath, '[]\n');
+
+  const patchPath = join(dir, 'cordis.patch.yml');
+  if (!existsSync(patchPath)) writeFileSync(patchPath, '[]\n');
+
+  const workspacePath = join(dir, 'pnpm-workspace.yaml');
+  if (!existsSync(workspacePath)) writeFileSync(workspacePath, 'packages:\n  - .\n');
+
+  return dir;
+}
+
 interface RestartToken {
   canceled: boolean;
 }
@@ -197,18 +246,24 @@ const defaultSpawn: SpawnFn = (file, argv, options) =>
   spawn(file, argv, options) as unknown as SdkChild;
 
 export class SdkHost {
-  private readonly opts: Required<Omit<SdkHostOptions, 'onStderr' | 'onStdoutLine' | 'onStateChange' | 'spawn' | 'sleep' | 'now'>> & {
+  private readonly opts: Required<Omit<SdkHostOptions, 'onStderr' | 'onStdoutLine' | 'onStateChange' | 'spawn' | 'sleep' | 'now' | 'sdkProfile' | 'ensureProfileDir'>> & {
     onStderr?: SdkHostOptions['onStderr'];
     onStdoutLine?: SdkHostOptions['onStdoutLine'];
     onStateChange?: SdkHostOptions['onStateChange'];
     spawn: SpawnFn;
     sleep: (ms: number) => Promise<void>;
     now: () => number;
+    sdkProfile: string;
+    ensureProfileDir: (home: string, profile: string) => void;
   };
   private readonly pool = new Map<string, PoolRecord>();
   private sweeper: NodeJS.Timeout | null = null;
 
   constructor(options: SdkHostOptions = {}) {
+    const sdkProfile = (options.sdkProfile ?? process.env.DSH_SDK_PROFILE ?? '').trim() || DEFAULT_SDK_PROFILE;
+    if (sdkProfile === '') {
+      throw new SdkHostError('INVALID_SPEC', 'SDK profile 名不能为空');
+    }
     this.opts = {
       dshCommand: options.dshCommand ?? ['dsh'],
       maxProcesses: options.maxProcesses ?? DEFAULT_MAX_PROCESSES,
@@ -226,6 +281,8 @@ export class SdkHost {
       spawn: options.spawn ?? defaultSpawn,
       sleep: options.sleep ?? defaultSleep,
       now: options.now ?? (() => Date.now()),
+      sdkProfile,
+      ensureProfileDir: options.ensureProfileDir ?? ensureSdkProfileDir,
     };
     if (this.opts.maxProcesses < 1) {
       throw new SdkHostError('INVALID_SPEC', 'maxProcesses 必须 >= 1');
@@ -376,10 +433,12 @@ export class SdkHost {
     // 闭包 CLI 只认 `--profile <内置 profile 名>` 与可重复的 `--patch <路径>`；
     // 没有 `--preset` 开关（实测 unknown option '--preset'）。预设由 bridge 侧渲染成
     // patch 产物后经 `spec.patches` 下传；`spec.key.preset` 仅用于进程分组，不进 argv。
+    // I25：argv `--profile` 指向启动时幂等创建的 SDK profile（`DSH_SDK_PROFILE`，缺省 `sdk`）；
+    // 池键 `key.profile` 只是进程分组事实，不再决定拉起哪个闭包 profile。
     const argv: string[] = [
       ...prefix,
       '--profile',
-      spec.key.profile,
+      this.opts.sdkProfile,
       ...spec.patches.flatMap((patch) => ['--patch', patch]),
     ];
     const env: NodeJS.ProcessEnv = { DSH_HOME: spec.home };
@@ -394,6 +453,14 @@ export class SdkHost {
   }
 
   private spawnRecord(record: PoolRecord): void {
+    // 幂等确保 SDK profile 目录存在（package.json bundles / cordis.yml / cordis.patch.yml /
+    // pnpm-workspace.yaml）；缺目录闭包启动即报 `profile "xxx" does not exist`。
+    try {
+      this.opts.ensureProfileDir(record.spec.home, this.opts.sdkProfile);
+    } catch (error) {
+      this.registerSpawnFailure(record, error);
+      return;
+    }
     const { file, argv, env } = this.buildLaunch(record.spec);
     let child: SdkChild;
     try {

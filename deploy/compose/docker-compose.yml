@@ -195,11 +195,14 @@ services:
       DSH_BIN_ARGS: ${DSH_BIN_ARGS:-/app/runtime/dsh/lib/bin.js}
       # 预设 / profile home
       DSH_PRESET_ENABLED: "true"
+      # B30-I25：SDK 常驻宿主的闭包 profile（启动时幂等创建于 $DSH_HOME/profiles/<name>）；
+      # DSH_PRESET_PROFILE 只留给 legacy 薄驱动通道。
+      DSH_SDK_PROFILE: ${DSH_SDK_PROFILE:-sdk}
       DSH_PRESET_PROFILE: ${DSH_PRESET_PROFILE:-headless}
       DSH_PRESET_HOME: "/app-dsh-home"
       DSH_WORKSPACE_ROOT: "/workspace"
       # B30-I22：预设来源——桥向平台内部面拉 preset manifest，渲染成 profile patch 后经
-      # `--profile <DSH_PRESET_PROFILE> --patch <产物>` 起闭包（闭包 CLI 没有 `--preset`）。
+      # `--profile <DSH_SDK_PROFILE> --patch <产物>` 起 SDK 常驻闭包（闭包 CLI 没有 `--preset`）。
       # 失败分档：404 → PRESET_NOT_FOUND；401/403 → PRESET_SOURCE_UNAUTHORIZED；
       # 5xx/网络/非 JSON → PRESET_SOURCE_UNAVAILABLE。未配置则该缝不接线，带预设 turn 失败。
       DSH_PRESET_SOURCE_URL: ${DSH_PRESET_SOURCE_URL:-http://platform-core:3100}
