@@ -20,4 +20,5 @@ dsh = "dsh_cli.__main__:main"
 minversion = "7.0"
 testpaths = ["dsh-sdk/tests", "dsh-cli/tests"]
 pythonpath = ["dsh-sdk", "dsh-cli"]
-addopts = "-q"
+# 两个包的测试目录存在同名 basename（test_agents.py）；importlib 模式按唯一模块加载，避免 prepend 模式的模块名冲突
+addopts = "-q --import-mode=importlib"
