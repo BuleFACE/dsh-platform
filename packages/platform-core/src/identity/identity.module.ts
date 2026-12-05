@@ -36,6 +36,7 @@
 import { Injectable, Logger, Module, OnModuleInit } from '@nestjs/common';
 import { createSessionPgPool, type PgPoolWithEnd } from '../session/session-binding.js';
 import { OrgConfigRepository } from '../org/org-config.repository.js';
+import { PresetRepository } from '../org/preset.repository.js';
 import {
   AuthExchangeController,
   DEFAULT_MAX_PORTAL_TOKEN_AGE_SECONDS,
@@ -193,6 +194,8 @@ export function createIdentityRuntime(
   const pool = (deps.createPool ?? createSessionPgPool)(url, readPoolMax(env));
   const now = deps.now;
   const repository = new IdentityRepository(pool);
+  // B30-I19：agent 绑定预设时的存在性探针（与 PresetController 同一仓储口径）。
+  const presetRepository = new PresetRepository(pool);
   const revocationService = new RevocationService(new PgRevocationStore(pool), now === undefined ? {} : { now });
   const tokenService = new TokenService({
     privateKeyPem,
@@ -248,6 +251,7 @@ export function createIdentityRuntime(
             },
           }),
           repository,
+          presetExists: async (presetId) => (await presetRepository.get(presetId)) !== null,
         });
 
   return {

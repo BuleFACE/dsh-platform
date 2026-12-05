@@ -186,6 +186,24 @@ def test_create_org_id_omitted_when_none(platform: FakePlatform, agents: AgentsC
     assert "orgId" not in body, "org_id=None 时不下发 orgId，由服务端落令牌组织"
 
 
+def test_create_sends_preset_id(platform: FakePlatform, agents: AgentsClient):
+    agents.create(name="绑定预设管家", org_id="org-a", preset_id="ps_1")
+    body = platform.calls_of("POST")[-1]["body"]
+    assert body["presetId"] == "ps_1"
+
+
+def test_create_preset_id_omitted_when_none(platform: FakePlatform, agents: AgentsClient):
+    agents.create(name="不绑预设管家")
+    body = platform.calls_of("POST")[-1]["body"]
+    assert "presetId" not in body, "preset_id=None 时不下发 presetId（不绑定）"
+
+
+def test_create_rejects_blank_preset_id(agents: AgentsClient, platform: FakePlatform):
+    with pytest.raises(ValueError, match="preset_id"):
+        agents.create(name="x", preset_id="  ")
+    assert platform.calls_of("POST") == [], "本地拦下的不许发请求"
+
+
 def test_create_local_validation(agents: AgentsClient, platform: FakePlatform):
     with pytest.raises(ValueError, match="name 必填"):
         agents.create(name="  ")
@@ -216,6 +234,15 @@ def test_get_wraps_agent(agents: AgentsClient):
     agent = agents.get("agt_1")
     assert isinstance(agent, Agent)
     assert agent.agent_id == "agt_1" and agent.name == "晨会管家"
+
+
+def test_agent_wraps_preset_id(client: DshClient):
+    bound = Agent(client, internal_token=None, data={**AGENT_A, "presetId": "ps_1"})
+    assert bound.preset_id == "ps_1"
+    unbound = Agent(client, internal_token=None, data=dict(AGENT_A))
+    assert unbound.preset_id is None
+    empty = Agent(client, internal_token=None, data={**AGENT_A, "presetId": ""})
+    assert empty.preset_id is None
 
 
 def test_get_propagates_404(agents: AgentsClient):

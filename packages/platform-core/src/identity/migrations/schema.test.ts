@@ -7,6 +7,8 @@ import {
   AGENT_IDENTITY_DDL,
   AGENT_IDENTITY_STATUSES,
   AGENT_ID_PREFIX,
+  AGENT_PRESET_BINDING_DDL,
+  AGENT_PRESET_BINDING_DDL_DOWN,
   CREDENTIAL_ID_PREFIX,
   IDENTITY_DDL,
   IDENTITY_DDL_DOWN,
@@ -106,10 +108,18 @@ describe('取值校验与前缀', () => {
 });
 
 describe('迁移清单', () => {
-  it('001_identity 一条，up/down 均指向目标态常量', () => {
-    expect(IDENTITY_MIGRATIONS).toHaveLength(1);
+  it('001 目标态 + 002 绑定增量两条，up/down 均指向常量', () => {
+    expect(IDENTITY_MIGRATIONS).toHaveLength(2);
     expect(IDENTITY_MIGRATIONS[0].id).toBe('001_identity');
     expect(IDENTITY_MIGRATIONS[0].up).toBe(IDENTITY_DDL);
     expect(IDENTITY_MIGRATIONS[0].down).toBe(IDENTITY_DDL_DOWN);
+    expect(IDENTITY_MIGRATIONS[1].id).toBe('002_agent_preset');
+    expect(IDENTITY_MIGRATIONS[1].up).toBe(AGENT_PRESET_BINDING_DDL);
+    expect(IDENTITY_MIGRATIONS[1].down).toBe(AGENT_PRESET_BINDING_DDL_DOWN);
+  });
+
+  it('002 增量 .sql 与常量逐字一致（仅归一化行尾/末尾空白）', () => {
+    expect(normalize(AGENT_PRESET_BINDING_DDL)).toBe(normalize(readSql('002_agent_preset.up.sql')));
+    expect(normalize(AGENT_PRESET_BINDING_DDL_DOWN)).toBe(normalize(readSql('002_agent_preset.down.sql')));
   });
 });

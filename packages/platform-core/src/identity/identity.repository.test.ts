@@ -162,11 +162,37 @@ describe('createAgent', () => {
       displayName: '运维管家',
       responsibleId: 'u-1',
     });
-    const params = pool.lastCall.params as string[];
+    const params = pool.lastCall.params as Array<string | null>;
     expect(params[0].startsWith('agt_')).toBe(true);
     expect(isUlid(params[0].slice(4))).toBe(true);
-    expect(params.slice(1)).toEqual(['org-1', '运维管家', 'u-1']);
+    expect(params.slice(1)).toEqual(['org-1', '运维管家', 'u-1', null]);
     expect(agent.status).toBe('active');
+    expect(agent.presetId).toBeNull();
+  });
+
+  it('带 presetId 建 agent：preset_id 落库并回读；不带则写 null', async () => {
+    const boundPool = new FakePool().enqueue({
+      rows: [agentRow({ preset_id: 'ps-1' })],
+    });
+    const bound = await new IdentityRepository(boundPool).createAgent({
+      orgId: 'org-1',
+      displayName: '绑定管家',
+      responsibleId: 'u-1',
+      presetId: '  ps-1  ',
+    });
+    const boundParams = boundPool.lastCall.params as Array<string | null>;
+    expect(boundParams.slice(1)).toEqual(['org-1', '绑定管家', 'u-1', 'ps-1']);
+    expect(bound.presetId).toBe('ps-1');
+
+    const plainPool = new FakePool().enqueue({ rows: [agentRow()] });
+    const plain = await new IdentityRepository(plainPool).createAgent({
+      orgId: 'org-1',
+      displayName: '裸管家',
+      responsibleId: 'u-1',
+    });
+    const plainParams = plainPool.lastCall.params as Array<string | null>;
+    expect(plainParams.slice(1)).toEqual(['org-1', '裸管家', 'u-1', null]);
+    expect(plain.presetId).toBeNull();
   });
 
   it('显式 agentId 必须是 agt_+ULID，否则抛错且不查库', async () => {
@@ -210,14 +236,18 @@ describe('createAgent', () => {
 });
 
 describe('getAgent / listAgents', () => {
-  it('未命中返回 null；命中映射字段', async () => {
+  it('未命中返回 null；命中映射字段（含 presetId 回读）', async () => {
     const pool = new FakePool().enqueue({ rows: [] });
     const repo = new IdentityRepository(pool);
     expect(await repo.getAgent('agt_x')).toBeNull();
 
-    pool.enqueue({ rows: [agentRow({ status: 'suspended' })] });
+    pool.enqueue({ rows: [agentRow({ status: 'suspended', preset_id: 'ps-1' })] });
     const agent = await repo.getAgent('agt_x');
-    expect(agent).toMatchObject({ orgId: 'org-1', status: 'suspended', responsibleId: 'u-1' });
+    expect(agent).toMatchObject({ orgId: 'org-1', status: 'suspended', responsibleId: 'u-1', presetId: 'ps-1' });
+
+    pool.enqueue({ rows: [agentRow()] });
+    const plain = await repo.getAgent('agt_x');
+    expect(plain?.presetId).toBeNull();
   });
 
   it('DB 返回非法 status 抛错', async () => {

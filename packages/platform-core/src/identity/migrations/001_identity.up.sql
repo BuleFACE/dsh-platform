@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS agent_identity (
   org_id         TEXT NOT NULL CHECK (org_id <> ''),
   display_name   TEXT NOT NULL CHECK (display_name <> ''),
   responsible_id TEXT NOT NULL CHECK (responsible_id <> ''),
+  preset_id      TEXT,
   status         TEXT NOT NULL DEFAULT 'active'
                  CHECK (status IN ('active','suspended','retired')),
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
