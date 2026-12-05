@@ -22,9 +22,8 @@
  * 本轮用回声 provider（`DSH_ECHO_PROVIDER=1`，缺省即 1），不接真模型；接真模型的切换点见
  * `scripts/b30/e2e/README.md` 第 8 节。
  *
- * 已知产品侧缺口（显式 SKIP，不为跑通改产品代码）：
- *   - `GET /v1/agents/:agentId` 未实现（AgentController 仅 collection POST / GET）；
- *   - `PUT /v1/presets/:presetId` 回写路由未实现（PresetController 仅 collection / item GET / publish）。
+ * B30-I19 口径：agent ↔ preset 最小绑定已持久化——03 建账号时带 presetId，03b `agent show`
+ * 回读详情断言绑定一致，04 用回读到的 presetId 跑 `plugin set`；不再因拿不到 presetId 而 SKIP。
  */
 
 import { spawnSync } from 'node:child_process';
@@ -235,21 +234,39 @@ step('03-agent-create', '`dsh agent create` 建服务账号（绑定模板预设
   }
   const payload = extractJson(run.stdout);
   ctx.agentId = String(payload?.agentId || '');
+  // POST 201 列表视图不回带 presetId；绑定关系以 03b 详情回读为准（此处只做兼容记录）。
   ctx.presetId = String(payload?.presetId || '');
   if (!ctx.agentId) {
     return { status: 'FAIL', detail: '创建响应里没有 agentId' };
   }
-  return { status: 'PASS', detail: `agentId=${ctx.agentId} presetId=${ctx.presetId || '(未回显)'}` };
+  return { status: 'PASS', detail: `agentId=${ctx.agentId}；presetId 待 03b 详情回读` };
 });
 
-// 03b 读回 agent 详情 —— 已知缺口，显式 SKIP
-step('03b-agent-show', '`dsh agent show` 读回详情（已知缺口登记）', () => ({
-  status: 'SKIP',
-  detail: '已知缺口：`GET /v1/agents/:agentId` 尚未实现（AgentController 仅 collection POST/GET）；'
-    + '本条不调用、不判 FAIL，待平台侧补齐后由回归脚本复跑。',
-}));
+// 03b 读回 agent 详情：GET /v1/agents/:agentId，断言详情回带绑定预设且 agentId 一致（B30-I19）
+step('03b-agent-show', '`dsh agent show` 读回详情并断言 presetId 回读一致', async () => {
+  if (dryRun) {
+    printPlan(cfg.cliBin, [...cfg.cliArgs, 'agent', 'show', ctx.agentId || '<agent-id>', '--json', '--base-url', cfg.baseUrl]);
+    return { status: 'PLANNED', detail: 'dry-run：不调用平台' };
+  }
+  const run = sh(cfg.cliBin, [...cfg.cliArgs, 'agent', 'show', ctx.agentId, '--json', '--base-url', cfg.baseUrl]);
+  if (run.code !== 0) {
+    return { status: 'FAIL', detail: `agent show 退出码 ${run.code}；${run.stderr.trim().slice(-300)}` };
+  }
+  const detail = extractJson(run.stdout);
+  if (!detail) {
+    return { status: 'FAIL', detail: 'agent show 响应不是 JSON：' + run.stdout.trim().slice(-200) };
+  }
+  if (String(detail.agentId || '') !== ctx.agentId) {
+    return { status: 'FAIL', detail: `回读 agentId 不一致：回读 ${detail.agentId} / 创建 ${ctx.agentId}` };
+  }
+  ctx.presetId = String(detail.presetId || '');
+  if (!ctx.presetId) {
+    return { status: 'FAIL', detail: '回读详情未带 presetId（agent ↔ preset 绑定未持久化）' };
+  }
+  return { status: 'PASS', detail: `agentId=${ctx.agentId} presetId=${ctx.presetId}（回读一致）` };
+});
 
-// 04 插件 / MCP 条目落预设
+// 04 插件 / MCP 条目落预设：用 03b 回读到的 presetId 跑 PUT /v1/presets/:id
 step('04-plugin-set', '`dsh plugin set` 回写插件配置（含 MCP 服务条目）', async () => {
   const config = [`transport=http`, `url=${cfg.mcpUrl}`];
   const args = [...cfg.cliArgs, 'plugin', 'set', ctx.presetId || '<preset-id>', cfg.pluginName,
@@ -259,23 +276,13 @@ step('04-plugin-set', '`dsh plugin set` 回写插件配置（含 MCP 服务条�
     return { status: 'PLANNED', detail: 'dry-run：不调平台 PUT；MCP 条目按 D-8 渲染进 mcp-manager.config.servers.<name>' };
   }
   if (!ctx.presetId) {
-    return { status: 'SKIP', detail: '上一步未拿到 presetId，跳过 plugin set；不伪造回写结果' };
+    return { status: 'FAIL', detail: '03b 未回读到绑定预设（presetId 缺失），无法 plugin set；不伪造回写结果' };
   }
   const run = sh(cfg.cliBin, args);
-  // 已知缺口：PUT /v1/presets/:id 回写路由未实现；404/405/退出码 6 记 SKIP 并登记缺陷。
-  const looksLikeMissingRoute = run.code === 6
-    || /404|405|METHOD_NOT_ALLOWED|NOT_FOUND/.test(`${run.stdout}\n${run.stderr}`);
-  if (looksLikeMissingRoute) {
-    return {
-      status: 'SKIP',
-      detail: '已知缺口：`PUT /v1/presets/:presetId` 回写路由未实现（PresetController 仅 collection / item GET / publish）；'
-        + '本条不判 FAIL，待平台侧补齐后复跑。',
-    };
-  }
   if (run.code !== 0) {
     return { status: 'FAIL', detail: `plugin set 退出码 ${run.code}；${run.stderr.trim().slice(-300)}` };
   }
-  return { status: 'PASS', detail: `插件 ${cfg.pluginName}（${cfg.pluginPackage}）已回写` };
+  return { status: 'PASS', detail: `插件 ${cfg.pluginName}（${cfg.pluginPackage}）已回写到预设 ${ctx.presetId}` };
 });
 
 // 05 restart-required 重启池键进程

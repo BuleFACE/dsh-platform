@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 文档版本 | v1（B30 · I16 端点补齐与契约冻结） |
+| 文档版本 | v1（B30 · I16 端点补齐与契约冻结；I19 增补 agent ↔ preset 最小绑定） |
 | 基线 | `batch/30` @ `2a5120d` |
 | 基线契约 | `docs/contracts/b29-api-v1.md`（B29 v1.1.0） |
 | 枚举口径 | 本文件每条端点均从 `packages/platform-core` 现行代码枚举；代码未挂出的路径不写成已实现 |
@@ -68,9 +68,9 @@
 | --- | --- |
 | 方法 / 路径 | `POST /v1/agents` |
 | 鉴权 | `Bearer` 平台令牌；scope `agent:rw` |
-| 请求体 | `{ "name": string(≤64), "orgId"?: string \| null, "description"?: string(≤500) }`；`orgId` 缺省落到令牌绑定组织；`description` 校验后不落库。客户端附带的 `responsibleId`、`presetId` 入口不采信、不落库（差异登记附录 B） |
-| 成功响应 | `201`：`{ "agentId": string, "name": string, "orgId": string, "status": "active", "createdAt": string }` |
-| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（body / `name` / `orgId` / `description` 形状，或令牌未绑组织且未传 `orgId`）；`409 CONFLICT`（同组织同名已存在）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
+| 请求体 | `{ "name": string(≤64), "orgId"?: string \| null, "description"?: string(≤500), "presetId"?: string \| null }`；`orgId` 缺省落到令牌绑定组织；`description` 校验后不落库。`presetId` 可选：`null` / 省略 = 不绑定；给定时先校验预设存在性，不存在回 `404 PRESET_NOT_FOUND`。客户端附带的 `responsibleId` 入口不采信（差异登记附录 B） |
+| 成功响应 | `201`：`{ "agentId": string, "name": string, "orgId": string, "status": "active", "createdAt": string }`（列表视图不回带 `presetId`，绑定关系以 `GET /v1/agents/:id` 详情为准） |
+| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（body / `name` / `orgId` / `description` / `presetId` 形状，或令牌未绑组织且未传 `orgId`）；`404 PRESET_NOT_FOUND`（`presetId` 指向的预设不存在）；`409 CONFLICT`（同组织同名已存在）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
 
 ### 2.2 `GET /v1/agents`
 
@@ -93,9 +93,9 @@
 | 方法 / 路径 | `GET /v1/agents/:agentId`（仅单段；多级段 / 兄弟路径 `404 NOT_FOUND`） |
 | 鉴权 | `Bearer` 平台令牌；scope `agent:rw`；跨组织 `403 ORG_MISMATCH` |
 | 请求体 | 无 |
-| 成功响应 | `200`：`{ "agentId": string, "name": string, "orgId": string, "responsibleId": string, "status": AgentStatus, "createdAt": string }`。字段名对齐 I07 `dsh agent show` 与 I08 `AgentsClient.get` 既有解析 |
+| 成功响应 | `200`：`{ "agentId": string, "name": string, "orgId": string, "responsibleId": string, "status": AgentStatus, "presetId": string \| null, "createdAt": string }`。字段名对齐 I07 `dsh agent show` 与 I08 `AgentsClient.get` 既有解析 |
 | 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（`agentId` 为空）；`404 AGENT_NOT_FOUND`；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND`（路径形状不匹配） |
-| 备注 | 详情视图比列表项多回 `responsibleId`；`presetId` 无持久化来源（identity 仓储无绑定列），本端点不回带，客户端按缺失兜底为空（附录 B） |
+| 备注 | 详情视图比列表项多回 `responsibleId` 与 `presetId`；`presetId` 未绑定为 `null`（B30-I19 最小绑定，持久化于 `agent_identity.preset_id`） |
 
 ---
 
@@ -244,6 +244,6 @@ OpenAI 兼容门面入口（SSE 流式）。
 | # | 差异点 | 现状 | 处置口径 |
 | --- | --- | --- | --- |
 | B-1 | 预设端点 scope 用词 | 既有代码写期判定 `preset:write`、读期判定 `preset:read`；8 词定稿词表为 `preset:rw` | 本条按代码真值记录；词表归一归后续 issue，本批不改判定 |
-| B-2 | agent ↔ preset 绑定 | `agent_identity` 表无 `presetId` 列；`POST /v1/agents` 收到的 `presetId` 不采信、不落库；`GET /v1/agents/:id` 不回带 `presetId` | I07 CLI 按 `presetId` 缺失兜底为空；绑定持久化归后续 issue |
+| B-2 | agent ↔ preset 绑定 | B30-I19 已落地：`agent_identity.preset_id` 可空列；`POST /v1/agents` 采信可选 `presetId`（不存在 → `404 PRESET_NOT_FOUND`）；`GET /v1/agents/:id` 回带 `presetId`（未绑定 `null`） | 本条为最小绑定（1 agent : 0..1 preset，存在性校验不区分组织）；组织 / 权限 / 多预设绑定语义归 B31 |
 | B-3 | 会话 v1 公开面 | §4 三条未在平台 v1 面挂出；打开 / turn 流走 `/internal/sessions`（内部令牌） | 本批不补实现；是否对外暴露由负责人裁决 |
 | B-4 | 预设 ID 前缀 / 版本号 | 仓储 `preset_id` 前缀为 `ps_`；新建 version=1，首次发布 version=2 | 出参原样回存储值；前缀与版本语义与 B29 契约示例的偏差沿用既有记账 |
