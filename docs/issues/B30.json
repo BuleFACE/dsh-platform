@@ -5,7 +5,7 @@
   "scope_doc": "docs/aaas/16-B30-B31-最小集运行与issue草案-v1.md",
   "exec_brief": "D:\\DoubaoRepo\\.b30\\wave1-exec-brief.md",
   "base_branch": "batch/30",
-  "base_sha": "76ea941",
+  "base_sha": "1b90274",
   "pr_target": "batch/30",
   "runtime_version": "dsh 0.2.3-alpha.3",
   "merge_to_main": "本批暂不合 main；每波只合进 batch/30",
@@ -143,23 +143,30 @@
       "id": "I09",
       "summary": "预设渲染器：manifest → profile patch 内容（纯函数 renderProfilePatch）",
       "person_days": 0.5,
-      "depends_on": ["I01", "I06"],
+      "depends_on": [
+        "I01",
+        "I06"
+      ],
       "wave": 2,
-      "status": "pending",
+      "status": "merged",
       "whitelist": "[file] packages/engine-bridge/src/profile-render.ts（新，含 test）",
       "branch": null,
       "worktree": null,
-      "pr": null,
+      "pr": 110,
       "receipt": "docs/reviews/B30-I09-回执.md",
-      "note": "等用户确认后派"
+      "note": "等用户确认后派",
+      "merge_sha": "b04978b"
     },
     {
       "id": "I10",
       "summary": "插件配置落盘与生效（ProfileStore 增量写 cordis.patch.yml，记录版本）",
       "person_days": 0.5,
-      "depends_on": ["I09", "I12"],
+      "depends_on": [
+        "I09",
+        "I12"
+      ],
       "wave": 3,
-      "status": "pending",
+      "status": "in_progress",
       "whitelist": "[file] packages/engine-bridge/src/profile-store.ts（新，含 test）",
       "branch": null,
       "worktree": null,
@@ -171,37 +178,46 @@
       "id": "I11",
       "summary": "CLI plugin ls/get/set（set 走平台 API，密钥只接受变量名引用）",
       "person_days": 0.5,
-      "depends_on": ["I06"],
+      "depends_on": [
+        "I06"
+      ],
       "wave": 2,
-      "status": "pending",
+      "status": "merged",
       "whitelist": "[file] clients/python/dsh-cli/dsh_cli/plugin.py（新，含 test）、dsh_cli/__main__.py",
       "branch": null,
       "worktree": null,
-      "pr": null,
+      "pr": 112,
       "receipt": "docs/reviews/B30-I11-回执.md",
-      "note": "等用户确认后派"
+      "note": "等用户确认后派",
+      "merge_sha": "1b90274"
     },
     {
       "id": "I12",
       "summary": "SDK 宿主：常驻 base 进程管理（进程池 / 心跳 / 崩溃重启 / shutdown）",
       "person_days": 0.5,
-      "depends_on": ["I01"],
+      "depends_on": [
+        "I01"
+      ],
       "wave": 2,
-      "status": "pending",
+      "status": "merged",
       "whitelist": "[file] packages/engine-bridge/src/sdk-host.ts（新，含 test）",
       "branch": null,
       "worktree": null,
-      "pr": null,
+      "pr": 111,
       "receipt": "docs/reviews/B30-I12-回执.md",
-      "note": "等用户确认后派"
+      "note": "等用户确认后派",
+      "merge_sha": "24b55b0"
     },
     {
       "id": "I13",
       "summary": "会话多路复用与事件桥（对外 NDJSON 契约逐字同构）",
       "person_days": 0.5,
-      "depends_on": ["I09", "I12"],
+      "depends_on": [
+        "I09",
+        "I12"
+      ],
       "wave": 3,
-      "status": "pending",
+      "status": "in_progress",
       "whitelist": "[file] packages/engine-bridge/src/http-server.ts、src/runner.ts、src/main.ts（含 test）",
       "branch": null,
       "worktree": null,
@@ -213,7 +229,9 @@
       "id": "I14",
       "summary": "headless 撤出主路径（DSH_LEGACY_HEADLESS=1 回退开关，默认关）",
       "person_days": 0.5,
-      "depends_on": ["I13"],
+      "depends_on": [
+        "I13"
+      ],
       "wave": 4,
       "status": "pending",
       "whitelist": "[file] packages/engine-bridge/src/config.ts、src/preset.ts（含 test）",
@@ -227,7 +245,13 @@
       "id": "I15",
       "summary": "端到端验收脚本（compose 起栈 → agent create → plugin set → SDK run → 续接）",
       "person_days": 0.5,
-      "depends_on": ["I02", "I03", "I10", "I13", "I14"],
+      "depends_on": [
+        "I02",
+        "I03",
+        "I10",
+        "I13",
+        "I14"
+      ],
       "wave": 5,
       "status": "pending",
       "whitelist": "[dir] scripts/b30/e2e/**、[file] docs/reviews/B30-I15-回执.md",
@@ -240,6 +264,8 @@
   ],
   "progress": [
     "2026-12-05 09:52 · I01–I08 · in_progress · 8 个工作树自 batch/30（76ea941）切出，执行须留下发",
-    "2026-12-05 09:52 · I09–I15 · pending · 等第 1 波回执与用户确认"
+    "2026-12-05 09:52 · I09–I15 · pending · 等第 1 波回执与用户确认",
+    "2026-12-05 15:05 · I09 merged b04978b (#110)；I12 merged 24b55b0 (#111)；I11 merged 1b90274 (#112)",
+    "2026-12-05 15:06 · batch/30=1b90274（11/15）；第 3 波 I10/I13 in_progress"
   ]
 }
