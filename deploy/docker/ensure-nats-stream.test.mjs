@@ -38,6 +38,7 @@ test('readConfig：默认两条件流（会话 256MiB + 组织 7d/2min/1 副本�
   assert.equal(ORG_MAX_AGE_NS, 7 * DAY_NS);
   assert.equal(org.duplicate_window, ORG_DUPLICATE_WINDOW_NS);
   assert.equal(org.num_replicas, 1);
+  assert.equal(org.allow_msg_ttl, true);
   // 会话流不带组织流那三个字段
   assert.equal(streams[0].max_age, undefined);
   assert.equal(streams[0].duplicate_window, undefined);
@@ -77,6 +78,7 @@ test('diffStream：一致返回空数组（实际多出的字段不算漂移）'
       max_age: ORG_MAX_AGE_NS,
       duplicate_window: ORG_DUPLICATE_WINDOW_NS,
       num_replicas: 1,
+      allow_msg_ttl: true,
       // 服务端自己补的字段
       max_msgs: -1,
       max_consumers: -1,
@@ -98,6 +100,7 @@ test('diffStream：逐项抓漂移（subjects 顺序无关）', () => {
       max_age: ORG_MAX_AGE_NS,
       duplicate_window: ORG_DUPLICATE_WINDOW_NS,
       num_replicas: 1,
+      allow_msg_ttl: true,
     },
   };
   assert.deepEqual(diffStream({ config: { ...base.config, subjects: ['dsh.org.>', 'dsh.x.>'] } }, desired), ['subjects']);
@@ -106,15 +109,23 @@ test('diffStream：逐项抓漂移（subjects 顺序无关）', () => {
   assert.deepEqual(diffStream({ config: { ...base.config, duplicate_window: 1 } }, desired), ['duplicate_window']);
   assert.deepEqual(diffStream({ config: { ...base.config, num_replicas: 3 } }, desired), ['num_replicas']);
   assert.deepEqual(diffStream({ config: { ...base.config, retention: 'interest' } }, desired), ['retention']);
+  // 老流未带 allow_msg_ttl（等价 false）→ 单列该字段漂移
+  const withoutTtl = { ...base.config };
+  delete withoutTtl.allow_msg_ttl;
+  assert.deepEqual(diffStream({ config: withoutTtl }, desired), ['allow_msg_ttl']);
   // 会话流不关心 max_age
   const session = desiredStreams(readConfig({}))[0];
   assert.deepEqual(diffStream({ config: { ...base.config, subjects: ['dsh.session.>'], max_age: 1 } }, session), []);
 });
 
-test('mergeStreamConfig：先合并再整体替换（未声明字段保留）', () => {
-  const merged = mergeStreamConfig({ name: 'ORG_EVENTS', max_msgs: 42, subjects: ['old.>'] }, { name: 'ORG_EVENTS', subjects: ['dsh.org.>'] });
+test('mergeStreamConfig：先合并再整体替换（未声明字段保留；allow_msg_ttl 补齐）', () => {
+  const merged = mergeStreamConfig(
+    { name: 'ORG_EVENTS', max_msgs: 42, subjects: ['old.>'] },
+    { name: 'ORG_EVENTS', subjects: ['dsh.org.>'], allow_msg_ttl: true },
+  );
   assert.equal(merged.max_msgs, 42);
   assert.deepEqual(merged.subjects, ['dsh.org.>']);
+  assert.equal(merged.allow_msg_ttl, true);
 });
 
 function fakeJsm({ existing = {}, failAdd = false, failInfo = false } = {}) {
@@ -162,6 +173,40 @@ test('ensureOne：不存在 → created；已一致 → unchanged；漂移 → u
   assert.equal(third.action, 'updated');
   assert.deepEqual(third.drifted, ['max_bytes']);
   assert.equal(existing.DSH_SESSIONS.config.max_bytes, desired[0].max_bytes);
+});
+
+test('ensureOne：组织流 allow_msg_ttl 已 true → unchanged；缺字段 → updated 且只报该字段', async () => {
+  const config = readConfig({});
+  const desired = desiredStreams(config)[1];
+  const existing = {};
+  const jsm = fakeJsm({ existing });
+
+  // 现场形态：服务端回包已带 allow_msg_ttl: true
+  existing.ORG_EVENTS = {
+    config: {
+      subjects: ['dsh.org.>'],
+      retention: 'limits',
+      storage: 'file',
+      discard: 'old',
+      max_bytes: desired.max_bytes,
+      max_age: ORG_MAX_AGE_NS,
+      duplicate_window: ORG_DUPLICATE_WINDOW_NS,
+      num_replicas: 1,
+      allow_msg_ttl: true,
+    },
+  };
+  const unchanged = await ensureOne(jsm, desired, silent);
+  assert.equal(unchanged.action, 'unchanged');
+  assert.deepEqual(unchanged.drifted, []);
+
+  // 老流形态：回包不带该字段 → 判漂移并 update 补齐
+  const missing = { ...existing.ORG_EVENTS.config };
+  delete missing.allow_msg_ttl;
+  existing.ORG_EVENTS = { config: missing };
+  const updated = await ensureOne(jsm, desired, silent);
+  assert.equal(updated.action, 'updated');
+  assert.deepEqual(updated.drifted, ['allow_msg_ttl']);
+  assert.equal(existing.ORG_EVENTS.config.allow_msg_ttl, true);
 });
 
 test('ensureOne：非 404 的 info 错误必须上抛（不吞成 created）', async () => {
