@@ -1,0 +1,361 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { SdkHost, type SdkChild, type SpawnFn } from './sdk-host.js';
+import { EngineRunner, type TurnSink } from './runner.js';
+import type { BridgeConfig, SessionRecord } from './types.js';
+
+/**
+ * B30-I13 · SDK 常驻通道桥接测试。
+ *
+ * 口径：不依赖真二进制；SdkHost 用注入假进程（PassThrough stdio），initialize / session/query
+ * 由假进程自动应答；事件通知由测试经 `runner.feedSdkLine` 注入，断言 legacy NDJSON 同构、
+ * 多会话复用引用计数、子智能体新行类型与隔离、失败路径（POOL_FULL / 崩溃退避 / 关闭收尾）。
+ */
+
+interface FakeChild extends SdkChild {
+  readonly stdout: PassThrough;
+  readonly stderr: PassThrough;
+  readonly stdin: PassThrough;
+  close(code: number | null, signal?: NodeJS.Signals | null): void;
+}
+
+function makeFakeChild(): FakeChild {
+  const emitter = new EventEmitter();
+  const child = Object.assign(emitter, {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    stdin: new PassThrough(),
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    killed: false,
+  }) as FakeChild;
+  child.close = (code: number | null, signal: NodeJS.Signals | null = null): void => {
+    child.exitCode = code;
+    child.signalCode = signal;
+    setImmediate(() => child.emit('close', code, signal));
+  };
+  child.kill = (): boolean => {
+    if (child.killed) return false;
+    child.killed = true;
+    child.signalCode = 'SIGTERM';
+    setImmediate(() => child.emit('close', null, 'SIGTERM'));
+    return true;
+  };
+  return child;
+}
+
+interface Harness {
+  host: SdkHost;
+  runner: EngineRunner;
+  children: FakeChild[];
+  queryCount: { n: number };
+}
+
+function makeHarness(
+  options: {
+    modelRoute?: string;
+    maxProcesses?: number;
+    resolveModelRoute?: (record: SessionRecord) => string;
+  } = {},
+): Harness {
+  const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'sdk-bridge-ws-'));
+  const config: BridgeConfig = {
+    port: 0,
+    patchPath: null,
+    dshCommand: ['dsh'],
+    workspaceRoot,
+    idleTimeoutMs: 5_000,
+    maxBodyBytes: 1_048_576,
+  };
+  const runner = new EngineRunner(config);
+  const children: FakeChild[] = [];
+  const queryCount = { n: 0 };
+
+  const spawn: SpawnFn = () => {
+    const child = makeFakeChild();
+    let buf = '';
+    child.stdin.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8');
+      const lines = buf.split('\n');
+      buf = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line) as { id: string; method: string };
+        if (msg.method === 'initialize') {
+          child.stdout.write(
+            `${JSON.stringify({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { serverInfo: { name: 'fake-sdk', version: 'test' } },
+            })}\n`,
+          );
+        } else if (msg.method === 'session/query') {
+          queryCount.n += 1;
+          child.stdout.write(
+            `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { kind: 'prompt', messageId: 'm1' } })}\n`,
+          );
+        }
+      }
+    });
+    children.push(child);
+    return child;
+  };
+
+  const host = new SdkHost({
+    spawn,
+    maxProcesses: options.maxProcesses,
+    onStdoutLine: (entry, line) => runner.feedSdkLine(entry, line),
+    onStateChange: (entry, from, to) => runner.feedSdkStateChange(entry, from, to),
+  });
+  runner.attachSdkHost(host, {
+    modelRoute: options.modelRoute ?? 'route-x',
+    resolveModelRoute: options.resolveModelRoute,
+  });
+  return { host, runner, children, queryCount };
+}
+
+function collectSink(): { lines: string[]; sink: TurnSink } {
+  const lines: string[] = [];
+  const sink: TurnSink = {
+    writeLine: (line) => lines.push(line),
+    endWithError: (event) => lines.push(JSON.stringify(event)),
+    end: () => undefined,
+  };
+  return { lines, sink };
+}
+
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
+
+async function waitFor(condition: () => boolean, tries = 40): Promise<void> {
+  for (let i = 0; i < tries; i += 1) {
+    if (condition()) return;
+    await tick();
+  }
+  throw new Error('waitFor 超时');
+}
+
+function eventLine(sessionId: string, event: Record<string, unknown>): string {
+  return JSON.stringify({ jsonrpc: '2.0', method: 'session.event', params: { sessionId, event } });
+}
+
+function statusLine(sessionId: string, status: 'idle' | 'running'): string {
+  return JSON.stringify({ jsonrpc: '2.0', method: 'session.status', params: { sessionId, status } });
+}
+
+describe('B30-I13 SDK 常驻通道桥接', () => {
+  it('同 (profile, 路由) 两个并发会话复用同一进程，结束后引用计数归零', async () => {
+    const harness = makeHarness();
+    const { runner, host, children } = harness;
+
+    const a = runner.openSession({ sessionId: 'session-a', agentPreset: 'preset-a' });
+    const b = runner.openSession({ sessionId: 'session-b', agentPreset: 'preset-a' });
+    const sinkA = collectSink();
+    const sinkB = collectSink();
+    runner.startTurn(a.sessionId, 'hello a', sinkA.sink);
+    runner.startTurn(b.sessionId, 'hello b', sinkB.sink);
+
+    await waitFor(() => harness.queryCount.n === 2);
+    await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 2);
+    expect(children).toHaveLength(1);
+
+    const entry = host.get({ profile: 'preset-a', modelRoute: 'route-x' });
+    expect(entry).toBeDefined();
+    harness.runner.feedSdkLine(entry!, eventLine(a.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
+    harness.runner.feedSdkLine(entry!, statusLine(a.sessionId, 'idle'));
+    harness.runner.feedSdkLine(entry!, eventLine(b.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
+    harness.runner.feedSdkLine(entry!, statusLine(b.sessionId, 'idle'));
+
+    await waitFor(() => (entry?.refs ?? -1) === 0);
+    expect(children).toHaveLength(1);
+  });
+
+  it('不同模型路由落到不同常驻进程（池键含 route）', async () => {
+    const harness = makeHarness({
+      resolveModelRoute: (record) => (record.sessionId === 'session-a' ? 'route-a' : 'route-b'),
+    });
+    const { runner, host, children } = harness;
+
+    const a = runner.openSession({ sessionId: 'session-a', agentPreset: 'preset-a' });
+    const b = runner.openSession({ sessionId: 'session-b', agentPreset: 'preset-a' });
+    const sinkA = collectSink();
+    const sinkB = collectSink();
+    runner.startTurn(a.sessionId, 'hello a', sinkA.sink);
+    runner.startTurn(b.sessionId, 'hello b', sinkB.sink);
+
+    await waitFor(() => harness.queryCount.n === 2);
+    expect(children).toHaveLength(2);
+    expect(host.snapshot()).toHaveLength(2);
+    expect(new Set(host.snapshot().map((entry) => entry.key.modelRoute))).toEqual(
+      new Set(['route-a', 'route-b']),
+    );
+
+    harness.runner.feedSdkLine(host.get({ profile: 'preset-a', modelRoute: 'route-a' })!, eventLine(a.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
+    harness.runner.feedSdkLine(host.get({ profile: 'preset-a', modelRoute: 'route-b' })!, eventLine(b.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
+    harness.runner.feedSdkLine(host.get({ profile: 'preset-a', modelRoute: 'route-a' })!, statusLine(a.sessionId, 'idle'));
+    harness.runner.feedSdkLine(host.get({ profile: 'preset-a', modelRoute: 'route-b' })!, statusLine(b.sessionId, 'idle'));
+    await waitFor(() => host.snapshot().every((entry) => entry.refs === 0));
+  });
+
+  it('事件桥同构：投影行序列与字段集合对齐 legacy headless 契约（快照断言）', async () => {
+    const harness = makeHarness();
+    const { runner, host } = harness;
+    const record = runner.openSession({ sessionId: 'session-a', agentPreset: 'preset-a' });
+    const { lines, sink } = collectSink();
+    runner.startTurn(record.sessionId, 'hello', sink);
+
+    await waitFor(() => harness.queryCount.n > 0);
+    const entry = host.get({ profile: 'preset-a', modelRoute: 'route-x' });
+    expect(entry).toBeDefined();
+
+    const events: Array<Record<string, unknown>> = [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'step/start', data: { turn: 1, step: 1 } },
+      {
+        type: 'assistant/message',
+        data: { message: { content: [{ type: 'reasoning', text: 'reasoning-1' }, { type: 'text', text: 'hello assistant' }] } },
+      },
+      { type: 'tool/call', data: { callId: 'c1', name: 'read', arguments: '{"file_path":"/tmp/x"}' } },
+      {
+        type: 'tool/result',
+        surfaceOp: 'append',
+        data: { message: { toolCallId: 'c1', isError: false, content: [{ type: 'text', text: 'ok' }] } },
+      },
+      { type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'final answer' }] } } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ];
+    for (const event of events) {
+      harness.runner.feedSdkLine(entry!, eventLine(record.sessionId, event));
+    }
+    harness.runner.feedSdkLine(entry!, statusLine(record.sessionId, 'idle'));
+
+    await waitFor(() => lines.some((line) => JSON.parse(line).type === 'final'));
+
+    const parsed = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(parsed.map((row) => row.type)).toEqual([
+      'session',
+      'status',
+      'status',
+      'thinking',
+      'text',
+      'tool_call',
+      'tool_result',
+      'text',
+      'status',
+      'final',
+    ]);
+    const toolCall = parsed.find((row) => row.type === 'tool_call') as Record<string, unknown>;
+    expect(toolCall.callId).toBe('c1');
+    expect(toolCall.tool).toBe('read');
+    expect(toolCall.input).toEqual({ file_path: '/tmp/x' });
+    const toolResult = parsed.find((row) => row.type === 'tool_result') as Record<string, unknown>;
+    expect(toolResult.callId).toBe('c1');
+    expect(toolResult.status).toBe('completed');
+    expect(toolResult.result).toBe('ok');
+    const final = parsed.find((row) => row.type === 'final') as Record<string, unknown>;
+    expect(final.sessionId).toBe(record.sessionId);
+    expect(final.text).toBe('final answer');
+    expect(final.reason).toEqual({ kind: 'completed' });
+  });
+
+  it('子智能体事件作为新行类型透传；不打扰未订阅会话，老类型行不受影响', async () => {
+    const harness = makeHarness();
+    const { runner, host } = harness;
+    const a = runner.openSession({ sessionId: 'session-a', agentPreset: 'preset-a' });
+    const b = runner.openSession({ sessionId: 'session-b', agentPreset: 'preset-a' });
+    const sinkA = collectSink();
+    const sinkB = collectSink();
+    runner.startTurn(a.sessionId, 'hello a', sinkA.sink);
+    runner.startTurn(b.sessionId, 'hello b', sinkB.sink);
+    await waitFor(() => harness.queryCount.n === 2);
+    await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 2);
+    const entry = host.get({ profile: 'preset-a', modelRoute: 'route-x' });
+
+    harness.runner.feedSdkLine(entry!, JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'subagent.started',
+      params: { parentSessionId: a.sessionId, childSessionId: 'sub-1' },
+    }));
+    harness.runner.feedSdkLine(entry!, JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'subagent.finished',
+      params: {
+        provider: 'dsh-sdk',
+        agentId: 'sub-1',
+        parentSessionId: a.sessionId,
+        childSessionId: 'sub-1',
+        status: 'ok',
+        stopReason: 'completed',
+      },
+    }));
+    // 父会话收到子智能体行；兄弟会话零打扰。
+    expect(sinkA.lines.some((line) => JSON.parse(line).type === 'subagent_started')).toBe(true);
+    expect(sinkA.lines.some((line) => JSON.parse(line).type === 'subagent_finished')).toBe(true);
+    expect(sinkB.lines.some((line) => line.includes('subagent'))).toBe(false);
+
+    const started = sinkA.lines.map((line) => JSON.parse(line)).find((row) => row.type === 'subagent_started');
+    expect(started).toMatchObject({ parentSessionId: a.sessionId, childSessionId: 'sub-1' });
+    const finished = sinkA.lines.map((line) => JSON.parse(line)).find((row) => row.type === 'subagent_finished');
+    expect(finished).toMatchObject({
+      provider: 'dsh-sdk',
+      agentId: 'sub-1',
+      parentSessionId: a.sessionId,
+      childSessionId: 'sub-1',
+      status: 'ok',
+      stopReason: 'completed',
+    });
+
+    harness.runner.feedSdkLine(entry!, statusLine(a.sessionId, 'idle'));
+    harness.runner.feedSdkLine(entry!, statusLine(b.sessionId, 'idle'));
+    await waitFor(() => (entry?.refs ?? -1) === 0);
+  });
+
+  it('池满拒绝：第二个组合 acquire 抛 POOL_FULL，turn 以错误行收尾', async () => {
+    const harness = makeHarness({ maxProcesses: 1 });
+    const { runner, host } = harness;
+    const a = runner.openSession({ sessionId: 'session-a', agentPreset: 'preset-a' });
+    const sinkA = collectSink();
+    runner.startTurn(a.sessionId, 'hello a', sinkA.sink);
+    await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 1);
+
+    const b = runner.openSession({ sessionId: 'session-b', agentPreset: 'preset-b' });
+    const sinkB = collectSink();
+    runner.startTurn(b.sessionId, 'hello b', sinkB.sink);
+
+    await waitFor(() => sinkB.lines.some((line) => JSON.parse(line).code === 'POOL_FULL'));
+    const errLine = sinkB.lines.map((line) => JSON.parse(line)).find((row) => row.type === 'error');
+    expect(errLine?.code).toBe('POOL_FULL');
+  });
+
+  it('进程崩溃退避重启：在途 turn 报错 ENGINE_LOST，会话登记保留，句柄已归还', async () => {
+    const harness = makeHarness();
+    const { runner, host } = harness;
+    const a = runner.openSession({ sessionId: 'session-a', agentPreset: 'preset-a' });
+    const sinkA = collectSink();
+    runner.startTurn(a.sessionId, 'hello', sinkA.sink);
+    await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 1);
+    await waitFor(() => harness.queryCount.n > 0);
+    const entry = host.get({ profile: 'preset-a', modelRoute: 'route-x' });
+
+    harness.runner.feedSdkStateChange(entry!, 'running', 'restarting');
+    await waitFor(() => sinkA.lines.some((line) => JSON.parse(line).code === 'ENGINE_LOST'));
+    expect(runner.getSession(a.sessionId)).toBeDefined();
+    await waitFor(() => (entry?.refs ?? -1) === 0);
+  });
+
+  it('关闭桥：在途 SDK turn 以 BRIDGE_SHUTDOWN 收尾，进程池清空', async () => {
+    const harness = makeHarness();
+    const { runner, host } = harness;
+    const a = runner.openSession({ sessionId: 'session-a', agentPreset: 'preset-a' });
+    const sinkA = collectSink();
+    runner.startTurn(a.sessionId, 'hello', sinkA.sink);
+    await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 1);
+
+    await runner.shutdownSdkHost();
+    await waitFor(() => sinkA.lines.some((line) => JSON.parse(line).code === 'BRIDGE_SHUTDOWN'));
+    expect(host.snapshot()).toHaveLength(0);
+  });
+});
