@@ -31,7 +31,8 @@ import {
   type PresetRepository,
   type PresetStatus,
 } from './preset.repository.js';
-import { PresetComposeError, validatePresetPlugins } from './preset-composer.js';
+import { PresetComposeError, composePreset } from './preset-composer.js';
+import type { OrgConfig } from './org-config.repository.js';
 
 export const PRESETS_PATH = '/v1/presets';
 export const PRESET_MAX_BODY_BYTES = 256 * 1024;
@@ -343,6 +344,40 @@ export function parsePresetUpdateBody(raw: string): PresetUpdateParse {
   return { ok: true, body: { manifest: manifest as Record<string, unknown> } };
 }
 
+/**
+ * 写期校验：复用 composer 合成管线对候选 manifest 跑形状 / 密钥校验（规则单一来源仍是
+ * composer，控制器不另写一份插件规则）。不查库、不取组织上下文——只在内存拼一条「探针」
+ * 预设与空组织，把 composer 里与状态 / 组织 / 默认模型相关的闸绕开；探针不落库、不出参。
+ * 抛 `PresetComposeError`：`bad-manifest` / `bad-mcp` / `duplicate-mcp-server` /
+ * `bad-plugin` 为候选 body 形状问题；`not-published` / `org-mismatch` / `model-missing`
+ * 是探针构造不应触发的内部码，交由控制器按 503 兜底。
+ */
+function probeManifestViaComposer(manifest: Record<string, unknown>, presetId: string): void {
+  const probePreset: Preset = {
+    presetId,
+    name: '__write-validate__',
+    orgId: null,
+    version: 1,
+    manifest,
+    status: 'published',
+    publishedAt: null,
+    createdAt: '',
+    updatedAt: '',
+  };
+  const probeOrg: OrgConfig = {
+    orgId: '__write-validate__',
+    name: '',
+    parentOrgId: null,
+    responsibilities: '',
+    members: [],
+    subscriptions: [],
+    schedules: [],
+    createdAt: '',
+    updatedAt: '',
+  };
+  composePreset({ preset: probePreset, org: probeOrg }, { defaultModel: '__probe__' });
+}
+
 /** cursor 对客户端不透明（§1.5）：这里编成 `base64url(name \u001f presetId)`。 */
 export function encodePresetCursor(preset: Preset): string {
   return Buffer.from(`${preset.name}\u001f${preset.presetId}`, 'utf8').toString('base64url');
@@ -493,8 +528,8 @@ export class PresetController {
   /**
    * `PUT /v1/presets/:id`：全量回写 draft 的 manifest。
    * 只改 manifest 内容：`status / version / id / orgId / createdAt` 一律不动；published 明确拒绝
-   * （线上预设不可悄悄改内容，要改走「改 draft → publish → version+1」）。校验复用合成期同一套
-   * `plugins[]` 形状与密钥规则（composer 单一来源），错误信封与 POST 一致。
+   * （线上预设不可悄悄改内容，要改走「改 draft → publish → version+1」）。写期校验走 composer
+   * 探针（合成期同一套形状 / 密钥规则，单一来源在 composer），错误信封与 POST 一致。
    */
   private async handleUpdate(
     presetId: string,
@@ -532,11 +567,16 @@ export class PresetController {
       });
     }
 
-    // 复用合成期规则：plugins[] 形状 / 重名 / 明文密钥（含嵌套）一律在落库前拦截。
+    // 复用 composer 合成管线：plugins[] / mcp[] 形状、重名、明文密钥（含嵌套）落库前拦截。
     try {
-      validatePresetPlugins(parsed.body.manifest, presetId);
+      probeManifestViaComposer(parsed.body.manifest, presetId);
     } catch (error) {
       if (error instanceof PresetComposeError) {
+        // not-published / org-mismatch / model-missing 是探针构造不应触发的内部码，不回给客户端当 body 错。
+        if (error.code === 'not-published' || error.code === 'org-mismatch' || error.code === 'model-missing') {
+          this.notify(asError(error), { phase: 'update' });
+          return presetError(503, 'UPSTREAM_UNAVAILABLE', '预设校验失败，稍后重试');
+        }
         return presetError(400, 'INVALID_ARGUMENT', error.message, {
           field: 'manifest',
           reason: error.code,
