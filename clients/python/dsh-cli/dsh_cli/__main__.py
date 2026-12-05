@@ -130,7 +130,7 @@ def build_parser() -> argparse.ArgumentParser:
     common = _common_options()
     parser = argparse.ArgumentParser(
         prog="dsh",
-        description="DSH 平台命令行（内网演示期）：登录、看身份、对话、会话/agent/事件/预设。",
+        description="DSH 平台命令行（内网演示期）：登录、看身份、对话、会话/agent/事件/预设/插件。",
         epilog=f"凭据目录：{dsh_home()}（可用 $DSH_HOME 覆盖）",
     )
     parser.add_argument("--version", action="version", version=f"dsh-cli {__version__}")
