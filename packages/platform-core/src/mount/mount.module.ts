@@ -23,10 +23,17 @@ import {
 } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
-import { createMountRuntime, mountError, type MountHttpResult, type MountRuntime } from './mount.runtime.js';
+import {
+  createMountRuntime,
+  MOUNT_RUNTIME,
+  mountError,
+  type MountHttpResult,
+  type MountRuntime,
+} from './mount.runtime.js';
+import { InternalPresetController } from './internal-preset.controller.js';
 import { matchMountRoute } from './route-table.js';
 
-export const MOUNT_RUNTIME = 'MOUNT_RUNTIME';
+export { MOUNT_RUNTIME } from './mount.runtime.js';
 
 /** body 上限：最大的一面是 org config 的 256KB，留一倍余量；超了直接 413，不读进来。 */
 export const MOUNT_MAX_BODY_BYTES = 512 * 1024;
@@ -153,6 +160,9 @@ export class MountBootstrap implements OnModuleInit {
 }
 
 @Module({
+  // I21：内部读预设口（`GET /internal/presets/:presetId`）走 Nest 路由，与 `internal/sessions` 同款；
+  // 仓储取 MOUNT_RUNTIME 装配的那份 org 仓储，不自建池。
+  controllers: [InternalPresetController],
   providers: [
     { provide: MOUNT_RUNTIME, useFactory: (): MountRuntime => createMountRuntime() },
     MountHttpMiddleware,

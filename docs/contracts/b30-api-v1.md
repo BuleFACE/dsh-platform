@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 文档版本 | v1（B30 · I16 端点补齐与契约冻结；I19 增补 agent ↔ preset 最小绑定） |
+| 文档版本 | v1（B30 · I16 端点补齐与契约冻结；I19 增补 agent ↔ preset 最小绑定；I21 增补内部读预设口） |
 | 基线 | `batch/30` @ `2a5120d` |
 | 基线契约 | `docs/contracts/b29-api-v1.md`（B29 v1.1.0） |
 | 枚举口径 | 本文件每条端点均从 `packages/platform-core` 现行代码枚举；代码未挂出的路径不写成已实现 |
@@ -197,6 +197,32 @@ OpenAI 兼容门面入口（SSE 流式）。
 | 请求体 | `{ "model": string, "messages": ChatMessage[], "stream"?: boolean, "user"?: string, "max_tokens"?: number, "temperature"?: number, "sessionId"?: string, "metadata"?: { "agentPreset"?: string } }`。`user` 字段不采信（principal 服务端派生）；`metadata.agentPreset` 有值时按预设合成 `systemPrompt` / `model` / 插件清单下发，预设不存在或合成失败静默降级为无预设，不打断对话 |
 | 成功响应 | `200`，`content-type: text/event-stream; charset=utf-8`；逐帧 `data: {chat.completion.chunk}`，收尾 `data: [DONE]`；chunk 形状 `{ id, object:"chat.completion.chunk", created, model, choices:[{ index, delta:{ role?, content?, tool_calls? }, finish_reason }], usage? }` |
 | 错误码 | 鉴权拒绝：`401 UNAUTHORIZED`（含 `EPOCH_STALE` 令牌已吊销）；`403 FORBIDDEN_POLICY`（缺端点要求 scope，`details.missing=string[]`）。会话 / 引擎期错误不回 HTTP 错误体，写入 SSE error 帧 `{ error:{ message, type, code, retry_after? } }` 后收尾 `[DONE]`；客户端断连不补发 error 帧 |
+
+---
+
+## 6. 内部端点（仅供引擎桥使用，不对外）
+
+> 本组路径只服务平台 ↔ 引擎桥之间的内部调用，**不对外门户 / 用户暴露**；鉴权统一走 `X-Internal-Token`（与 `internal/sessions` 同一套内部令牌，常量时间比较；缺头 / 空串 / 错值 / 多段空白一律 `401 UNAUTHORIZED` fail-closed），不走平台 Bearer 令牌与 scope 判定。
+
+### 6.1 会话内部端点（既有现状登记）
+
+- `POST /internal/sessions`：打开会话。
+- `DELETE /internal/sessions/:id`：关闭会话（幂等）。
+- `POST /internal/sessions/:id/turns`：turn 流（`application/x-ndjson`，每行一个 `EngineEvent`）。
+
+### 6.2 `GET /internal/presets/:presetId`（B30-I21 新增）
+
+引擎桥按 `presetId` 回读预设（含 `manifest` 原文）；补 I18 返工遗留的注入缝——桥手里只有内部令牌与平台地址、没有服务账号令牌，故平台侧开此内部读口。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `GET /internal/presets/:presetId` |
+| 用途 | 桥内部按预设 ID 读取预设契约；**仅供桥调用，不对外** |
+| 鉴权 | `X-Internal-Token`（与 `internal/sessions` 同一套 `archive.internalToken`；不复用 `facade.apiKey`） |
+| 请求体 | 无 |
+| 成功响应 | `200`：`{ "presetId": string, "name": string, "orgId": string \| null, "state": "draft" \| "published", "manifest": object }`。`state` 即仓储 `status`；`manifest` 原样回带，不裁剪、不改结构；不回 `version` / `digest` / 时间戳等公开视图字段 |
+| 错误码 | `401 UNAUTHORIZED`（内部令牌缺失 / 无效）；`404 PRESET_NOT_FOUND`（预设不存在，错误码沿用既有预设端点）；`503 UPSTREAM_UNAVAILABLE`（PG 未配置 / 仓储休眠） |
+| 备注 | 与 §3.3 `GET /v1/presets/:id` 是两条独立路径：公开面走平台令牌 + scope + 跨组织 `403` 口径；本内部口只验内部令牌，不做组织 / draft 可见性过滤 |
 
 ---
 
