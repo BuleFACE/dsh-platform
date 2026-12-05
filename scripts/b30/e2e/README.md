@@ -1,0 +1,176 @@
+# B30-I15 · 端到端验收脚本
+
+把 B30 最小集整条链路串起来：compose 起栈 → 建服务账号 / 预设 → 插件配置回写 →
+restart-required 重启池键进程 → MCP probe → SDK 第一轮事件流 → 同会话续接第二轮 →
+逐步 PASS / FAIL / SKIP 汇总，末行一行机读结论。
+
+> 口径来源：`docs/aaas/16-B30-B31-最小集运行与issue草案-v1.md` §4.3 I15、§8 风险 10/11、
+> §1 裁决表；平台契约 `docs/contracts/b30-api-v1.md`；桥接 NDJSON 事件契约见
+> `packages/engine-bridge/src/runner.ts` 与 `sdk-bridge.test.ts`。
+>
+> 本轮**回声 provider**（`DSH_ECHO_PROVIDER=1`，缺省即 1），不接真模型；接真模型的切换点见第 8 节。
+
+## 1. 文件清单
+
+| 文件 | 职责 | 依赖 |
+|---|---|---|
+| `e2e-run.mjs` | 主编排：步骤登记、参数校验、调用 CLI / probe / SDK driver、汇总与机读结论 | Node 内置模块，零三方包 |
+| `mcp-probe.mjs` | 独立 MCP 探针：`initialize` 握手 → `tools/list`，打印服务名 / transport / 连接态 / 工具总数 / 全部工具名；三态分别退出码 | Node 内置模块，零三方包 |
+| `sdk_round.py` | SDK 单轮 / 续接驱动：打开会话 → 提交 turn → 收 NDJSON 事件 → 输出汇总 JSON | 标准库 + 仓内 `dsh_sdk`（可不装 wheel，用 `DSH_SDK_PATH` 指过去） |
+| `README.md` | 本说明 | — |
+
+## 2. 参数与环境变量
+
+命令行参数优先于环境变量；缺省值对齐 compose 单机编排（`deploy/compose/docker-compose.yml`）。
+
+| 变量 / 参数 | 缺省 | 含义 | 敏感 |
+|---|---|---|---|
+| `DSH_BASE_URL` / `--base-url` | `http://127.0.0.1:3100` | platform-core 地址 | 否 |
+| `DSH_BRIDGE_URL` / `--bridge-url` | `http://127.0.0.1:8100` | engine-bridge 地址 | 否 |
+| `DSH_COMPOSE_FILE` | `deploy/compose/docker-compose.yml` | compose 文件路径（相对仓根） | 否 |
+| `DSH_COMPOSE_PROJECT` | `dsh-b30` | compose 项目名 | 否 |
+| `DSH_COMPOSE_SKIP` | `0` | `1` = 栈已在运行，跳过 compose 起栈 / 重启（k3s `dsh23` 形态用这个） | 否 |
+| `DSH_ORG` | `org-a` | 服务账号所属组织 | 否 |
+| `DSH_AGENT_NAME` | `e2e-agent` | 本轮 agent 名 | 否 |
+| `DSH_AGENT_FROM` | `tool-assisted` | 内置模板（`workspace` / `tool-assisted`） | 否 |
+| `DSH_PLUGIN_NAME` | `mcp-kb` | 插件条目名 | 否 |
+| `DSH_PLUGIN_PACKAGE` | `@deepseek-ai/dsh-mcp-client` | 插件包名 | 否 |
+| `DSH_MCP_NAME` | `kb-mcp` | probe 展示用服务名 | 否 |
+| `DSH_MCP_TRANSPORT` | `http` | probe 连接方式：`http` / `stdio` | 否 |
+| `DSH_MCP_URL` | （空） | http transport 的 MCP 端点 URL | 否 |
+| `DSH_MCP_COMMAND` / `DSH_MCP_ARGS` | （空） | stdio transport 的命令与逗号分隔参数 | 否 |
+| `DSH_ECHO_PROVIDER` | `1` | 回声 provider 开关；取值 `1/0/true/false` | 否 |
+| `DSH_INTERNAL_TOKEN` | （空） | 内部令牌（turn 回流只认 `X-Internal-Token`） | **是**，不入日志 / 回执 |
+| `DSH_TIMEOUT` | `30000` | 单次 HTTP 超时毫秒 | 否 |
+| `DSH_CLI_BIN` / `DSH_CLI_ARGS` | `dsh` / 空 | CLI 入口覆盖；未装 wheel 时可设 `DSH_CLI_BIN=python`、`DSH_CLI_ARGS=-m,dsh_cli.__main__` | 否 |
+| `DSH_E2E_WORKDIR` | 系统临时目录 `dsh-b30-e2e` | 两轮事件汇总 JSON 落盘目录（默认在 OS 临时目录，不在仓内落产物） | 否 |
+
+> 凭据纪律：`DSH_INTERNAL_TOKEN`、门户令牌只从环境 / 本地凭据目录读取；脚本回显命令行时
+> 不拼接任何令牌值，回执与日志里只写变量名。
+
+## 3. 本机 dry-run（不连真机、不起子进程）
+
+本机没有 docker / kubectl / gh / alpha.3 二进制，**真机端到端不在本机跑**；dry-run 只做参数
+校验并打印将要执行的命令序列，退出码反映参数是否合法。
+
+```powershell
+# 在仓库根目录下（任意路径，脚本按自身位置定位）
+node scripts/b30/e2e/e2e-run.mjs --dry-run
+```
+
+- 参数合法：末行 `E2E_DRYRUN=OK`，退出码 0。
+- 参数 / 配置非法：末行 `E2E_DRYRUN=CONFIG_FAIL`，退出码 2。
+
+probe 也可独立单跑（dry-run 不触发它；此处仅示例用法）：
+
+```powershell
+node scripts/b30/e2e/mcp-probe.mjs --service kb-mcp --transport http --url http://127.0.0.1:8300/mcp
+```
+
+## 4. 测试 VM 实跑
+
+### 4.1 前置检查
+
+1. **先看盘**：`df -h`。根盘可用低于 30G 即停（草案 §4.2 镜像口径；VM 上单盘承载
+   docker + containerd + 仓库），不要在盘紧时拉镜像。
+2. **镜像来源**：三枚自建镜像全部取 `-test` 仓库名（`platform-core-test` /
+   `engine-bridge-test` / `dsh-runtime-test`），tag `b30-<提交号前 7 位>`；VM 只拉取，
+   不构建、不打 tag、不 push。
+3. **compose 端口**（宿主侧）：platform-core `3100`、engine-bridge `8100`、
+   mongo `27017`、nats `4222`、postgres `5432`。
+4. **凭据注入**：参照 `deploy/compose/compose.env.example` 备好 `.env`；e2e 进程另需
+   `DSH_INTERNAL_TOKEN`（与桥 `DSH_INTERNAL_TOKEN` 同一值）。
+5. **CLI 登录**：平台令牌经 `dsh login` 落到本地凭据目录；未装 Python wheel 时把
+   `clients/python/dsh-sdk`、`clients/python/dsh-cli` 加进 `PYTHONPATH`，或用
+   `DSH_CLI_BIN=python` + `DSH_CLI_ARGS=-m,dsh_cli.__main__`。
+6. **SDK 路径**：driver 用 `DSH_SDK_PATH=clients/python/dsh-sdk` 指向仓内包即可，不必安装。
+
+### 4.2 起栈与执行
+
+```bash
+# 1) 起栈（在 deploy/compose/ 下，或直接用编排文件路径）
+docker compose -f deploy/compose/docker-compose.yml -p dsh-b30 up -d
+docker compose -f deploy/compose/docker-compose.yml -p dsh-b30 ps
+
+# 2) 跑端到端（真机模式）
+export DSH_BASE_URL=http://127.0.0.1:3100
+export DSH_BRIDGE_URL=http://127.0.0.1:8100
+export DSH_INTERNAL_TOKEN=<内部令牌，不回显>
+export DSH_ECHO_PROVIDER=1
+node scripts/b30/e2e/e2e-run.mjs --run
+```
+
+若 VM 上走 k3s 命名空间 `dsh23`（而非 compose），栈已在集群内：
+
+```bash
+export DSH_COMPOSE_SKIP=1
+node scripts/b30/e2e/e2e-run.mjs --run
+```
+
+### 4.3 每步期望输出与失败判读
+
+| 步骤 | PASS 判据 | FAIL 判据 | SKIP 条件 |
+|---|---|---|---|
+| `00-config` | 地址可解析、transport 合法、回声开关取值合法、run 模式有内部令牌 | 任一配置非法 | — |
+| `01-health` | platform-core 与 bridge `/healthz` 均 200 | 任一健康端点非 200 / 不可达 | — |
+| `02-compose-up` | `compose up -d` 退出码 0，`ps` 六服务在列 | 起栈非零退出 | `DSH_COMPOSE_SKIP=1` |
+| `03-agent-create` | 响应带回 `agentId`（绑定模板预设） | CLI 非零退出 / 无 agentId | — |
+| `03b-agent-show` | — | — | **已知缺口**：`GET /v1/agents/:id` 未实现，恒 SKIP |
+| `04-plugin-set` | 插件条目回写成功 | CLI 非零退出且非路由缺失 | 未拿到 presetId；**已知缺口**：`PUT /v1/presets/:id` 未实现 |
+| `05-restart-pool` | bridge 重启后健康探测 200 | 重启非零 / 重启后不健康 | compose 跳过形态 |
+| `06-mcp-probe` | probe 退出码 0，工具数 > 0 | 退出码 1（连不上）/ 2（0 工具）/ 3（配置错） | 不允许 SKIP：probe 未拿到工具整体判 FAIL |
+| `07-round-1` | 事件数 > 0；类型全在白名单；存在 `final` / `stream.done` | 无事件 / 未知事件类型 / 缺收尾事件 | — |
+| `08-round-2-resume` | 第二轮回复回带第一轮标记词，上下文延续 | 无事件 / 未回带标记词 | 第一轮无 sessionId |
+
+### 4.4 退出码
+
+| 码 | 含义 |
+|---|---|
+| 0 | 全部步骤 PASS（dry-run 为参数合法） |
+| 1 | run 模式存在 FAIL 步骤 |
+| 2 | dry-run 参数 / 配置非法 |
+
+末行机读结论：
+
+- dry-run：`E2E_DRYRUN=OK` 或 `E2E_DRYRUN=CONFIG_FAIL`
+- run：`E2E_RESULT=PASS passed=<n> failed=<n> skipped=<n>` 或 `E2E_RESULT=FAIL ...`
+
+## 5. MCP probe 三态判据（风险 10 照妖镜）
+
+`failOnStartupError=false` 时，MCP 地址错 / 连不上不会报错，只会静默“零工具”。probe 必须
+把三种情况分开，不许笼统写成 FAIL：
+
+| 结果 | 字样 | 退出码 | 含义 |
+|---|---|---|---|
+| ① 连不上 / 启动失败 | `RESULT=CONNECT_FAIL` | 1 | 拉起子进程失败、HTTP 非 2xx、握手异常、超时 |
+| ② 连上但 0 工具 | `RESULT=ZERO_TOOLS` | 2 | `tools/list` 正常返回，工具数组为空 |
+| ③ 正常有工具 | `RESULT=OK` | 0 | 工具数 > 0，全部工具名逐名打印 |
+| 探针自身用法错 | `CONFIG_ERROR` | 3 | 缺 URL / 缺命令 / transport 非法（不算远端问题） |
+
+e2e 主脚本把 probe 作为**必经步骤**：probe 未拿到工具（①②③ 之外或 ①②）整体判 FAIL，
+不是 SKIP。
+
+## 6. 回声 provider → 真模型切换
+
+本轮 `DSH_ECHO_PROVIDER=1`：运行时回声应答，不连真模型。切换到真模型属 B31-K03/K04 范围，
+在 e2e 脚本里**只改一处口径**：
+
+1. 取消 / 置零回声开关：`DSH_ECHO_PROVIDER=0`；
+2. 预设 `model` 选择既有路由下的模型名（D-6：预设只选 route 下 model，密钥只存变量引用）；
+3. 提供方凭据经桥透传白名单注入（compose `DSH_BRIDGE_PASSTHROUGH_ENV` 口径），脚本本身
+   不读取、不记录、不回显密钥值。
+
+> 真模型行为（超时、长轮次、子智能体）到 B31-K04 才暴露；本轮回声用例不代表真模型质量。
+
+## 7. 已知缺口与边界
+
+- **显式 SKIP 项**（脚本内登记，不为跑通改产品代码）：
+  - `GET /v1/agents/:agentId` 尚未实现（AgentController 仅 collection POST / GET）；
+  - `PUT /v1/presets/:presetId` 回写路由尚未实现（PresetController 仅 collection /
+    item GET / publish）。
+- 白名单：本条只新增 `scripts/b30/e2e/**` 与 `docs/reviews/B30-I15-回执.md`；不改
+  `packages/**`、`clients/**`、`deploy/**` 任何产品代码。
+- 不构建镜像、不碰 `main` / tag / 生产 `192.168.11.50` / `.47`；PR 阶段不触发镜像构建。
+- 进程内 restarter 回执（`restarted` / `not-in-pool`）是桥内部观测面，外部脚本不可见；
+  `not-in-pool` 时下次 acquire 冷启动读新 patch，脚本不自造旁路拉起（I10 口径）。
+- 风险 11：MCP 服务随常驻进程被同组合多会话共用，做不到按用户差异化授权；本条不处理。
