@@ -42,6 +42,8 @@ import {
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** stderr 收集上限（字节），超出只保留尾部。 */
 const STDERR_CAP = 8192;
+/** resume 报「会话已在本进程打开 / 打开中」：按成功幂等处理（大小写不敏感）。 */
+const ALREADY_OPEN_RESUME_RE = /already (open|opened)/;
 /**
  * 敏感/受保护环境变量模式：请求 env 不得覆盖凭据、令牌、路径、运行时注入变量。
  * 命中即拒绝（400 FORBIDDEN_ENV），防止调用方劫持二进制解析路径或窃取/注入凭据。
@@ -1081,14 +1083,20 @@ export class EngineRunner {
   /**
    * B30-I27 续聊先 resume：常驻进程被空闲回收、或桥重启后新起的进程，必须先 `session/resume`
    * 挂回已持久化会话；仅当错误 message 含 `not found`（会话本就不存在）才回落新建路径，
-   * 由随后的 `session/query` 创建。绝不对已存在会话直接 `session/query`——真机实测已存在
-   * 会话直 query 回 `session "…" already exists`。
+   * 由随后的 `session/query` 创建。会话已在本常驻进程打开 / 打开中（真机闭包回
+   * `SDK session is already open or opening: <sid>`）按**成功幂等**处理，不阻断本轮 query。
+   * 绝不对已存在会话直接 `session/query`——真机实测已存在会话直 query 回
+   * `session "…" already exists`。
    */
   private async resumeSdkSession(bridge: SdkEntryBridge, sessionId: string): Promise<void> {
     try {
       await this.sdkRpcRequest(bridge, 'session/resume', { sessionId });
     } catch (err) {
-      if (errorMessage(err).toLowerCase().includes('not found')) return;
+      const message = errorMessage(err).toLowerCase();
+      // 会话本就不存在 → 回落新建路径，由随后的 session/query 创建。
+      if (message.includes('not found')) return;
+      // 会话已在本进程打开 / 打开中 → 幂等成功，不影响本轮 query。
+      if (ALREADY_OPEN_RESUME_RE.test(message)) return;
       throw err;
     }
   }
