@@ -53,6 +53,8 @@ interface Harness {
   runner: EngineRunner;
   children: FakeChild[];
   queryCount: { n: number };
+  /** 每次 spawn 的 argv（B30-I18：用于断言 `--profile` / `--preset` 两个槽位各放什么）。 */
+  argvs: string[][];
 }
 
 function makeHarness(
@@ -74,8 +76,10 @@ function makeHarness(
   const runner = new EngineRunner(config);
   const children: FakeChild[] = [];
   const queryCount = { n: 0 };
+  const argvs: string[][] = [];
 
-  const spawn: SpawnFn = () => {
+  const spawn: SpawnFn = (_file, argv) => {
+    argvs.push([...argv]);
     const child = makeFakeChild();
     let buf = '';
     child.stdin.on('data', (chunk: Buffer) => {
@@ -115,7 +119,7 @@ function makeHarness(
     modelRoute: options.modelRoute ?? 'route-x',
     resolveModelRoute: options.resolveModelRoute,
   });
-  return { host, runner, children, queryCount };
+  return { host, runner, children, queryCount, argvs };
 }
 
 function collectSink(): { lines: string[]; sink: TurnSink } {
@@ -162,7 +166,7 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
     await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 2);
     expect(children).toHaveLength(1);
 
-    const entry = host.get({ profile: 'preset-a', modelRoute: 'route-x' });
+    const entry = host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-x' });
     expect(entry).toBeDefined();
     harness.runner.feedSdkLine(entry!, eventLine(a.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
     harness.runner.feedSdkLine(entry!, statusLine(a.sessionId, 'idle'));
@@ -193,10 +197,10 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
       new Set(['route-a', 'route-b']),
     );
 
-    harness.runner.feedSdkLine(host.get({ profile: 'preset-a', modelRoute: 'route-a' })!, eventLine(a.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
-    harness.runner.feedSdkLine(host.get({ profile: 'preset-a', modelRoute: 'route-b' })!, eventLine(b.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
-    harness.runner.feedSdkLine(host.get({ profile: 'preset-a', modelRoute: 'route-a' })!, statusLine(a.sessionId, 'idle'));
-    harness.runner.feedSdkLine(host.get({ profile: 'preset-a', modelRoute: 'route-b' })!, statusLine(b.sessionId, 'idle'));
+    harness.runner.feedSdkLine(host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-a' })!, eventLine(a.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
+    harness.runner.feedSdkLine(host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-b' })!, eventLine(b.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
+    harness.runner.feedSdkLine(host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-a' })!, statusLine(a.sessionId, 'idle'));
+    harness.runner.feedSdkLine(host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-b' })!, statusLine(b.sessionId, 'idle'));
     await waitFor(() => host.snapshot().every((entry) => entry.refs === 0));
   });
 
@@ -208,7 +212,7 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
     runner.startTurn(record.sessionId, 'hello', sink);
 
     await waitFor(() => harness.queryCount.n > 0);
-    const entry = host.get({ profile: 'preset-a', modelRoute: 'route-x' });
+    const entry = host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-x' });
     expect(entry).toBeDefined();
 
     const events: Array<Record<string, unknown>> = [
@@ -272,7 +276,7 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
     runner.startTurn(b.sessionId, 'hello b', sinkB.sink);
     await waitFor(() => harness.queryCount.n === 2);
     await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 2);
-    const entry = host.get({ profile: 'preset-a', modelRoute: 'route-x' });
+    const entry = host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-x' });
 
     harness.runner.feedSdkLine(entry!, JSON.stringify({
       jsonrpc: '2.0',
@@ -338,7 +342,7 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
     runner.startTurn(a.sessionId, 'hello', sinkA.sink);
     await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 1);
     await waitFor(() => harness.queryCount.n > 0);
-    const entry = host.get({ profile: 'preset-a', modelRoute: 'route-x' });
+    const entry = host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-x' });
 
     harness.runner.feedSdkStateChange(entry!, 'running', 'restarting');
     await waitFor(() => sinkA.lines.some((line) => JSON.parse(line).code === 'ENGINE_LOST'));
@@ -357,5 +361,67 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
     await runner.shutdownSdkHost();
     await waitFor(() => sinkA.lines.some((line) => JSON.parse(line).code === 'BRIDGE_SHUTDOWN'));
     expect(host.snapshot()).toHaveLength(0);
+  });
+});
+
+/**
+ * B30-I18 · `--profile` 与 `--preset` 分槽。
+ *
+ * 真机现场（I17 第三轮）：`record.agentPreset`（调用方塞的是 agentId）被当 profile 名传给闭包，
+ * 闭包回 `profile "agt_..." does not exist`，turn 恒 INITIALIZE_FAILED。这里钉死两件事：
+ * ① `--profile` 恒为内置 profile 名（缺省 headless），永不吃 agentId；
+ * ② 预设 id 只进 `--preset`，且为空时**整段不出现**（不是传空串）。
+ */
+describe('B30-I18 `--profile` / `--preset` 分槽', () => {
+  function argvOf(harness: Harness): string[] {
+    const argv = harness.argvs[0];
+    expect(argv).toBeDefined();
+    return argv as string[];
+  }
+
+  it('会话带 agentId（最小集现状）→ agentId 只进 --preset，--profile 仍是 headless', async () => {
+    const harness = makeHarness();
+    const { runner, host } = harness;
+    const a = runner.openSession({ sessionId: 'session-i18', agentPreset: 'agt_01M9389AX5JRP1SS9F6WSDTRKQ' });
+    runner.startTurn(a.sessionId, 'hello', collectSink().sink);
+    await waitFor(() => harness.queryCount.n > 0);
+
+    const argv = argvOf(harness);
+    expect(argv[argv.indexOf('--profile') + 1]).toBe('headless');
+    expect(argv[argv.indexOf('--preset') + 1]).toBe('agt_01M9389AX5JRP1SS9F6WSDTRKQ');
+    expect(argv.filter((arg) => arg === '--profile')).toHaveLength(1);
+    expect(argv.filter((arg) => arg === '--preset')).toHaveLength(1);
+    // 池键也只由内置 profile 构成：agentId 不参与进程分组
+    expect(
+      host.get({ profile: 'headless', preset: 'agt_01M9389AX5JRP1SS9F6WSDTRKQ', modelRoute: 'route-x' }),
+    ).toBeDefined();
+    expect(host.get({ profile: 'agt_01M9389AX5JRP1SS9F6WSDTRKQ', modelRoute: 'route-x' })).toBeUndefined();
+    // 没有预设的会话与带预设的会话不共用进程
+    expect(host.get({ profile: 'headless', modelRoute: 'route-x' })).toBeUndefined();
+  });
+
+  it('会话不带预设 → 不传 --preset（闭包按无预设起进程），--profile 仍为 headless', async () => {
+    const harness = makeHarness();
+    const { runner } = harness;
+    const a = runner.openSession({ sessionId: 'session-i18-none' });
+    runner.startTurn(a.sessionId, 'hello', collectSink().sink);
+    await waitFor(() => harness.queryCount.n > 0);
+
+    const argv = argvOf(harness);
+    expect(argv[argv.indexOf('--profile') + 1]).toBe('headless');
+    expect(argv).not.toContain('--preset');
+  });
+
+  it('内建 profile 可经装配参数覆盖（DSH_PRESET_PROFILE 语义），不影响 --preset 槽位', async () => {
+    const harness = makeHarness();
+    const { runner, host } = harness;
+    runner.attachSdkHost(host, { modelRoute: 'route-x', profile: 'headless-safe' });
+    const a = runner.openSession({ sessionId: 'session-i18-profile', agentPreset: 'preset-7' });
+    runner.startTurn(a.sessionId, 'hello', collectSink().sink);
+    await waitFor(() => harness.queryCount.n > 0);
+
+    const argv = argvOf(harness);
+    expect(argv[argv.indexOf('--profile') + 1]).toBe('headless-safe');
+    expect(argv[argv.indexOf('--preset') + 1]).toBe('preset-7');
   });
 });

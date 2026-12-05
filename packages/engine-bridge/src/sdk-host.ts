@@ -20,10 +20,15 @@ import { randomUUID } from 'node:crypto';
  * 绝不强杀在途会话所在进程。
  */
 
-/** 池键：profile 名（不透明）× 模型路由标识（不透明）。 */
+/** 池键：profile 名（不透明）× 模型路由标识（不透明）× 预设 id（B30-I18，可空）。 */
 export interface PoolKey {
   readonly profile: string;
   readonly modelRoute: string;
+  /**
+   * 预设 id（可空）。**必须进池键**：一个常驻进程只挂一个预设（`--preset` 是进程级参数），
+   * 预设不同就不能共用进程，否则后到的会话会跑在别的预设上。空 = 未指定预设。
+   */
+  readonly preset?: string;
 }
 
 /** 启动规格：profile / 有序 patch / home / cwd。 */
@@ -323,11 +328,12 @@ export class SdkHost {
   // ---- 内部 ----
 
   private keyOf(key: PoolKey): string {
-    return `${key.profile}\u0000${key.modelRoute}`;
+    return `${key.profile}\u0000${key.modelRoute}\u0000${(key.preset ?? '').trim()}`;
   }
 
   private describeKey(key: PoolKey): string {
-    return `${key.profile}@${key.modelRoute}`;
+    const preset = (key.preset ?? '').trim();
+    return `${key.profile}${preset === '' ? '' : `+${preset}`}@${key.modelRoute}`;
   }
 
   private validateSpec(spec: SdkLaunchSpec): void {
@@ -364,10 +370,14 @@ export class SdkHost {
     const command = this.opts.dshCommand;
     const file = command[0] ?? 'dsh';
     const prefix = command.slice(1);
+    const preset = (spec.key.preset ?? '').trim();
     const argv: string[] = [
       ...prefix,
       '--profile',
       spec.key.profile,
+      // B30-I18：预设 id 单列一个槽位（来自池键的 preset 段）；缺省整段不出现，
+      // 不是传空串——闭包按"无预设"起进程。`--profile` 永远只放内置 profile 名。
+      ...(preset === '' ? [] : ['--preset', preset]),
       ...spec.patches.flatMap((patch) => ['--patch', patch]),
     ];
     const env: NodeJS.ProcessEnv = { DSH_HOME: spec.home };
