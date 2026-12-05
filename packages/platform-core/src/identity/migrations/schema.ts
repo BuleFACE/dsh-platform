@@ -40,6 +40,7 @@ export const AGENT_IDENTITY_DDL = `CREATE TABLE IF NOT EXISTS agent_identity (
   org_id         TEXT NOT NULL CHECK (org_id <> ''),
   display_name   TEXT NOT NULL CHECK (display_name <> ''),
   responsible_id TEXT NOT NULL CHECK (responsible_id <> ''),
+  preset_id      TEXT,
   status         TEXT NOT NULL DEFAULT 'active'
                  CHECK (status IN ('active','suspended','retired')),
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -70,6 +71,26 @@ export const REVOCATION_EPOCH_DDL = `CREATE TABLE IF NOT EXISTS revocation_epoch
 );
 `;
 
+/**
+ * 002（B30-I19）增量：`agent_identity` 增可空 `preset_id` 列。与 `002_agent_preset.up.sql` 逐字一致；
+ * 目标态 `AGENT_IDENTITY_DDL` 已折叠本增量，新部署走 001 建表即带列，存量库由 002 增量补齐。
+ */
+export const AGENT_PRESET_BINDING_DDL = `-- B30-I19 · agent ↔ preset 最小绑定增量：agent_identity 增可空 preset_id 列（幂等）。
+-- 权威 DDL 同步位：packages/platform-core/src/identity/migrations/schema.ts
+--   AGENT_PRESET_BINDING_DDL（本增量）；目标态 AGENT_IDENTITY_DDL 已折叠本增量。
+-- 回滚见 002_agent_preset.down.sql。
+-- 口径：1 agent : 0..1 preset；不建外键（沿用 identity/org 既有惯例，存在性由仓储 / 控制器校验）；
+-- 组织 / 权限 / 多预设绑定语义归 B31，本条不做权限模型。
+
+ALTER TABLE agent_identity
+  ADD COLUMN IF NOT EXISTS preset_id TEXT;
+`;
+
+/** 002 回滚：撤下 `preset_id` 列。与 `002_agent_preset.down.sql` 逐字一致（列不存在时空转）。 */
+export const AGENT_PRESET_BINDING_DDL_DOWN = `-- B30-I19 回滚：撤下 agent_identity.preset_id 列（列不存在时空转，幂等）。
+ALTER TABLE agent_identity DROP COLUMN IF EXISTS preset_id;
+`;
+
 /** 001 文件头（注释块，随 up.sql 一起入库，便于直读文件的人看到口径）。 */
 const IDENTITY_HEADER = `-- B29-I09 · identity 三表 DDL（v2 §4.1）：agent_identity / agent_credential / revocation_epoch。
 -- 代码侧常量（../schema.ts）与本文件逐字一致，schema.test.ts 设防漂移闸门。
@@ -93,4 +114,5 @@ DROP TABLE IF EXISTS agent_identity;
  */
 export const IDENTITY_MIGRATIONS: ReadonlyArray<{ id: string; up: string; down: string }> = [
   { id: '001_identity', up: IDENTITY_DDL, down: IDENTITY_DDL_DOWN },
+  { id: '002_agent_preset', up: AGENT_PRESET_BINDING_DDL, down: AGENT_PRESET_BINDING_DDL_DOWN },
 ];

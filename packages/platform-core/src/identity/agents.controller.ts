@@ -10,6 +10,12 @@
  *   2. `responsible_id` 是 NOT NULL，契约里没有这个字段。→ **取令牌主体 `sub`**（谁建谁负责），
  *      与 I25 的 `createdBy` 同一口径：由调用方指定的"负责人"等于把问责关系交给客户端。
  *
+ * B30-I19 增量（agent ↔ preset 最小绑定）：
+ *   - `POST /v1/agents` 接受可选 `presetId`：给了就先查 `preset` 存在性，不存在回 `404 PRESET_NOT_FOUND`
+ *     （与 `GET /v1/presets/:id` 同一错误码口径）；存在则落 `agent_identity.preset_id`。
+ *   - `GET /v1/agents/:id` 详情视图回带 `presetId`（未绑定为 `null`）；列表项视图仍不带。
+ *   - 本条只做"能绑、能读、能渲染"；组织 / 权限 / 多预设绑定语义归 B31，本条不做权限模型。
+ *
  * 另外两点：
  *   - `agent 令牌的 sub 即 agentId、typ=agent`（契约 A3 末句）是**签发侧**的事（I14/I15），
  *     本端点只负责"注册"这一半；令牌账本条不碰。
@@ -118,6 +124,11 @@ export interface AgentHttpResponse {
 export interface AgentControllerOptions {
   auth: AgentAuthPort;
   repository: Pick<IdentityRepository, 'createAgent' | 'listAgents' | 'getAgent'>;
+  /**
+   * 预设存在性探针（B30-I19）：`presetId` 给定时先验存在性，不存在 → 404 `PRESET_NOT_FOUND`。
+   * 由装配侧注入 `PresetRepository.get` 的薄封装；缺省时不做存在性校验（保留既有调用方口径）。
+   */
+  presetExists?: (presetId: string) => Promise<boolean>;
   maxBodyBytes?: number;
   onError?: (error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' }) => void;
 }
@@ -169,8 +180,8 @@ export function toAgentView(agent: AgentIdentity): AgentView {
 }
 
 /**
- * 详情视图（`GET /v1/agents/:id`）：比列表项多回 `responsibleId`（I07 `dsh agent show` 解析该键）。
- * 字段名对齐 I07 CLI / I08 SDK 既有解析；`presetId` 无持久化来源（identity 仓储无绑定列），不回带。
+ * 详情视图（`GET /v1/agents/:id`）：比列表项多回 `responsibleId`（I07 `dsh agent show` 解析该键）
+ * 与 `presetId`（B30-I19；未绑定为 `null`）。字段名对齐 I07 CLI / I08 SDK 既有解析。
  */
 export interface AgentDetailView {
   agentId: string;
@@ -178,6 +189,7 @@ export interface AgentDetailView {
   orgId: string;
   responsibleId: string;
   status: AgentStatus;
+  presetId: string | null;
   createdAt: string;
 }
 
@@ -188,6 +200,7 @@ export function toAgentDetailView(agent: AgentIdentity): AgentDetailView {
     orgId: agent.orgId,
     responsibleId: agent.responsibleId,
     status: agent.status,
+    presetId: agent.presetId,
     createdAt: toIso(agent.createdAt, 'createdAt'),
   };
 }
@@ -199,6 +212,8 @@ export interface AgentCreateBody {
   orgId: string | null;
   /** 契约里有、库里没有：校验通过后丢弃（回执 §五-1）。 */
   description: string;
+  /** B30-I19：可选绑定预设；`null` = 不绑定。 */
+  presetId: string | null;
 }
 
 export type AgentBodyParse = { ok: true; body: AgentCreateBody } | { ok: false; field: string; message: string };
@@ -235,7 +250,19 @@ export function parseAgentCreateBody(raw: string): AgentBodyParse {
   if (typeof description !== 'string') return { ok: false, field: 'description', message: 'description 必须是字符串' };
   if (description.length > 500) return { ok: false, field: 'description', message: 'description 最多 500 字' };
 
-  return { ok: true, body: { name: name.trim(), orgId: typeof orgId === 'string' ? orgId : null, description } };
+  let presetId: string | null = null;
+  const presetRaw = obj.presetId;
+  if (presetRaw !== undefined && presetRaw !== null) {
+    if (typeof presetRaw !== 'string' || presetRaw.trim() === '') {
+      return { ok: false, field: 'presetId', message: 'presetId 必须是非空字符串或 null' };
+    }
+    presetId = presetRaw.trim();
+  }
+
+  return {
+    ok: true,
+    body: { name: name.trim(), orgId: typeof orgId === 'string' ? orgId : null, description, presetId },
+  };
 }
 
 export interface AgentListQuery {
@@ -365,12 +392,21 @@ export class AgentController {
       return agentError(400, 'INVALID_ARGUMENT', 'orgId 必填（或使用绑定组织的令牌）', { field: 'orgId' });
     }
 
+    // B30-I19：绑定预设先验存在性；不存在回 404 PRESET_NOT_FOUND（与 GET /v1/presets/:id 同码）。
+    if (body.presetId !== null) {
+      const exists = this.options.presetExists === undefined ? true : await this.options.presetExists(body.presetId);
+      if (!exists) {
+        return agentError(404, 'PRESET_NOT_FOUND', `预设不存在（${body.presetId}）`, { presetId: body.presetId });
+      }
+    }
+
     try {
       const created = await this.options.repository.createAgent({
         orgId: targetOrgId,
         displayName: body.name,
         // responsibleId 取令牌主体：谁建谁负责（契约里没有该字段，见文件头）
         responsibleId: subject.uid,
+        ...(body.presetId === null ? {} : { presetId: body.presetId }),
       });
       return jsonResponse(201, toAgentView(created));
     } catch (error) {

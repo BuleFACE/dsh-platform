@@ -39,6 +39,7 @@ function agent(over: Partial<AgentIdentity> = {}): AgentIdentity {
     displayName: '晨会管家',
     responsibleId: 'u-1234',
     status: 'active',
+    presetId: null,
     createdAt: CREATED.toString(),
     ...over,
   };
@@ -52,6 +53,7 @@ function makeController(
     scopes?: string[];
     orgId?: string | null;
     token?: string;
+    presetExists?: (presetId: string) => Promise<boolean>;
   } = {},
 ) {
   const calls: string[] = [];
@@ -81,6 +83,7 @@ function makeController(
         return options.agent === undefined ? null : options.agent;
       },
     },
+    presetExists: options.presetExists ?? (async () => true),
     onError: (error, context) => calls.push(`err:${context.phase}:${error.message}`),
   };
   return { controller: new AgentController(deps), calls, created };
@@ -204,6 +207,59 @@ describe('AgentController · create', () => {
     expect(res.status).toBe(400);
     expect(JSON.parse(res.body).error.details.field).toBe('name');
   });
+
+  it('带 presetId：先验存在性，通过后落库并透传给仓储', async () => {
+    const seen: string[] = [];
+    const { controller, created } = makeController({
+      presetExists: async (presetId) => {
+        seen.push(presetId);
+        return true;
+      },
+    });
+    const res = await controller.handleHttp(
+      req({ method: 'POST', body: JSON.stringify({ name: '绑定管家', orgId: ORG, presetId: 'ps-1' }) }),
+    );
+    expect(res.status).toBe(201);
+    expect(seen).toEqual(['ps-1']);
+    expect((created[0] as { presetId: string }).presetId).toBe('ps-1');
+  });
+
+  it('不带 presetId：仍能建，仓储入参不带 presetId 键', async () => {
+    const { controller, created } = makeController();
+    const res = await controller.handleHttp(
+      req({ method: 'POST', body: JSON.stringify({ name: '裸管家', orgId: ORG }) }),
+    );
+    expect(res.status).toBe(201);
+    expect(created[0]).toEqual({ orgId: ORG, displayName: '裸管家', responsibleId: 'u-1234' });
+  });
+
+  it('presetId 不存在 → 404 PRESET_NOT_FOUND，不调仓储建 agent', async () => {
+    const { controller, created } = makeController({
+      presetExists: async () => false,
+    });
+    const res = await controller.handleHttp(
+      req({ method: 'POST', body: JSON.stringify({ name: '坏绑定', orgId: ORG, presetId: 'ps-missing' }) }),
+    );
+    expect(res.status).toBe(404);
+    const err = JSON.parse(res.body).error;
+    expect(err.code).toBe('PRESET_NOT_FOUND');
+    expect(err.details.presetId).toBe('ps-missing');
+    expect(created).toHaveLength(0);
+  });
+
+  it('presetId 空串 / 非字符串 → 400 INVALID_ARGUMENT', async () => {
+    const { controller } = makeController();
+    const empty = await controller.handleHttp(
+      req({ method: 'POST', body: JSON.stringify({ name: 'x', orgId: ORG, presetId: '   ' }) }),
+    );
+    expect(empty.status).toBe(400);
+    expect(JSON.parse(empty.body).error.details.field).toBe('presetId');
+    const bad = await controller.handleHttp(
+      req({ method: 'POST', body: JSON.stringify({ name: 'x', orgId: ORG, presetId: 7 }) }),
+    );
+    expect(bad.status).toBe(400);
+    expect(JSON.parse(bad.body).error.details.field).toBe('presetId');
+  });
 });
 
 describe('AgentController · list', () => {
@@ -276,21 +332,31 @@ describe('AgentController · list', () => {
 describe('AgentController · GET /v1/agents/:id（I16）', () => {
   const one = agent();
 
-  it('200 详情：键对齐 I07/I08 解析（agentId/name/orgId/responsibleId/status/createdAt）', async () => {
+  it('200 详情：键对齐 I07/I08 解析 + presetId（未绑定为 null）', async () => {
     const { controller, calls } = makeController({ agent: one });
     const res = await controller.handleHttp(req({ path: '/v1/agents/agt_01J9' }));
     expect(res.status).toBe(200);
     const body = JSON.parse(res.body) as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(
-      ['agentId', 'name', 'orgId', 'responsibleId', 'status', 'createdAt'].sort(),
+      ['agentId', 'name', 'orgId', 'responsibleId', 'status', 'presetId', 'createdAt'].sort(),
     );
     expect(body.agentId).toBe('agt_01J9');
     expect(body.name).toBe('晨会管家');
     expect(body.orgId).toBe(ORG);
     expect(body.responsibleId).toBe('u-1234');
     expect(body.status).toBe('active');
+    expect(body.presetId).toBeNull();
     expect(body.createdAt).toBe('2026-12-04T09:30:00.000Z');
     expect(calls).toContain('get:agt_01J9');
+  });
+
+  it('200 详情：回读绑定的 presetId 与仓储一致', async () => {
+    const bound = agent({ presetId: 'ps-1' });
+    const { controller } = makeController({ agent: bound });
+    const res = await controller.handleHttp(req({ path: '/v1/agents/agt_01J9' }));
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body) as Record<string, unknown>;
+    expect(body.presetId).toBe('ps-1');
   });
 
   it('不存在 → 404 AGENT_NOT_FOUND', async () => {

@@ -114,9 +114,9 @@ node scripts/b30/e2e/e2e-run.mjs --run
 | `00-config` | 地址可解析、transport 合法、回声开关取值合法、run 模式有内部令牌 | 任一配置非法 | — |
 | `01-health` | platform-core 与 bridge `/healthz` 均 200 | 任一健康端点非 200 / 不可达 | — |
 | `02-compose-up` | `compose up -d` 退出码 0，`ps` 六服务在列 | 起栈非零退出 | `DSH_COMPOSE_SKIP=1` |
-| `03-agent-create` | 响应带回 `agentId`（绑定模板预设） | CLI 非零退出 / 无 agentId | — |
-| `03b-agent-show` | — | — | **已知缺口**：`GET /v1/agents/:id` 未实现，恒 SKIP |
-| `04-plugin-set` | 插件条目回写成功 | CLI 非零退出且非路由缺失 | 未拿到 presetId；**已知缺口**：`PUT /v1/presets/:id` 未实现 |
+| `03-agent-create` | 响应带回 `agentId`（`--from` 落 draft 预设并绑定 presetId） | CLI 非零退出 / 无 agentId | — |
+| `03b-agent-show` | 详情回带 `presetId`，且回读 `agentId` 与创建一致 | show 非零 / 响应非 JSON / agentId 不一致 / 未带 presetId | — |
+| `04-plugin-set` | 用 03b 回读的 presetId 回写插件条目成功 | CLI 非零退出 / 03b 未回读到 presetId | — |
 | `05-restart-pool` | bridge 重启后健康探测 200 | 重启非零 / 重启后不健康 | compose 跳过形态 |
 | `06-mcp-probe` | probe 退出码 0，工具数 > 0 | 退出码 1（连不上）/ 2（0 工具）/ 3（配置错） | 不允许 SKIP：probe 未拿到工具整体判 FAIL |
 | `07-round-1` | 事件数 > 0；类型全在白名单；存在 `final` / `stream.done` | 无事件 / 未知事件类型 / 缺收尾事件 | — |
@@ -164,10 +164,8 @@ e2e 主脚本把 probe 作为**必经步骤**：probe 未拿到工具（①②�
 
 ## 7. 已知缺口与边界
 
-- **显式 SKIP 项**（脚本内登记，不为跑通改产品代码）：
-  - `GET /v1/agents/:agentId` 尚未实现（AgentController 仅 collection POST / GET）；
-  - `PUT /v1/presets/:presetId` 回写路由尚未实现（PresetController 仅 collection /
-    item GET / publish）。
+- B30-I19 后，`GET /v1/agents/:id` 详情回带 `presetId`、`PUT /v1/presets/:id` 回写均已落地；
+  03b 回读断言与 04 回写不再因拿不到 presetId 而 SKIP。组织 / 权限 / 多预设绑定语义归 B31。
 - 白名单：本条只新增 `scripts/b30/e2e/**` 与 `docs/reviews/B30-I15-回执.md`；不改
   `packages/**`、`clients/**`、`deploy/**` 任何产品代码。
 - 不构建镜像、不碰 `main` / tag / 生产 `192.168.11.50` / `.47`；PR 阶段不触发镜像构建。
