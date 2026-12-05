@@ -178,6 +178,15 @@ function normalizeMcp(raw: unknown, presetId: string): ComposedMcp[] {
   });
 }
 
+/**
+ * I16 写期校验入口：只跑 `plugins[]` 形状与密钥扫描（规则与合成期同一来源，不在控制器另写一份）。
+ * 供 `PUT /v1/presets/:id` 落库前拦截；不查库、不取组织上下文。
+ * 抛 `PresetComposeError`：`bad-manifest`（plugins 非数组）/ `bad-plugin`（元素形状 / 重名 / 明文密钥）。
+ */
+export function validatePresetPlugins(manifest: Record<string, unknown>, presetId: string): void {
+  normalizePlugins(manifest.plugins, presetId);
+}
+
 const PLUGIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 /** 敏感配置键名（大小写不敏感）：命中即强制走变量引用，不得给明文。 */
 const SECRET_CONFIG_KEY_RE = /api[-_]?key|secret|token|password|passwd|credential/i;

@@ -76,6 +76,10 @@ function makeController(
         calls.push(`list:${orgId}:${opts?.status ?? '-'}:${String(opts?.limit ?? '-')}`);
         return options.agents ?? [];
       },
+      async getAgent(agentId) {
+        calls.push(`get:${agentId}`);
+        return options.agent === undefined ? null : options.agent;
+      },
     },
     onError: (error, context) => calls.push(`err:${context.phase}:${error.message}`),
   };
@@ -266,6 +270,47 @@ describe('AgentController · list', () => {
     const { controller } = makeController();
     expect((await controller.handleHttp(req({ method: 'DELETE' }))).status).toBe(404);
     expect((await controller.handleHttp(req({ path: '/v1/agent' }))).status).toBe(404);
+  });
+});
+
+describe('AgentController · GET /v1/agents/:id（I16）', () => {
+  const one = agent();
+
+  it('200 详情：键对齐 I07/I08 解析（agentId/name/orgId/responsibleId/status/createdAt）', async () => {
+    const { controller, calls } = makeController({ agent: one });
+    const res = await controller.handleHttp(req({ path: '/v1/agents/agt_01J9' }));
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body) as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(
+      ['agentId', 'name', 'orgId', 'responsibleId', 'status', 'createdAt'].sort(),
+    );
+    expect(body.agentId).toBe('agt_01J9');
+    expect(body.name).toBe('晨会管家');
+    expect(body.orgId).toBe(ORG);
+    expect(body.responsibleId).toBe('u-1234');
+    expect(body.status).toBe('active');
+    expect(body.createdAt).toBe('2026-12-04T09:30:00.000Z');
+    expect(calls).toContain('get:agt_01J9');
+  });
+
+  it('不存在 → 404 AGENT_NOT_FOUND', async () => {
+    const { controller, calls } = makeController({ agent: null });
+    const res = await controller.handleHttp(req({ path: '/v1/agents/agt_missing' }));
+    expect(res.status).toBe(404);
+    expect(JSON.parse(res.body).error.code).toBe('AGENT_NOT_FOUND');
+    expect(calls).toContain('get:agt_missing');
+  });
+
+  it('跨 org → 403 ORG_MISMATCH；缺 scope → 403；多级段 → 404', async () => {
+    const cross = makeController({ agent: agent({ orgId: 'org-b' }) });
+    expect((await cross.controller.handleHttp(req({ path: '/v1/agents/agt_01J9' }))).status).toBe(403);
+    expect(JSON.parse((await cross.controller.handleHttp(req({ path: '/v1/agents/agt_01J9' }))).body).error.code).toBe('ORG_MISMATCH');
+
+    const readOnly = makeController({ scopes: ['agent:read'] });
+    expect((await readOnly.controller.handleHttp(req({ path: '/v1/agents/agt_01J9' }))).status).toBe(403);
+
+    const flat = makeController({ agent: one });
+    expect((await flat.controller.handleHttp(req({ path: '/v1/agents/agt_01J9/credential' }))).status).toBe(404);
   });
 });
 
