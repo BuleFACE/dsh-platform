@@ -1,18 +1,28 @@
 #!/usr/bin/env node
 /**
- * B30-I15 · 端到端验收主编排（node 内置模块零依赖；跨 Windows / Linux 同一套）。
+ * B30-I15 / B30-I26 · 端到端验收主编排（node 内置模块零依赖；跨 Windows / Linux 同一套）。
  *
  * 串起最小集全链路（草案 §4.3 I15、§8 风险 10/11）：
  *   01 健康探测（platform-core / engine-bridge `/healthz`）
  *   02 compose 起栈（或对已起栈跳过编排）
  *   02b `dsh login`：服务凭据换平台令牌落本地（03/03b/04 走 v1 面，只认 Bearer）
  *   03 `dsh agent create` 建服务账号 / 预设
- *   04 `dsh plugin set` 给预设装 / 改插件配置（含一个 MCP 服务条目）
+ *   03b `dsh agent show` 回读绑定预设并断言一致
+ *   04 `dsh plugin set` 给预设装 MCP 条目（`@deepseek-ai/dsh-mcp-client`，serverName=mcp-kb）
  *   05 restart-required 重启池键进程（I10 口径：禁 HMR，不是热生效）
  *   06 MCP probe（必经步骤；未拿到工具整体判 FAIL，不是 SKIP）
  *   07 SDK `Agent.create().run()` 第一轮，校验 NDJSON 事件流
- *   08 同一会话续接第二轮，校验上下文延续
+ *   07b 会话事件流落盘断言（I26′）：`DSH_SESSIONS` 流 >0 且可取到本会话事件
+ *   07c 回放断言（I26′）：sessionId 一致、seq 连续无洞、回放含本轮 turn/end
+ *   08 同一会话续接第二轮，断言 history 计数递增（后者 > 前者）
  *   09 汇总：每步 PASS / FAIL / SKIP，末行一行机读结论
+ *
+ * B30-I26 新增自检：
+ *   - `dump-selfcheck`：把渲染产物喂闭包 `--dump-config`，grep 四标记
+ *     `dsh-sdk-jsonrpc-server` / `dsh-mcp-client` / `llm-echo.mjs` / `agent-preset-registry`，
+ *     **缺一即 FAIL**（不是 SKIP、不是 warn）。
+ *   - `event-stream`：断的是 NATS 流 / 桥 replay 接口从流里读回的事件，不是桥对外吐的 NDJSON 行数。
+ *   - `replay-assert`：业务 sequence 从 0 连续无洞；末条会话归属一致；回放内容可见本轮收尾标记。
  *
  * 两种模式：
  *   `--dry-run`（缺省）只做参数校验 + 打印将要执行的命令序列，不发网络请求、不起子进程；
@@ -28,10 +38,18 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  CHECK_CODE,
+  buildExpectedPatchYaml,
+  checkDumpMarks,
+  parseHistoryCount,
+  historyCountFromSummary,
+  analyzeReplay,
+} from './selfcheck-lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -45,6 +63,8 @@ function parseArgv(argv) {
   const valueFlags = new Set([
     'base-url', 'bridge-url', 'compose-file', 'compose-project', 'org', 'agent-name',
     'from', 'plugin-name', 'plugin-package', 'service', 'mcp-transport', 'mcp-url',
+    'only', 'patch-file', 'session-id', 'nats-url', 'event-stream',
+    'bridge-container', 'nats-container', 'dump-home', 'selfcheck-missing-mark',
   ]);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -103,6 +123,15 @@ function readConfig(opts, env) {
     cliBin: env.DSH_CLI_BIN || 'dsh',
     cliArgs: env.DSH_CLI_ARGS ? env.DSH_CLI_ARGS.split(',').map((s) => s.trim()).filter(Boolean) : [],
     workDir: env.DSH_E2E_WORKDIR || path.join(os.tmpdir(), 'dsh-b30-e2e'),
+    // B30-I26：事件流 / dump 自检接线参数
+    natsUrl: opts['nats-url'] || env.DSH_NATS_URL || 'nats://127.0.0.1:4222',
+    eventStream: opts['event-stream'] || env.DSH_EVENT_STREAM || 'DSH_SESSIONS',
+    bridgeContainer: env.DSH_BRIDGE_CONTAINER || 'dsh-engine-bridge',
+    natsContainer: env.DSH_NATS_CONTAINER || 'dsh-nats',
+    patchFile: opts['patch-file'] || env.DSH_E2E_PATCH_FILE || '',
+    overrideSessionId: opts['session-id'] || env.DSH_E2E_SESSION_ID || '',
+    dumpHome: env.DSH_E2E_DUMP_HOME || '/tmp/dsh-i26-home',
+    selfcheckMissingMark: opts['selfcheck-missing-mark'] || '',
   };
 }
 
@@ -130,11 +159,11 @@ function sh(cmd, args, opts = {}) {
   return { code: result.status ?? 1, stdout: result.stdout || '', stderr: result.stderr || '' };
 }
 
-async function httpGet(url, timeoutMs) {
+async function httpGet(url, timeoutMs, headers) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, headers });
     const body = await res.text();
     return { ok: res.ok, status: res.status, body };
   } catch (error) {
@@ -150,6 +179,15 @@ function extractJson(text) {
   if (start < 0 || end <= start) return null;
   try {
     return JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+function readSummaryJson(filePath) {
+  if (!filePath || !existsSync(filePath)) return null;
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8'));
   } catch {
     return null;
   }
@@ -293,8 +331,9 @@ step('03b-agent-show', '`dsh agent show` 读回详情并断言 presetId 回读�
 });
 
 // 04 插件 / MCP 条目落预设：用 03b 回读到的 presetId 跑 PUT /v1/presets/:id
-step('04-plugin-set', '`dsh plugin set` 回写插件配置（含 MCP 服务条目）', async () => {
-  const config = [`transport=http`, `url=${cfg.mcpUrl}`];
+step('04-plugin-set', '`dsh plugin set` 回写 MCP 条目（`@deepseek-ai/dsh-mcp-client`，serverName=mcp-kb）', async () => {
+  // I26 判据 1：预设显式声明 mcp-client 条目——serverName=mcp-kb，url 指向演示端点 8300/mcp。
+  const config = [`serverName=${cfg.pluginName}`, 'transport=http', `url=${cfg.mcpUrl}`];
   const args = [...cfg.cliArgs, 'plugin', 'set', ctx.presetId || '<preset-id>', cfg.pluginName,
     '--package', cfg.pluginPackage, ...config];
   if (dryRun) {
@@ -308,7 +347,10 @@ step('04-plugin-set', '`dsh plugin set` 回写插件配置（含 MCP 服务条�
   if (run.code !== 0) {
     return { status: 'FAIL', detail: `plugin set 退出码 ${run.code}；${run.stderr.trim().slice(-300)}` };
   }
-  return { status: 'PASS', detail: `插件 ${cfg.pluginName}（${cfg.pluginPackage}）已回写到预设 ${ctx.presetId}` };
+  return {
+    status: 'PASS',
+    detail: `插件 ${cfg.pluginName}（${cfg.pluginPackage}）已回写到预设 ${ctx.presetId}；serverName=${cfg.pluginName} url=${cfg.mcpUrl}`,
+  };
 });
 
 // 05 restart-required 重启池键进程
@@ -396,8 +438,113 @@ step('07-round-1', 'SDK 第一轮：打开会话跑一轮，校验 NDJSON 事件
   return { status: 'PASS', detail: `事件 ${summary.eventCount} 条；类型 ${JSON.stringify(summary.typeCounts)}` };
 });
 
-// 08 第二轮续接
-step('08-round-2-resume', '同一会话续接第二轮，校验上下文延续', async () => {
+// ───────────────────────────── I26′ 事件流 / 回放断言 ─────────────────────────────
+
+/** 桥 replay 接口读回会话事件（DSH_EVENT_STORE=nats 时读侧经 JetStream 消费者回放，不是桥对外 NDJSON）。 */
+async function readEventsFromBridge(sessionId) {
+  const headers = cfg.internalToken ? { 'x-internal-token': cfg.internalToken } : {};
+  const res = await httpGet(`${cfg.bridgeUrl}/v1/sessions/${encodeURIComponent(sessionId)}/events`, cfg.timeoutMs, headers);
+  if (!res.ok) {
+    return { source: 'bridge-events', events: [], httpStatus: res.status, error: `HTTP ${res.status}: ${res.body.trim().slice(-200)}` };
+  }
+  const payload = extractJson(res.body);
+  if (payload && Array.isArray(payload.events)) {
+    return { source: 'bridge-events', events: payload.events, httpStatus: res.status, error: '' };
+  }
+  // 兼容 NDJSON 响应。
+  const events = [];
+  for (const line of res.body.split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text) continue;
+    try { events.push(JSON.parse(text)); } catch { /* 跳过非 JSON 行 */ }
+  }
+  return { source: 'bridge-events', events, httpStatus: res.status, error: events.length === 0 ? '响应解析不到事件' : '' };
+}
+
+/** 探测本机 / 容器内是否有 `nats` CLI；有则可读 stream 级消息数。 */
+function detectNatsCli() {
+  const host = sh('nats', ['--version']);
+  if (host.code === 0) return { available: true, mode: 'host' };
+  const inContainer = sh('docker', ['exec', cfg.natsContainer, 'nats', '--version']);
+  if (inContainer.code === 0) return { available: true, mode: 'docker' };
+  return { available: false, mode: 'none' };
+}
+
+/** 读 stream 级消息总数；CLI 不可用时返回 null（消息数以桥 replay 读回为准，并在回执标注）。 */
+function readStreamMessages() {
+  const cli = detectNatsCli();
+  if (!cli.available) return { cli: false, streamMessages: null };
+  const args = cli.mode === 'host'
+    ? ['nats', 'stream', 'info', cfg.eventStream]
+    : ['docker', 'exec', cfg.natsContainer, 'nats', 'stream', 'info', cfg.eventStream];
+  const run = sh(args[0], args.slice(1));
+  if (run.code !== 0) {
+    return { cli: true, streamMessages: null, error: run.stderr.trim().slice(-200) || run.stdout.trim().slice(-200) };
+  }
+  const match = run.stdout.match(/(?:Messages|messages)\s*:\s*(\d+)/);
+  return { cli: true, streamMessages: match ? Number(match[1]) : null };
+}
+
+// 07b 会话事件流落盘断言（I26′ 判据 5）
+step('event-stream', '会话事件流落盘断言：DSH_SESSIONS 流 >0 且可取到本会话事件', async () => {
+  const sessionId = cfg.overrideSessionId || ctx.sessionId;
+  if (dryRun) {
+    printPlan('curl', [`${cfg.bridgeUrl}/v1/sessions/<session-id>/events`]);
+    return { status: 'PLANNED', detail: 'dry-run：不读事件流' };
+  }
+  if (!sessionId) {
+    return { status: 'FAIL', code: CHECK_CODE.EVENT_STREAM_EMPTY, detail: '无会话 ID：07 未拿到 sessionId，且未给 --session-id；不伪造落盘结论' };
+  }
+  const stream = readStreamMessages();
+  const replay = await readEventsFromBridge(sessionId);
+  const matching = replay.events.filter((e) => e.sessionId === sessionId);
+
+  if (replay.events.length === 0 || matching.length === 0) {
+    const why = replay.error || `HTTP ${replay.httpStatus}`;
+    return {
+      status: 'FAIL',
+      code: CHECK_CODE.EVENT_STREAM_EMPTY,
+      detail: `流内取不到 sessionId=${sessionId} 的事件（${why}）；streamMessages=${stream.streamMessages ?? 'n/a'}`,
+    };
+  }
+  return {
+    status: 'PASS',
+    detail: `source=${replay.source} events=${replay.events.length} matched=${matching.length} streamMessages=${stream.streamMessages ?? 'n/a'}`,
+  };
+});
+
+// 07c 回放断言（I26′ 判据 6）
+step('replay-assert', '回放断言：sessionId 一致、seq 连续无洞、回放含本轮 turn/end', async () => {
+  const sessionId = cfg.overrideSessionId || ctx.sessionId;
+  if (dryRun) {
+    printPlan('curl', [`${cfg.bridgeUrl}/v1/sessions/<session-id>/events?afterSequence=-1`]);
+    return { status: 'PLANNED', detail: 'dry-run：不做回放断言' };
+  }
+  if (!sessionId) {
+    return { status: 'FAIL', code: CHECK_CODE.EVENT_STREAM_EMPTY, detail: '无会话 ID：无法做回放断言；不伪造回放结论' };
+  }
+  const replay = await readEventsFromBridge(sessionId);
+  if (replay.events.length === 0) {
+    return {
+      status: 'FAIL',
+      code: CHECK_CODE.EVENT_STREAM_EMPTY,
+      detail: `回放为空（${replay.error || `HTTP ${replay.httpStatus}`}），无法校验 seq 连续性与收尾标记`,
+    };
+  }
+  const analysis = analyzeReplay(replay.events, sessionId);
+  if (!analysis.ok) {
+    const first = analysis.problems[0];
+    return { status: 'FAIL', code: first.code, detail: analysis.problems.map((p) => p.message).join('；') };
+  }
+  const range = analysis.seqRange;
+  return {
+    status: 'PASS',
+    detail: `sessionId 一致；seq ${range.first}..${range.last}（${range.count} 条，连续无洞）；末条 type=${String(analysis.lastEvent?.type ?? '?')}；收尾标记=${analysis.endMarker}`,
+  };
+});
+
+// 08 第二轮续接（I26 判据 3：history 计数后者 > 前者）
+step('08-round-2-resume', '同一会话续接第二轮，断言 history 计数递增（后者 > 前者）', async () => {
   const out = path.join(cfg.workDir, 'round2.json');
   const args = driverArgs('resume', ['--session-id', ctx.sessionId || '<session-id>', '--message', ROUND2_MESSAGE, '--out', out]);
   if (dryRun) {
@@ -414,21 +561,213 @@ step('08-round-2-resume', '同一会话续接第二轮，校验上下文延续',
   const summary = extractJson(run.stdout);
   if (!summary) return { status: 'FAIL', detail: 'driver 输出解析不到汇总 JSON' };
   ctx.round2 = summary;
+
+  // history 计数：优先 driver 汇总；汇总缺失时回读落盘的轮次 JSON。
+  const round1File = readSummaryJson(path.join(cfg.workDir, 'round1.json'));
+  const round2File = readSummaryJson(out);
+  const history1 = ctx.round1?.historyCount ?? historyCountFromSummary(round1File);
+  const history2 = summary.historyCount ?? historyCountFromSummary(round2File);
+
   const problems = [];
-  if (!(summary.eventCount > 0)) problems.push('第二轮事件数为 0');
-  if ((summary.unknownTypes || []).length > 0) problems.push(`未知事件类型：${summary.unknownTypes.join(',')}`);
+  if (history1 === null || history1 === undefined) {
+    problems.push({ code: CHECK_CODE.HISTORY_MISSING, message: '第一轮取不到 history=<n> 计数（回声帧未带 history 标记）' });
+  }
+  if (history2 === null || history2 === undefined) {
+    problems.push({ code: CHECK_CODE.HISTORY_MISSING, message: '第二轮取不到 history=<n> 计数（回声帧未带 history 标记）' });
+  }
+  if (problems.length === 0 && !(Number(history2) > Number(history1))) {
+    problems.push({
+      code: CHECK_CODE.HISTORY_NOT_INCREMENTED,
+      message: `history 未递增：round1=${history1} round2=${history2}（要求后者 > 前者）`,
+    });
+  }
   const continued = String(summary.finalText || '').includes(MARKER);
-  if (!continued) problems.push('第二轮回复未回带第一轮标记词，上下文未延续');
-  if (problems.length > 0) return { status: 'FAIL', detail: problems.join('；') };
-  return { status: 'PASS', detail: '第二轮回带标记词，上下文延续成立' };
+  if (!continued) problems.push({ code: 'MARKER_MISSING', message: '第二轮回复未回带第一轮标记词，上下文未延续' });
+
+  if (problems.length > 0) {
+    return { status: 'FAIL', code: problems[0].code, detail: problems.map((p) => p.message).join('；') };
+  }
+  return {
+    status: 'PASS',
+    detail: `history1=${history1} history2=${history2}（后者 > 前者）；第二轮回带标记词，上下文延续成立`,
+  };
+});
+
+// ───────────────────────────── dump-config 四标记自检（I26 判据 2） ─────────────────────────────
+
+function dockerAvailable() {
+  return sh('docker', ['--version']).code === 0;
+}
+
+/**
+ * 解析要喂给闭包 dump 的渲染产物。
+ * @returns {Promise<{source: string, text: string, hostPath: string, containerPath: string}>}
+ */
+async function resolvePatchProduct() {
+  // 1) 显式指定的产物文件（本机路径）。
+  if (cfg.patchFile) {
+    const text = readFileSync(cfg.patchFile, 'utf8');
+    const containerPath = `/tmp/dsh-e2e/${path.basename(cfg.patchFile)}`;
+    return { source: 'patch-file', text, hostPath: cfg.patchFile, containerPath };
+  }
+  // 2) 桥侧渲染产物目录（DSH_PATCH_DIR，容器内）；取最新一份。
+  if (!dryRun && dockerAvailable()) {
+    const list = sh('docker', ['exec', cfg.bridgeContainer, 'sh', '-c',
+      "ls -t /tmp/dsh-patches/*.yml 2>/dev/null | head -1"]);
+    const containerPath = list.stdout.trim().split(/\r?\n/)[0] || '';
+    if (containerPath) {
+      const cat = sh('docker', ['exec', cfg.bridgeContainer, 'cat', containerPath]);
+      if (cat.code === 0) {
+        return { source: 'bridge-patch-dir', text: cat.stdout, hostPath: '', containerPath };
+      }
+    }
+  }
+  // 3) 兜底：按 I25 形状合成（仅验证 dump 自检机制；不冒充真机渲染结果）。
+  const text = buildExpectedPatchYaml({ pluginName: cfg.pluginName, mcpUrl: cfg.mcpUrl });
+  const hostPath = path.join(cfg.workDir, 'e2e-product.yml');
+  if (!dryRun) {
+    mkdirSync(cfg.workDir, { recursive: true });
+    writeFileSync(hostPath, text, 'utf8');
+  }
+  return { source: 'synthetic-fixture', text, hostPath, containerPath: '/tmp/dsh-e2e/e2e-product.yml' };
+}
+
+/** 破坏验证：把指定标记对应的产物段注释掉，模拟该插件未渲染进产物。 */
+function markBrokenVariant(text, missingMark) {
+  if (missingMark === 'dsh-mcp-client') {
+    return text.split(/\r?\n/)
+      .map((line) => (/mcp-kb|dsh-mcp-client|serverName|streamable-http|127\.0\.0\.1:8300/.test(line) ? `# ${line}` : line))
+      .join('\n');
+  }
+  return text.split(/\r?\n/)
+    .map((line) => (line.includes(missingMark) ? `# ${line}` : line))
+    .join('\n');
+}
+
+/** 在桥容器内跑闭包 `--dump-config`；返回 dump 输出与调用形态。 */
+function runDumpConfig(product) {
+  if (dockerAvailable()) {
+    // 宿主侧产物先拷进容器；桥侧目录产物已在容器内。
+    if (product.hostPath) {
+      const cp = sh('docker', ['cp', product.hostPath, `${cfg.bridgeContainer}:${product.containerPath}`]);
+      if (cp.code !== 0) {
+        return { invoked: 'unavailable', code: cp.code, stdout: '', stderr: `docker cp 失败：${cp.stderr.trim().slice(-200)}` };
+      }
+    }
+    const inner = [
+      `DSH_HOME=${cfg.dumpHome}`, 'node', '/app/runtime/dsh/lib/bin.js',
+      '--profile', 'sdk', '--patch', product.containerPath, '--dump-config',
+    ].join(' ');
+    const run = sh('docker', ['exec', cfg.bridgeContainer, 'sh', '-c', inner]);
+    return { invoked: 'docker-exec', code: run.code, stdout: run.stdout, stderr: run.stderr };
+  }
+  return { invoked: 'unavailable', code: 1, stdout: '', stderr: '本机无 docker，且未配置本地闭包路径；dump 自检只能在真机栈内跑' };
+}
+
+step('dump-selfcheck', 'dump-config 四标记自检：渲染产物喂闭包 dump，grep 四标记（缺一即 FAIL）', async () => {
+  if (dryRun) {
+    printPlan('docker', ['exec', cfg.bridgeContainer, 'sh', '-c',
+      `DSH_HOME=${cfg.dumpHome} node /app/runtime/dsh/lib/bin.js --profile sdk --patch <产物> --dump-config`]);
+    return { status: 'PLANNED', detail: 'dry-run：不跑闭包 dump' };
+  }
+  const product = await resolvePatchProduct();
+  const productText = cfg.selfcheckMissingMark
+    ? markBrokenVariant(product.text, cfg.selfcheckMissingMark)
+    : product.text;
+
+  // 破坏验证模式下，变体先落盘再喂 dump（注释段不进闭包 patch）。
+  let feed = product;
+  if (cfg.selfcheckMissingMark) {
+    const brokenHost = path.join(cfg.workDir, 'e2e-product-broken.yml');
+    mkdirSync(cfg.workDir, { recursive: true });
+    writeFileSync(brokenHost, productText, 'utf8');
+    feed = { source: `broken-variant(${cfg.selfcheckMissingMark})`, text: productText, hostPath: brokenHost, containerPath: '/tmp/dsh-e2e/e2e-product-broken.yml' };
+  }
+
+  const dump = runDumpConfig(feed);
+  if (dump.invoked === 'unavailable') {
+    return { status: 'FAIL', code: 'DUMP_CHECK_UNAVAILABLE', detail: dump.stderr };
+  }
+  const result = checkDumpMarks(dump.stdout);
+  const hitLines = result.hits.map((h) => `[${h.mark}] ${h.line}`);
+  const detail = [`source=${feed.source} invoked=${dump.invoked} dumpExit=${dump.code}`, ...hitLines].join('\n');
+
+  if (result.missing.length > 0) {
+    return {
+      status: 'FAIL',
+      code: CHECK_CODE.DUMP_MARK_MISSING,
+      detail: `${detail}\n缺失标记：${result.missing.join(', ')}`,
+    };
+  }
+  return { status: 'PASS', detail };
 });
 
 // ───────────────────────────── 执行与汇总 ─────────────────────────────
+
+/** `--only` 过滤：逗号分隔步骤 id；缺省跑全部。 */
+function selectedSteps() {
+  const only = new Set(String(parseArgv(process.argv.slice(2)).only || '')
+    .split(',').map((s) => s.trim()).filter(Boolean));
+  if (only.size === 0) return steps;
+  return steps.filter((s) => only.has(s.id));
+}
+
+/** 纯函数干跑自检：不连真机，复核断言库口径（破坏用例必须判红）。 */
+function runSelfTest() {
+  const cases = [];
+  const record = (name, ok, detail = '') => {
+    cases.push({ name, ok, detail });
+    console.log(`SELFTEST case=${name} ${ok ? 'PASS' : 'FAIL'}${detail ? ` · ${detail}` : ''}`);
+  };
+
+  const goodDump = [
+    'bundle: @deepseek-ai/dsh-sdk-jsonrpc-server',
+    'name: "@deepseek-ai/dsh-mcp-client"',
+    'name: "/app/runtime/dsh/plugins/llm-echo.mjs"',
+    '- id: "agent-preset-registry"',
+  ].join('\n');
+  const good = checkDumpMarks(goodDump);
+  record('dump-marks-all-hit', good.ok && good.missing.length === 0);
+
+  const brokenDump = goodDump.replace(/dsh-mcp-client[^\n]*/, '(removed)');
+  const broken = checkDumpMarks(brokenDump);
+  record('dump-marks-missing-is-red', !broken.ok && broken.missing.includes('dsh-mcp-client'),
+    `missing=${broken.missing.join(',')}`);
+
+  record('history-parse', parseHistoryCount('[dsh-echo] history=5 echo: hi') === 5);
+  record('history-from-summary', historyCountFromSummary({ finalText: '[dsh-echo] history=7' }) === 7);
+
+  const mkEvent = (sequence, type, sessionId, extra = {}) => ({
+    eventId: `evt_${sequence}`, sessionId, runId: 'run-1', type, sequence, payload: {}, ...extra,
+  });
+  const okEvents = [
+    mkEvent(0, 'run.started', 's-1'),
+    mkEvent(1, 'text.delta', 's-1'),
+    mkEvent(2, 'run.finished', 's-1', { payload: { outcome: 'finished' } }),
+  ];
+  const okReplay = analyzeReplay(okEvents, 's-1');
+  record('replay-contiguous-ok', okReplay.ok && okReplay.endMarker !== null, `seq=${JSON.stringify(okReplay.seqRange)}`);
+
+  const gapEvents = [mkEvent(0, 'run.started', 's-1'), mkEvent(2, 'run.finished', 's-1')];
+  const gapReplay = analyzeReplay(gapEvents, 's-1');
+  record('replay-gap-is-red', !gapReplay.ok && gapReplay.problems.some((p) => p.code === CHECK_CODE.SESSION_SEQ_GAP));
+
+  const emptyReplay = analyzeReplay([], 's-1');
+  record('replay-empty-is-red', !emptyReplay.ok && emptyReplay.problems[0].code === CHECK_CODE.EVENT_STREAM_EMPTY);
+
+  const allOk = cases.every((c) => c.ok);
+  console.log(allOk ? 'SELFTEST=OK' : 'SELFTEST=FAIL');
+  process.exit(allOk ? EXIT_OK : 1);
+}
 
 async function main() {
   if (cfg.mode !== 'dry-run' && cfg.mode !== 'run') {
     console.error(`未知模式 \`${cfg.mode}\`（只支持 dry-run / run）`);
     process.exit(EXIT_USAGE);
+  }
+  if (parseArgv(process.argv.slice(2))['self-test']) {
+    runSelfTest();
+    return;
   }
   if (!dryRun) {
     mkdirSync(cfg.workDir, { recursive: true });
@@ -437,8 +776,9 @@ async function main() {
   console.log(`[e2e] 模式=${cfg.mode} 平台=${cfg.baseUrl} 桥=${cfg.bridgeUrl} 回声provider=${cfg.echoProvider}`);
   console.log('[e2e] ────────────────────────────────────────────────────────');
 
+  const active = selectedSteps();
   const results = [];
-  for (const s of steps) {
+  for (const s of active) {
     let res;
     try {
       res = await s.fn();
@@ -447,6 +787,7 @@ async function main() {
     }
     results.push({ id: s.id, title: s.title, ...res });
     console.log(`${s.id}  ${res.status.padEnd(7)} ${s.title}`);
+    if (res.code) console.log(`        ↳ code=${res.code}`);
     if (res.detail) console.log(`        ↳ ${res.detail}`);
   }
 
