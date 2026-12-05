@@ -27,9 +27,10 @@ import os
 import sys
 from typing import Any, Mapping
 
-from dsh_sdk import DshClient, DshConfigError, DshHttpError, DshNetworkError
+from dsh_sdk import DshAuthError, DshConfigError, DshHttpError, DshNetworkError
 
 from . import credentials
+from . import _route
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -59,6 +60,11 @@ def add_arguments(parser: argparse.ArgumentParser, command: str) -> None:
         parser.add_argument("--all", action="store_true", help="ls：顺着 nextCursor 翻完（最多 20 页）")
         parser.add_argument("--dry-run", action="store_true", help="push：只打印将要发送的 body")
         parser.add_argument("--json", action="store_true", help="打印原始响应")
+        parser.add_argument(
+            "--internal-token",
+            default=os.environ.get("DSH_INTERNAL_TOKEN"),
+            help="内部令牌兜底：本地没有可用平台凭据时走 X-Internal-Token（B30-I23）",
+        )
         return
     if command == "org":
         parser.add_argument("action", choices=("config",), help="config=组织配置（set / show）")
@@ -78,6 +84,11 @@ def add_arguments(parser: argparse.ArgumentParser, command: str) -> None:
         )
         parser.add_argument("--dry-run", action="store_true", help="set：只打印 body 与 If-Match 策略，不发 PUT")
         parser.add_argument("--json", action="store_true", help="打印原始响应")
+        parser.add_argument(
+            "--internal-token",
+            default=os.environ.get("DSH_INTERNAL_TOKEN"),
+            help="内部令牌兜底：本地没有可用平台凭据时走 X-Internal-Token（B30-I23）",
+        )
         return
 
 
@@ -89,35 +100,12 @@ def _fail(message: str, code: int) -> int:
     return code
 
 
-def _base_url(args: argparse.Namespace) -> str:
-    saved = credentials.load()
-    return (args.base_url or (saved.base_url if saved else "") or "").strip()
-
-
-def _client(args: argparse.Namespace, base_url: str) -> DshClient:
-    saved = credentials.load()
-    return DshClient(
-        base_url,
-        portal_token=saved.portal_token if saved else None,
-        access_token=saved.access_token if saved else None,
-        access_token_expires_at=saved.expires_at if saved else None,
-        access_token_org_id=saved.org_id if saved else None,
-        cookie_jar_path=credentials.cookie_path(),
-        ca_bundle=args.ca_bundle,
-        verify_tls=not getattr(args, "insecure", False),
-        timeout=float(getattr(args, "timeout", 30.0)),
-    )
-
-
-def _session(args: argparse.Namespace) -> tuple[str, credentials.Credentials] | int:
-    """返回 (base_url, 凭据) 或退出码——本模块所有命令都要平台令牌。"""
-    base_url = _base_url(args)
-    if base_url == "":
-        return _fail("缺少平台地址：先 `dsh login`，或给 --base-url / $DSH_BASE_URL。", EXIT_USAGE)
-    saved = credentials.load()
-    if saved is None:
-        return _fail(f"未登录（{credentials.credentials_path()}）：这些命令要平台令牌。", EXIT_AUTH)
-    return base_url, saved
+def _session(args: argparse.Namespace) -> dict[str, Any] | int:
+    """选路：未过期平台凭据 → 平台路；否则内部令牌兜底；都没有 → 退出码。"""
+    resolved = _route.resolve(args)
+    if isinstance(resolved, tuple):
+        return _fail(resolved[1], resolved[0])
+    return resolved
 
 
 def _error_details(exc: DshHttpError) -> Mapping[str, Any]:
@@ -176,17 +164,28 @@ def _call(
     resolved = _session(args)
     if isinstance(resolved, int):
         return None, resolved, {}
-    base_url, _saved = resolved
-    client = _client(args, base_url)
+    client = _route.client_of(args, resolved["base_url"])
+    merged_headers = {**resolved["headers"], **(headers or {})}
     try:
-        response = client.request(method, path, json_body=json_body, params=params, headers=headers or {})
+        response = client.request(
+            method,
+            path,
+            json_body=json_body,
+            params=params,
+            auth="platform" if resolved["kind"] == "platform" else "none",
+            headers=merged_headers,
+        )
         return response.json(), EXIT_OK, response.headers
+    except DshAuthError as exc:
+        if not quiet_auth:
+            print(f"鉴权没通过：{exc}", file=sys.stderr)
+        return None, EXIT_AUTH, {}
     except DshHttpError as exc:
         if not (quiet_auth and exc.status in (401, 403)):
             print(_explain(exc), file=sys.stderr)
         return None, _code_for(exc), {}
     except (DshNetworkError, DshConfigError) as exc:
-        print(f"连不上平台（{base_url}）：{exc}", file=sys.stderr)
+        print(f"连不上平台（{resolved['base_url']}）：{exc}", file=sys.stderr)
         return None, EXIT_AUTH, {}
     finally:
         client.close()
@@ -208,8 +207,8 @@ def _read_json_file(path: str) -> Any:
         raise ValueError(f"{path if path != '-' else 'stdin'} 不是合法 JSON（{exc}）") from exc
 
 
-def _org_id(args: argparse.Namespace, saved: credentials.Credentials) -> str:
-    return (getattr(args, "org", None) or saved.org_id or "").strip()
+def _org_id(args: argparse.Namespace, saved: credentials.Credentials | None) -> str:
+    return (getattr(args, "org", None) or (saved.org_id if saved else None) or "").strip()
 
 
 # ───────────────────────── preset ─────────────────────────
@@ -219,7 +218,7 @@ def _preset_push(args: argparse.Namespace) -> int:
     resolved = _session(args)
     if isinstance(resolved, int):
         return resolved
-    _base_url_value, saved = resolved
+    saved = resolved["saved"]
 
     name = (getattr(args, "name", None) or "").strip()
     if name == "":
@@ -294,7 +293,7 @@ def _preset_ls(args: argparse.Namespace) -> int:
     resolved = _session(args)
     if isinstance(resolved, int):
         return resolved
-    _base_url_value, saved = resolved
+    saved = resolved["saved"]
     org_id = _org_id(args, saved)
 
     params: dict[str, str] = {}
@@ -399,7 +398,7 @@ def _org_config_show(args: argparse.Namespace) -> int:
     resolved = _session(args)
     if isinstance(resolved, int):
         return resolved
-    _base_url_value, saved = resolved
+    saved = resolved["saved"]
     org_id = _org_id(args, saved)
     if org_id == "":
         return _fail("缺少 --org（本地凭据里也没有组织）：`--org org-a`。", EXIT_USAGE)
@@ -453,7 +452,7 @@ def _org_config_set(args: argparse.Namespace) -> int:
     resolved = _session(args)
     if isinstance(resolved, int):
         return resolved
-    _base_url_value, saved = resolved
+    saved = resolved["saved"]
     org_id = _org_id(args, saved)
     if org_id == "":
         return _fail("缺少 --org（本地凭据里也没有组织）：`--org org-a`。", EXIT_USAGE)

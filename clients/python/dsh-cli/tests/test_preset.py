@@ -94,6 +94,7 @@ class FakePlatform:
                         "method": method,
                         "path": self.path,
                         "authorization": self.headers.get("authorization"),
+                        "internal": self.headers.get("x-internal-token"),
                         "if_match": self.headers.get("if-match"),
                         "idempotency_key": self.headers.get("idempotency-key"),
                         "body": json.loads(raw) if raw else None,
@@ -174,6 +175,7 @@ class FakePlatform:
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     home = tmp_path / "dsh-home"
     monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("DSH_INTERNAL_TOKEN", raising=False)
     monkeypatch.delenv("DSH_ORG", raising=False)
     monkeypatch.delenv("DSH_BASE_URL", raising=False)
     return home
@@ -426,3 +428,21 @@ def test_config_set_dry_run_sends_no_put(platform: FakePlatform, capsys: pytest.
     assert json.loads(captured.out.split("\nIf-Match")[0])["name"] == "战略部"
     assert "If-Match: <自动" in captured.err
     assert platform.calls == []
+
+
+# ───────────────────────── 内部令牌兜底（B30-I23） ─────────────────────────
+
+
+def test_ls_internal_token_when_no_credentials(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    """无本地凭据：preset ls 走内部路（x-internal-token），不带平台 Bearer。"""
+    capsys.readouterr()
+    code = main(
+        ["preset", "ls", "--org", "org-a", "--internal-token", "internal-1",
+         "--base-url", platform.base_url]
+    )
+    assert code == EXIT_OK
+    list_call = platform.calls_of("GET", "/v1/presets")
+    assert list_call
+    assert list_call[0]["internal"] == "internal-1"
+    assert list_call[0]["authorization"] is None
+

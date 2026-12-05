@@ -40,7 +40,10 @@ restart-required 重启池键进程 → MCP probe → SDK 第一轮事件流 →
 | `DSH_MCP_URL` | `http://127.0.0.1:8300/mcp` | http transport 的 MCP 端点 URL；缺省指向 compose 内 `mcp-demo` 演示占位服务（B30-I20，不是 MCP 本体） | 否 |
 | `DSH_MCP_COMMAND` / `DSH_MCP_ARGS` | （空） | stdio transport 的命令与逗号分隔参数 | 否 |
 | `DSH_ECHO_PROVIDER` | `1` | 回声 provider 开关；取值 `1/0/true/false` | 否 |
-| `DSH_INTERNAL_TOKEN` | （空） | 内部令牌（turn 回流只认 `X-Internal-Token`） | **是**，不入日志 / 回执 |
+| `DSH_INTERNAL_TOKEN` | （空） | 内部令牌（turn 回流只认 `X-Internal-Token`；也是 03/03b/04 无平台令牌时的兜底） | **是**，不入日志 / 回执 |
+| `BOOTSTRAP_CLIENT_ID` / `DSH_CLIENT_ID` | （空） | 服务凭据登录 clientId；给了就由 `02b-login` 先 `dsh login` 落平台令牌 | 否 |
+| `BOOTSTRAP_CLIENT_SECRET` / `DSH_CLIENT_SECRET` | （空） | 服务凭据登录 clientSecret；只经子进程环境 / 命令行传，回执日志不回显 | **是**，不入日志 / 回执 |
+| `DSH_SCOPE` | `agent:rw,preset:rw` | 服务凭据登录申请的 scope（必须落在该 client 的白名单内） | 否 |
 | `DSH_TIMEOUT` | `30000` | 单次 HTTP 超时毫秒 | 否 |
 | `DSH_CLI_BIN` / `DSH_CLI_ARGS` | `dsh` / 空 | CLI 入口覆盖；未装 wheel 时可设 `DSH_CLI_BIN=python`、`DSH_CLI_ARGS=-m,dsh_cli.__main__` | 否 |
 | `DSH_E2E_WORKDIR` | 系统临时目录 `dsh-b30-e2e` | 两轮事件汇总 JSON 落盘目录（默认在 OS 临时目录，不在仓内落产物） | 否 |
@@ -80,8 +83,9 @@ node scripts/b30/e2e/mcp-probe.mjs --service demo-mcp --transport http --url htt
    mongo `27017`、nats `4222`、postgres `5432`。
 4. **凭据注入**：参照 `deploy/compose/compose.env.example` 备好 `.env`；e2e 进程另需
    `DSH_INTERNAL_TOKEN`（与桥 `DSH_INTERNAL_TOKEN` 同一值）。
-5. **CLI 登录**：平台令牌经 `dsh login` 落到本地凭据目录；未装 Python wheel 时把
-   `clients/python/dsh-sdk`、`clients/python/dsh-cli` 加进 `PYTHONPATH`，或用
+5. **CLI 登录**：编排 `02b-login` 步骤在 03 之前用 `BOOTSTRAP_CLIENT_ID/SECRET`（或 `DSH_CLIENT_ID/SECRET`）跑
+   `dsh login` 把平台令牌落到本地凭据目录；没给服务凭据时该步 SKIP，03/03b/04 退回内部令牌兜底。
+   未装 Python wheel 时把 `clients/python/dsh-sdk`、`clients/python/dsh-cli` 加进 `PYTHONPATH`，或用
    `DSH_CLI_BIN=python` + `DSH_CLI_ARGS=-m,dsh_cli.__main__`。
 6. **SDK 路径**：driver 用 `DSH_SDK_PATH=clients/python/dsh-sdk` 指向仓内包即可，不必安装。
 
@@ -114,6 +118,7 @@ node scripts/b30/e2e/e2e-run.mjs --run
 | `00-config` | 地址可解析、transport 合法、回声开关取值合法、run 模式有内部令牌 | 任一配置非法 | — |
 | `01-health` | platform-core 与 bridge `/healthz` 均 200 | 任一健康端点非 200 / 不可达 | — |
 | `02-compose-up` | `compose up -d` 退出码 0，`ps` 六服务在列 | 起栈非零退出 | `DSH_COMPOSE_SKIP=1` |
+| `02b-login` | `dsh login` 退出码 0，本地凭据目录落平台令牌 | login 非零退出 | 未给服务凭据 clientId/secret（走内部令牌兜底） |
 | `03-agent-create` | 响应带回 `agentId`（`--from` 落 draft 预设并绑定 presetId） | CLI 非零退出 / 无 agentId | — |
 | `03b-agent-show` | 详情回带 `presetId`，且回读 `agentId` 与创建一致 | show 非零 / 响应非 JSON / agentId 不一致 / 未带 presetId | — |
 | `04-plugin-set` | 用 03b 回读的 presetId 回写插件条目成功 | CLI 非零退出 / 03b 未回读到 presetId | — |
