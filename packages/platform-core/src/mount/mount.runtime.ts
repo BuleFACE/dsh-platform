@@ -30,6 +30,7 @@ import {
 } from '../identity/identity.module.js';
 import { OrgConfigController } from '../org/org-config.controller.js';
 import { PresetController } from '../org/preset.controller.js';
+import type { PresetRepository } from '../org/preset.repository.js';
 import { TaskController } from '../org/task.controller.js';
 import { createOrgRuntime, type OrgRuntime } from '../org/org.module.js';
 import type { PgPoolWithEnd } from '../session/session-binding.js';
@@ -37,6 +38,9 @@ import { alsSubjectAuth, authorizePlatformRequest, runWithSubject } from './plat
 import { MOUNT_PATHS, matchMountRoute } from './route-table.js';
 
 /* ───────────────────────────── 形状 ───────────────────────────── */
+
+/** 装配运行时 DI token（与 `MountRuntime` 同文件，避免 module ↔ 控制器循环引用）。 */
+export const MOUNT_RUNTIME = 'MOUNT_RUNTIME';
 
 export interface MountHttpResult {
   status: number;
@@ -68,6 +72,11 @@ export interface MountRuntime {
   status(): MountRuntimeStatus;
   /** 返回 `null` = 不归我管，调用方必须 `next()`。 */
   handle(request: MountRequest): Promise<MountHttpResult | null>;
+  /**
+   * B30-I21：内部读预设口（`GET /internal/presets/:presetId`）复用同一份 org 仓储；
+   * 休眠（无 PG）时 `undefined`，控制器回 503。
+   */
+  presetRepository?: PresetRepository;
 }
 
 export interface MountRuntimeDeps {
@@ -125,6 +134,7 @@ export function createMountRuntime(
   let orgConfigEndpoint: IdentityHttpEndpoint;
   let presetEndpoint: IdentityHttpEndpoint;
   let taskEndpoint: IdentityHttpEndpoint;
+  let presetRepository: PresetRepository | undefined;
   if (orgRuntime.dormant) {
     orgConfigEndpoint = dormantEndpoint('/v1/orgs/:orgId/config', orgDormantReason);
     presetEndpoint = dormantEndpoint('/v1/presets', orgDormantReason);
@@ -137,6 +147,7 @@ export function createMountRuntime(
       // 装配错就该启动失败：半残的挂载面比起不来更难查。
       throw new Error('mount 装配失败：org 运行时未休眠但缺仓储（orgConfig/preset/task）');
     }
+    presetRepository = presets;
     orgConfigEndpoint = new OrgConfigController({ auth: alsSubjectAuth(), repository: orgConfigs });
     presetEndpoint = new PresetController({ auth: alsSubjectAuth(), repository: presets });
     taskEndpoint = new TaskController({ auth: alsSubjectAuth(), repository: tasks });
@@ -213,5 +224,5 @@ export function createMountRuntime(
     return runWithSubject(outcome.subject, () => endpoint.handleHttp(httpRequest));
   }
 
-  return { status, handle };
+  return { status, handle, presetRepository };
 }
