@@ -20,7 +20,7 @@ import { ECHO_PROVIDER, EchoAdapter, createEchoAdapter } from '../driver/llm-ech
  * - 回声适配器：跳过 `<system-reminder>` user 消息，回声最后一条真实输入，输出带 `history=<n>`。
  */
 
-type ResumeBehavior = 'ok' | 'not-found' | 'error';
+type ResumeBehavior = 'ok' | 'not-found' | 'already-open' | 'error';
 
 interface RpcCall {
   method: string;
@@ -109,12 +109,24 @@ function makeHarness(resume: ResumeBehavior): Harness {
                 error: { code: -32603, message: `session "${msg.params.sessionId}" not found` },
               })}\n`,
             );
+          } else if (resume === 'already-open') {
+            // 真机闭包语义：会话已在本常驻进程打开 / 打开中。
+            child.stdout.write(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                error: {
+                  code: -32603,
+                  message: `SDK session is already open or opening: ${msg.params.sessionId}`,
+                },
+              })}\n`,
+            );
           } else if (resume === 'error') {
             child.stdout.write(
               `${JSON.stringify({
                 jsonrpc: '2.0',
                 id: msg.id,
-                error: { code: -32603, message: 'boom: resume exploded' },
+                error: { code: -32603, message: 'EACCES: session store permission denied' },
               })}\n`,
             );
           } else {
@@ -220,7 +232,26 @@ describe('B30-I27 续聊先 resume（SDK 常驻通道握手）', () => {
     finishTurn(harness, record.sessionId);
   });
 
-  it('resume 优先：resume 回非 not found 错误 → RESUME_FAILED，不发 session/query', async () => {
+  it('resume 幂等：同进程第 2 轮 resume 回 already open or opening → 不 RESUME_FAILED，后续 query 正常', async () => {
+    const harness = makeHarness('already-open');
+    const record = harness.runner.openSession({ sessionId: 's-already-open' });
+
+    const sink1 = collectSink();
+    harness.runner.startTurn(record.sessionId, '第一轮', sink1.sink);
+    await waitFor(() => harness.queryCount.n === 1);
+    finishTurn(harness, record.sessionId);
+
+    const sink2 = collectSink();
+    harness.runner.startTurn(record.sessionId, '第二轮', sink2.sink);
+    await waitFor(() => harness.queryCount.n === 2);
+
+    const allLines = [...sink1.lines, ...sink2.lines];
+    expect(allLines.some((line) => JSON.parse(line).code === 'RESUME_FAILED')).toBe(false);
+    expect(harness.queryCount.n).toBe(2);
+    expect(harness.calls.filter((call) => call.method === 'session/resume')).toHaveLength(2);
+  });
+
+  it('resume 优先：非 not found、非 already open 错误（EACCES）→ RESUME_FAILED，不发 session/query', async () => {
     const harness = makeHarness('error');
     const record = harness.runner.openSession({ sessionId: 's-resume-error' });
     const { lines, sink } = collectSink();
