@@ -198,6 +198,14 @@ services:
       DSH_PRESET_PROFILE: ${DSH_PRESET_PROFILE:-headless}
       DSH_PRESET_HOME: "/app-dsh-home"
       DSH_WORKSPACE_ROOT: "/workspace"
+      # B30-I22：预设来源——桥向平台内部面拉 preset manifest，渲染成 profile patch 后经
+      # `--profile <DSH_PRESET_PROFILE> --patch <产物>` 起闭包（闭包 CLI 没有 `--preset`）。
+      # 失败分档：404 → PRESET_NOT_FOUND；401/403 → PRESET_SOURCE_UNAUTHORIZED；
+      # 5xx/网络/非 JSON → PRESET_SOURCE_UNAVAILABLE。未配置则该缝不接线，带预设 turn 失败。
+      DSH_PRESET_SOURCE_URL: ${DSH_PRESET_SOURCE_URL:-http://platform-core:3100}
+      DSH_PRESET_SOURCE_TIMEOUT_MS: ${DSH_PRESET_SOURCE_TIMEOUT_MS:-5000}
+      # 渲染产物落盘目录：容器内可写、同容器子进程可读；每次（预设×路由）覆盖写
+      DSH_PATCH_DIR: ${DSH_PATCH_DIR:-/tmp/dsh-patches}
       # 子进程出站模型凭据透传名单；凭据值本身不在此出现
       DSH_BRIDGE_PASSTHROUGH_ENV: "DEEPSEEK_API_KEY,DEEPSEEK_BASE_URL"
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
