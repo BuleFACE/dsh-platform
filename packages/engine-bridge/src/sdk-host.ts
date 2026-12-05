@@ -260,10 +260,8 @@ export class SdkHost {
   private sweeper: NodeJS.Timeout | null = null;
 
   constructor(options: SdkHostOptions = {}) {
+    // 空串 / 纯空白 / 未设置一律回落缺省 `sdk`（`|| DEFAULT_SDK_PROFILE` 已保证非空）。
     const sdkProfile = (options.sdkProfile ?? process.env.DSH_SDK_PROFILE ?? '').trim() || DEFAULT_SDK_PROFILE;
-    if (sdkProfile === '') {
-      throw new SdkHostError('INVALID_SPEC', 'SDK profile 名不能为空');
-    }
     this.opts = {
       dshCommand: options.dshCommand ?? ['dsh'],
       maxProcesses: options.maxProcesses ?? DEFAULT_MAX_PROCESSES,
