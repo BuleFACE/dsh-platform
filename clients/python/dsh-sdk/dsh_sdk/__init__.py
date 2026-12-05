@@ -26,6 +26,7 @@ from .errors import (
     DshHttpError,
     DshNetworkError,
 )
+from .agents import AGENT_STATUSES, AGENTS_PATH, Agent, AgentsClient, RunResult
 from .events import DOMAINS, EVENTS_PATH, EventsClient, build_event, new_event_id
 from .sessions import SESSIONS_PATH, SessionsClient
 from .tasks import TASK_STATUSES, TASKS_PATH, TasksClient
@@ -40,6 +41,8 @@ __all__ = [
     "SESSIONS_PATH",
     "TASK_STATUSES",
     "TASKS_PATH",
+    "AGENT_STATUSES",
+    "AGENTS_PATH",
     "DshAuthError",
     "DshClient",
     "DshConfigError",
@@ -48,7 +51,10 @@ __all__ = [
     "DshNetworkError",
     "DshResponse",
     "DshStream",
+    "Agent",
+    "AgentsClient",
     "EventsClient",
+    "RunResult",
     "SessionsClient",
     "TasksClient",
     "TokenSet",
