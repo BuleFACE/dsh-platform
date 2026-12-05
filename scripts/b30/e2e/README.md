@@ -54,7 +54,7 @@ restart-required 重启池键进程 → MCP probe → SDK 第一轮事件流 →
 校验并打印将要执行的命令序列，退出码反映参数是否合法。
 
 ```powershell
-# 在仓根 D:\DoubaoRepo\wt-b30-I15 下
+# 在仓库根目录下（任意路径，脚本按自身位置定位）
 node scripts/b30/e2e/e2e-run.mjs --dry-run
 ```
 
