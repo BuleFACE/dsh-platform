@@ -1,0 +1,30 @@
+# B30-I20 · dsh-mcp-client insert 行示例夹具（e2e 与手工演示复用）
+#
+# ⚠⚠ 演示占位，不是 MCP 本体 ⚠⚠
+#   本夹具指向 `deploy/compose/mcp-demo/` 的演示端点；该端点不做鉴权 / 审计 / 工具授权，
+#   仅用于证明「预设指向的 MCP 服务真实存在、probe 能列出工具」。生产 MCP 接入归后续批次。
+#
+# 接法口径（2026-12-06 测试 VM 实测）：
+#   - headless profile **没有挂 `dsh-mcp-manager`**（`--dump-config` 里 mcp 只有 `mcp-resources`），
+#     patch 改不存在的 `mcp-manager` 条目会报 `patch: entry "mcp-manager" not found`；
+#   - 本批正确接法：**每条 MCP 服务一行 `- insert:`**，`name: '@deepseek-ai/dsh-mcp-client'`，
+#     `config` 带 `serverName / transport / url / headers`；
+#   - `dsh-mcp-manager` 的 `config.servers` schema 留作 B31 参考，**本批不用**。
+#
+# 形状对齐闭包自带指南 `docs/user/guide/mcp-memory.zh.md` 与仓内 per-turn 合成器
+# `packages/engine-bridge/src/mcp/patch-synth.ts` 的 dsh-mcp-client 条目。
+
+- insert:
+    - id: mcp-demo-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: demo-mcp
+        transport: streamable-http
+        # 宿主侧 probe / 本机直跑用回环地址；compose 内容器间可达地址为
+        #   http://mcp-demo:8300/mcp
+        url: http://127.0.0.1:8300/mcp
+        headers: {}
+
+# 手工探测（compose 已起，或本机直起 server.mjs）：
+#   node scripts/b30/e2e/mcp-probe.mjs --service demo-mcp --transport http --url http://127.0.0.1:8300/mcp
+# 期望：toolCount=2，tools=add, echo，退出码 0。

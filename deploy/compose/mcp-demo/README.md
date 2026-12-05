@@ -13,7 +13,7 @@ B30 e2e 此前 06 步报 `CONFIG_ERROR: http transport 必须给 --url（或 $DS
 仓内、随 compose 起，供：
 
 - e2e `06-mcp-probe` 直连打真端点，`tools/list` 拿到 >0 工具；
-- 手工演示 MCP 链路（预设 → `mcp-manager.config.servers` → probe）；
+- 手工演示 MCP 链路（预设 patch 里 insert 一条 `dsh-mcp-client` 行 → probe）；
 - 单测覆盖两个工具各自调通并返回结构化结果。
 
 ## 2. 文件
@@ -22,7 +22,7 @@ B30 e2e 此前 06 步报 `CONFIG_ERROR: http transport 必须给 --url（或 $DS
 |---|---|
 | `server.mjs` | 零三方依赖（node 内置 `node:http`）的 Streamable HTTP MCP 服务；`initialize` / `tools/list` / `tools/call` / 通知 |
 | `server.test.mjs` | `node:test` 单测：握手、列工具、echo / add 调通、错误通道、通知 202、未知路径 404 |
-| `mcp-manager.config.example.yaml` | 示例夹具：`mcp-manager.config.servers.demo-mcp` 指向本端点（含平台侧 manifest `plugins[]` 形状注释） |
+| `mcp-client.insert.example.yaml` | 示例夹具：patch 顶层 `- insert:` 一条 `@deepseek-ai/dsh-mcp-client` 行（`serverName: demo-mcp`）指向本端点 |
 
 ## 3. 两个演示工具
 
@@ -62,6 +62,10 @@ node --test deploy/compose/mcp-demo/server.test.mjs
 
 ## 6. 边界与不做的事
 
+- **配置接法（2026-12-06 VM 实测）**：headless profile 未挂 `dsh-mcp-manager`，patch 改不存在的
+  `mcp-manager` 条目会报 `patch: entry "mcp-manager" not found`；本批夹具走 `- insert:` 一条
+  `dsh-mcp-client` 行（见 `mcp-client.insert.example.yaml`）。`dsh-mcp-manager` 的 `config.servers`
+  schema 留作 B31 参考，本批不用。
 - 鉴权 / 审计 / token 透传 / 工具白名单授权：**均不做**，留后续真 MCP 接入批次；
 - 不存状态、不接四库 / MCPHub；重启即丢全部会话（stateless JSON-RPC）；
 - 镜像取上游 `node:22-alpine`（变量 `DEMO_MCP_IMAGE` 可覆盖），本目录不构建镜像；
