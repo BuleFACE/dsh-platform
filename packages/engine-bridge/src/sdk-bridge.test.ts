@@ -126,6 +126,11 @@ function makeHarness(
               result: { serverInfo: { name: 'fake-sdk', version: 'test' } },
             })}\n`,
           );
+        } else if (msg.method === 'session/resume') {
+          // B30-I27：续聊先 resume；既有用例按「会话已存在、resume 成功」应答。
+          child.stdout.write(
+            `${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { resumed: true } })}\n`,
+          );
         } else if (msg.method === 'session/query') {
           queryCount.n += 1;
           child.stdout.write(

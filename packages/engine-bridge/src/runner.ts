@@ -96,6 +96,15 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * initialize 握手 provider 解析（B30-I27）：`DSH_ECHO_PROVIDER=1` → `dsh-echo`（回声调试档，
+ * 生产默认不开）；否则取 `DSH_SDK_PROVIDER`，缺省 `deepseek-official`。
+ */
+function resolveSdkProvider(): string {
+  if ((process.env.DSH_ECHO_PROVIDER ?? '').trim() === '1') return 'dsh-echo';
+  return process.env.DSH_SDK_PROVIDER?.trim() || 'deepseek-official';
+}
+
 function readSourceSeq(raw: Record<string, unknown>): number | undefined {
   const value = raw.sourceSeq ?? raw.seq;
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -455,7 +464,7 @@ export class EngineRunner {
       path.join(this.config.workspaceRoot, '.sdk-home');
     this.sdkOptions = {
       modelRoute: options.modelRoute ?? process.env.DSH_SDK_MODEL_ROUTE ?? 'default',
-      provider: options.provider ?? process.env.DSH_SDK_PROVIDER ?? 'deepseek-official',
+      provider: options.provider ?? resolveSdkProvider(),
       model: options.model ?? process.env.DSH_SDK_MODEL ?? 'deepseek-v4-flash',
       home,
       // 内置 profile 名（`--profile` 槽位）；缺省对齐薄驱动：DSH_PRESET_PROFILE 或 headless。
@@ -1069,6 +1078,21 @@ export class EngineRunner {
     }
   }
 
+  /**
+   * B30-I27 续聊先 resume：常驻进程被空闲回收、或桥重启后新起的进程，必须先 `session/resume`
+   * 挂回已持久化会话；仅当错误 message 含 `not found`（会话本就不存在）才回落新建路径，
+   * 由随后的 `session/query` 创建。绝不对已存在会话直接 `session/query`——真机实测已存在
+   * 会话直 query 回 `session "…" already exists`。
+   */
+  private async resumeSdkSession(bridge: SdkEntryBridge, sessionId: string): Promise<void> {
+    try {
+      await this.sdkRpcRequest(bridge, 'session/resume', { sessionId });
+    } catch (err) {
+      if (errorMessage(err).toLowerCase().includes('not found')) return;
+      throw err;
+    }
+  }
+
   private sdkRpcRequest(bridge: SdkEntryBridge, method: string, params: object): Promise<unknown> {
     const child = bridge.entry.child();
     if (child === null) {
@@ -1330,6 +1354,13 @@ export class EngineRunner {
       await this.ensureSdkInitialized(bridge, entry, record);
     } catch (err) {
       this.failSdkTurn(turn, 'INITIALIZE_FAILED', errorMessage(err));
+      return;
+    }
+
+    try {
+      await this.resumeSdkSession(bridge, record.sessionId);
+    } catch (err) {
+      this.failSdkTurn(turn, 'RESUME_FAILED', errorMessage(err));
       return;
     }
 
