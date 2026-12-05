@@ -86,7 +86,7 @@ B29 的 62 条已全部合入 `batch/29`（`76ea941`），但它把 agent 的执
 | 编号 | 名称 | 人日 | 依赖 | 波次 | 目录线（白名单） |
 |---|---|---|---|---|---|
 | I01 | alpha.3 SDK 差异核查 | 0.5 | — | 1 | `docs/reviews/B30-I01-回执.md` |
-| I02 | dsh alpha.3 运行时镜像 Dockerfile | 0.5 | — | 1 | `deploy/docker/dsh-runtime.Dockerfile`、`deploy/docker/README.md` |
+| I02 | dsh alpha.3 运行时镜像与流水线接入 | 0.5 | — | 1 | `deploy/docker/dsh-runtime.Dockerfile`、`.github/workflows/build.yml`、`deploy/docker/README.md` |
 | I03 | compose 单机编排 | 0.5 | — | 1 | `deploy/compose/**` |
 | I04 | k8s 清单升 B29 并补 `/v1` 入口 | 0.5 | — | 1 | `deploy/platform-core/**`、`deploy/k8s/**` |
 | I05 | 门面按 `metadata.agentPreset` 选预设 | 0.5 | — | 2 | `packages/platform-core/src/facade/facade.controller.ts`（含 test） |
@@ -108,7 +108,7 @@ B29 的 62 条已全部合入 `batch/29`（`76ea941`），但它把 agent 的执
 - 分支 `issue/30-Ixx` 自 `batch/30` 切；工作树 `D:\DoubaoRepo\wt-b30-Ixx`；PR 指向 `batch/30`。`batch/30` 自 `batch/29`（`76ea941`）切，不动 `main`，不打 tag。
 - 只动白名单文件；需要动白名单外的文件即停，写进回执"阻塞"栏。
 - 改 `cordis.patch.yml` 类文件：先取现有内容，在其上增量改，禁止整文件覆盖。
-- PR 阶段不构建镜像、不推镜像。需要在本机或测试 VM 验证镜像时先 `df`，可用 < 30G 即停。
+- 镜像一律由 GitHub Actions（`.github/workflows/build.yml`）构建，不在本地、不在测试 VM 上构建。PR 阶段不触发构建。测试 VM 只负责拉取，拉取前先 `df`，可用 < 30G 即停。
 - 不碰生产 `192.168.11.50 / 192.168.11.47`。凭据值不得出现在任何输出、日志、回执里。
 - 回执统一写到 `docs/reviews/B30-Ixx-回执.md`，必含：改了什么 / 验收实测输出 / 注意事项 / 阻塞。
 - 公共验收命令：`pnpm --filter @dsh/platform-core test`、`pnpm --filter @dsh/engine-bridge test`、`python -m pytest clients/python -q`、CI 的 lint / typecheck / test 三项全绿。
@@ -120,17 +120,36 @@ B29 的 62 条已全部合入 `batch/29`（`76ea941`），但它把 agent 的执
 - 验收：回执每一问都有 `git show` 命令与输出摘录；第 ② 问给出明确结论并说明进程池粒度。
 - 停止条件：若结论是 SDK 协议不能承载预设，立即停，不出方案，报首席架构师。
 
-**I02 dsh alpha.3 运行时镜像 Dockerfile（0.5）**
-- 目标：新增 `dsh-runtime.Dockerfile`，产出含 alpha.3 base 的镜像（`dsh-` 前缀命名），非 root，Node ≥ 24.22.3。现有 `engine-bridge.Dockerfile` 不内置运行时闭包的做法保持不变。
-- 验收：Dockerfile 内 `node --version` 与 `dsh --version` 输出 alpha.3；测试 VM 上手工构建一次并记录镜像大小与构建时长（构建前 `df`）。
+### 4.2.1 镜像构建口径
+
+现状（实查 `build.yml`，26 批起启用）：push 到 `main` 或 `feat/**` 触发，矩阵只有 `platform-core`、`engine-bridge` 两个镜像；**仅 `main` 推送阿里云镜像仓库**，其余分支只构建核验不推送；tag 为 `v<运行序号>`；只出 amd64。测试 VM 上的同步器按 `deploy/releases/latest.yaml` 取版本，清单缺失时回落到"仓库里最新创建的镜像"。
+
+B30 起的口径：
+
+| 环节 | 做法 |
+|---|---|
+| issue 开 PR | 不构建（不变） |
+| issue 合入 `batch/30` 后 | 对批次头提交手动触发一次构建（`workflow_dispatch`），三个镜像一起构建核验，不推送 |
+| 要上测试 VM 验收时 | 同一次手动构建追加推送，但推到**独立的测试仓库名** `<镜像名>-test`，tag 为 `b30-<提交号前 7 位>`；发布仓库名不变 |
+| 测试 VM | 只拉取 `<镜像名>-test:b30-<sha>`，先 `df`；不构建、不打 tag、不 push |
+| `main` 合入后 | 维持原策略：`v<运行序号>` 推送发布仓库，由发布清单与同步器接管 |
+
+为什么隔离到 `-test` 仓库名：同步器在清单缺失时会按"最新创建"自动发现，测试镜像若落在发布仓库名下，会被误选为升级目标。
+
+`build.yml` 需要改三处：矩阵加 `dsh-runtime`；`workflow_dispatch` 增加"是否推送测试镜像"的输入项；推送目标按输入项切到 `-test` 仓库名。改动归 I02。
+
+**I02 dsh alpha.3 运行时镜像 Dockerfile 与流水线接入（0.5）**
+- 目标：新增 `deploy/docker/dsh-runtime.Dockerfile`，产出含 alpha.3 base 的镜像（`dsh-` 前缀命名），非 root，Node ≥ 24.22.3。运行时不走 hostPath 挂载闭包的老路，改为构建期从公开包源安装 alpha.3 的 dsh 可执行包，这样云端 runner 也能构建。同时按 4.2.1 改 `build.yml`。现有 `engine-bridge.Dockerfile` 不内置运行时闭包的做法保持不变。
+- 验收：在 `batch/30` 上手动触发 Actions，三个镜像构建任务全部成功（核验日志为证）；测试镜像推到 `-test` 仓库名后，测试 VM 拉取成功，`docker run --rm <镜像> dsh --version` 输出 alpha.3、`node --version` ≥ 24.22.3。
+- 注意：alpha.3 的 dsh 可执行包在包源上的确切名称与版本号未核实，先核实再写 Dockerfile；核实不到即停，写进回执"阻塞"栏。
 
 **I03 compose 单机编排（0.5）**
-- 目标：`deploy/compose/` 下起 platform-core + engine-bridge + base 运行时 + mongo / nats / postgres，一条 `docker compose up` 可用。
+- 目标：`deploy/compose/` 下起 platform-core + engine-bridge + base 运行时 + mongo / nats / postgres，一条 `docker compose up` 可用；镜像全部取自 `-test` 仓库名，本地不构建。
 - 验收：本机 compose 起栈后 `GET /health` 200；`POST /v1/agents` 返回 201；输出不含任何密钥。
 
 **I04 k8s 清单升 B29 并补 `/v1` 入口（0.5）**
 - 目标：`deploy/platform-core/04-platform-core.yaml` 与 B29 合入内容对齐（I60fix 的 9 个 `secretKeyRef` 已在）；给 platform-core 加 ClusterIP 之外的 `/v1` 入口（NodePort 或 Ingress，二选一，回执写理由）。`deploy/releases/latest.yaml` 不动。
-- 验收：`kubectl apply --dry-run=client` 通过；测试 VM 的 `dsh23` 上 `GET /v1/presets` 不再 404。
+- 验收：`kubectl apply --dry-run=client` 通过；测试 VM 的 `dsh23` 改用 `-test` 镜像后 `GET /v1/presets` 不再 404。`dsh23` 的发布清单（`deploy/releases/latest.yaml`）不动。
 
 **I05 门面按 `metadata.agentPreset` 选预设（0.5）**
 - 目标：`/v1/chat/completions` 请求体 `metadata.agentPreset` 有值时，取该预设合成结果（systemPrompt / model / plugins）随会话打开请求下发；无值时行为逐字不变。
@@ -227,11 +246,14 @@ B29 的 62 条已全部合入 `batch/29`（`76ea941`），但它把 agent 的执
 4. 平台 Python SDK 是薄 HTTP 客户端，不打包官方运行时 wheel（体积与 ARM64 可得性未知）；"SDK 直连本地引擎"留到 B32 评估。
 5. B30 验收用回声 provider，真模型行为（超时、长轮次、子智能体）到 B31-K04 才暴露。
 6. `AUTH_MODE=enforce` 会切断 30180 门户的旧 key 路径，K01 须与门户切换同窗口执行。
+7. 测试镜像走云端构建并推到 `-test` 仓库名，会占用阿里云镜像仓库额度与存储；每批只保留当批的测试 tag，上一批的在批次收口时清理。
+8. `build.yml` 目前只出 amd64。生产是鲲鹏 ARM64，arm64 镜像怎么出（云端跨架构构建，或内网 ARM64 机器构建）在 B31-K03 定，B30 不处理。
+9. alpha.3 的 dsh 可执行包能否在构建期从公开包源装到，尚未核实；装不到则云端构建走不通，I02 会停下上报。
 
 ---
 
 ## 9. 下一步
 
-1. 本文件经确认后，建 `batch/30`，派第 1 波 I01–I04（4 条并行）。
+1. 本文件经确认后，建 `batch/30`，派第 1 波 I01–I04（4 条并行）。PR 阶段不构建；合入后对批次头手动触发一次 Actions 构建，测试镜像推到 `-test` 仓库名，测试 VM 只拉取（拉取前查磁盘），`dsh23` 改用测试镜像。
 2. I01 回执回收后复核 I09 / I12 的口径，再派第 2 波。
 3. B31 在 B30 第 3 波派出时拆 issue。
