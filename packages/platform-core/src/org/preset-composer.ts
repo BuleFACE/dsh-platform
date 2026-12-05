@@ -33,7 +33,8 @@ export type PresetComposeErrorCode =
   | 'bad-manifest'
   | 'model-missing'
   | 'bad-mcp'
-  | 'duplicate-mcp-server';
+  | 'duplicate-mcp-server'
+  | 'bad-plugin';
 
 export class PresetComposeError extends Error {
   constructor(
@@ -54,11 +55,23 @@ export interface ComposedMcp {
   tokenRef?: string;
 }
 
-/** 合成结果的三件套 + 审计元信息（元信息放在 `meta` 下，顶层严格只有三个字段）。 */
+/** 归一后的插件声明（随预设固化进 profile；进程级预设口径，不在会话内热挂）。 */
+export interface ComposedPlugin {
+  /** 插件在预设内的唯一名称（展示与引用键）。 */
+  name: string;
+  /** 插件包名（npm 包名或本地包标识）。 */
+  package: string;
+  /** 插件配置；敏感字段只允许 `${VAR}` 变量引用，禁止明文密钥。 */
+  config: Record<string, unknown>;
+}
+
+/** 合成结果的三件套 + 插件清单 + 审计元信息（元信息放在 `meta` 下）。 */
 export interface ComposedPreset {
   systemPrompt: string;
   model: string;
   mcp: ComposedMcp[];
+  /** 裁剪后的插件清单（顺序保持 manifest 声明顺序）；无插件时为空数组。 */
+  plugins?: ComposedPlugin[];
   meta: {
     presetId: string;
     presetVersion: number;
@@ -165,6 +178,73 @@ function normalizeMcp(raw: unknown, presetId: string): ComposedMcp[] {
   });
 }
 
+const PLUGIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+/** 敏感配置键名（大小写不敏感）：命中即强制走变量引用，不得给明文。 */
+const SECRET_CONFIG_KEY_RE = /api[-_]?key|secret|token|password|passwd|credential/i;
+/** 变量引用占位符：`${VAR}`（VAR 为非空标识；亦兼容既有 `${credential:REF}` 写法）。 */
+const SECRET_PLACEHOLDER_RE = /^\$\{[^{}]+\}$/;
+
+function normalizePlugins(raw: unknown, presetId: string): ComposedPlugin[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new PresetComposeError('bad-manifest', `预设 ${presetId} 的 manifest.plugins 不是数组`);
+  }
+  const seen = new Set<string>();
+  return raw.map((entry, index) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new PresetComposeError('bad-plugin', `预设 ${presetId} 的 plugins[${index}] 不是对象`);
+    }
+    const item = entry as Record<string, unknown>;
+    const name = typeof item.name === 'string' ? item.name.trim() : '';
+    if (!PLUGIN_NAME_RE.test(name)) {
+      throw new PresetComposeError(
+        'bad-plugin',
+        `预设 ${presetId} 的 plugins[${index}].name 非法（字母/数字开头，可含 - _）：${String(item.name)}`,
+      );
+    }
+    if (seen.has(name)) {
+      throw new PresetComposeError('bad-plugin', `预设 ${presetId} 的 plugins 重复声明 name：${name}`);
+    }
+    seen.add(name);
+    const pkg = typeof item.package === 'string' ? item.package.trim() : '';
+    if (pkg === '') {
+      throw new PresetComposeError('bad-plugin', `预设 ${presetId} 的 plugins[${index}].package 必须是非空字符串`);
+    }
+    const rawConfig = item.config === undefined || item.config === null ? {} : item.config;
+    if (rawConfig === null || typeof rawConfig !== 'object' || Array.isArray(rawConfig)) {
+      throw new PresetComposeError('bad-plugin', `预设 ${presetId} 的 plugins[${index}].config 必须是对象`);
+    }
+    assertNoPlaintextSecrets(rawConfig as Record<string, unknown>, `${presetId} plugins[${index}].config`);
+    return { name, package: pkg, config: { ...(rawConfig as Record<string, unknown>) } };
+  });
+}
+
+/** 递归扫描插件配置：敏感键的值必须是变量引用占位符，明文密钥一律拒绝。 */
+function assertNoPlaintextSecrets(config: Record<string, unknown>, location: string): void {
+  for (const [key, value] of Object.entries(config)) {
+    const child = `${location}.${key}`;
+    if (SECRET_CONFIG_KEY_RE.test(key)) {
+      if (typeof value !== 'string' || !SECRET_PLACEHOLDER_RE.test(value)) {
+        throw new PresetComposeError(
+          'bad-plugin',
+          `插件配置 ${child} 为敏感字段，只允许 ${'${VAR}'} 变量引用，禁止明文密钥`,
+        );
+      }
+    }
+    if (value !== null && typeof value === 'object') {
+      if (Array.isArray(value)) {
+        value.forEach((item, i) => {
+          if (item !== null && typeof item === 'object') {
+            assertNoPlaintextSecrets(item as Record<string, unknown>, `${child}[${i}]`);
+          }
+        });
+      } else {
+        assertNoPlaintextSecrets(value as Record<string, unknown>, child);
+      }
+    }
+  }
+}
+
 function digestOf(payload: {
   presetId: string;
   presetVersion: number;
@@ -172,6 +252,7 @@ function digestOf(payload: {
   systemPrompt: string;
   model: string;
   mcp: ComposedMcp[];
+  plugins: ComposedPlugin[];
 }): string {
   const canonical = JSON.stringify([
     payload.presetId,
@@ -180,6 +261,7 @@ function digestOf(payload: {
     payload.systemPrompt,
     payload.model,
     payload.mcp.map((m) => [m.server, m.tools, m.lazy, m.timeoutMs, m.tokenRef ?? '']),
+    payload.plugins.map((p) => [p.name, p.package, p.config]),
   ]);
   return createHash('sha256').update(canonical, 'utf8').digest('hex').slice(0, 32);
 }
@@ -224,11 +306,13 @@ export function composePreset(
   }
 
   const mcp = normalizeMcp(manifest.mcp, preset.presetId);
+  const plugins = normalizePlugins(manifest.plugins, preset.presetId);
 
   return {
     systemPrompt,
     model,
     mcp,
+    plugins,
     meta: {
       presetId: preset.presetId,
       presetVersion: preset.version,
@@ -240,6 +324,7 @@ export function composePreset(
         systemPrompt,
         model,
         mcp,
+        plugins,
       }),
     },
   };

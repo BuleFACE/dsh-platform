@@ -46,9 +46,9 @@ function org(over: Partial<OrgConfig> = {}): OrgConfig {
 }
 
 describe('composePreset 合成结果形状（B29-I27）', () => {
-  it('顶层严格只有 systemPrompt / model / mcp（**不含 agentPreset**）', () => {
+  it('顶层严格只有 systemPrompt / model / mcp / plugins（**不含 agentPreset**）', () => {
     const out = composePreset({ preset: preset(), org: org() });
-    expect(Object.keys(out).sort()).toEqual(['mcp', 'meta', 'model', 'systemPrompt']);
+    expect(Object.keys(out).sort()).toEqual(['mcp', 'meta', 'model', 'plugins', 'systemPrompt']);
     expect(out).not.toHaveProperty('agentPreset');
     expect(JSON.stringify(out)).not.toContain('agentPreset');
   });
@@ -103,6 +103,45 @@ describe('composePreset 合成结果形状（B29-I27）', () => {
     expect(out.mcp).toEqual([]);
   });
 
+  it('plugins 透传：顺序保持声明顺序，name/package/config 原样归一', () => {
+    const out = composePreset({
+      preset: preset({
+        manifest: {
+          model: 'm',
+          plugins: [
+            { name: 'memory', package: '@dsh/plugin-memory', config: { window: 20 } },
+            { name: 'notify', package: '@dsh/plugin-notify', config: { channel: 'mail' } },
+          ],
+        },
+      }),
+      org: org(),
+    });
+    expect(out.plugins).toEqual([
+      { name: 'memory', package: '@dsh/plugin-memory', config: { window: 20 } },
+      { name: 'notify', package: '@dsh/plugin-notify', config: { channel: 'mail' } },
+    ]);
+  });
+
+  it('plugins 缺省（未声明）→ 空数组', () => {
+    const out = composePreset({ preset: preset({ manifest: { model: 'm' } }), org: org() });
+    expect(out.plugins).toEqual([]);
+  });
+
+  it('插件配置敏感字段允许 ${VAR} 变量引用，非敏感配置原样保留', () => {
+    const out = composePreset({
+      preset: preset({
+        manifest: {
+          model: 'm',
+          plugins: [
+            { name: 'kb', package: '@dsh/plugin-kb', config: { apiKey: '${KB_API_KEY}', endpoint: 'https://kb.local' } },
+          ],
+        },
+      }),
+      org: org(),
+    });
+    expect(out.plugins?.[0]?.config).toEqual({ apiKey: '${KB_API_KEY}', endpoint: 'https://kb.local' });
+  });
+
   it('meta 带 presetId / presetVersion / orgId / digest，且顶层不含 version 之类散字段', () => {
     const out = composePreset({ preset: preset(), org: org() });
     expect(out.meta).toMatchObject({ presetId: preset().presetId, presetVersion: 3, orgId: 'org-1' });
@@ -153,8 +192,30 @@ describe('composePreset 守卫（B29-I27）', () => {
     }
   });
 
-  it('manifest 不是对象（数组/字符串）→ bad-manifest', () => {
-    for (const manifest of [null, 'x', []] as unknown as Record<string, unknown>[]) {
+  it('plugins 非法：明文 apiKey/secret/token 被拒；形状非法各归其错', () => {
+    const cases: Array<[Record<string, unknown>, string]> = [
+      [{ model: 'm', plugins: [{ name: 'kb', package: 'p', config: { apiKey: 'sk-abc123' } }] }, 'bad-plugin'],
+      [{ model: 'm', plugins: [{ name: 'kb', package: 'p', config: { token: 'plain-token' } }] }, 'bad-plugin'],
+      [{ model: 'm', plugins: [{ name: 'kb', package: 'p', config: { nested: { secret: 'plain' } } }] }, 'bad-plugin'],
+      [{ model: 'm', plugins: 'nope' }, 'bad-manifest'],
+      [{ model: 'm', plugins: [42] }, 'bad-plugin'],
+      [{ model: 'm', plugins: [{ package: 'p' }] }, 'bad-plugin'],
+      [{ model: 'm', plugins: [{ name: '', package: 'p' }] }, 'bad-plugin'],
+      [{ model: 'm', plugins: [{ name: 'x', package: '' }] }, 'bad-plugin'],
+      [{ model: 'm', plugins: [{ name: 'x', package: 'p', config: [] }] }, 'bad-plugin'],
+      [{ model: 'm', plugins: [{ name: 'x', package: 'p' }, { name: 'x', package: 'q' }] }, 'bad-plugin'],
+    ];
+    for (const [manifest, code] of cases) {
+      try {
+        composePreset({ preset: preset({ manifest }), org: org() });
+        throw new Error(`应当抛错：${JSON.stringify(manifest)}`);
+      } catch (error) {
+        expect((error as PresetComposeError).code, JSON.stringify(manifest)).toBe(code);
+      }
+    }
+  });
+
+  it('manifest 不是对象（数组/字符串）→ bad-manifest', () => {    for (const manifest of [null, 'x', []] as unknown as Record<string, unknown>[]) {
       try {
         composePreset({ preset: preset({ manifest }), org: org() });
         throw new Error('应当抛错');
@@ -182,6 +243,13 @@ describe('composePreset 确定性（digest）', () => {
       org: org(),
     });
     expect(otherPrompt.meta.digest).not.toBe(a.meta.digest);
+
+    const withPlugins = composePreset({
+      preset: preset({ manifest: { model: 'm', plugins: [{ name: 'x', package: 'p', config: { a: 1 } }] } }),
+      org: org(),
+    });
+    const withoutPlugins = composePreset({ preset: preset({ manifest: { model: 'm' } }), org: org() });
+    expect(withPlugins.meta.digest).not.toBe(withoutPlugins.meta.digest);
   });
 
   it('组织 responsibilities 为空时组织段只留组织名；两者都空则不出组织段', () => {
