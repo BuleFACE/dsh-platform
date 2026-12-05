@@ -10,7 +10,7 @@
  *   1. **幂等三态**：`created`（不存在→建）/ `unchanged`（一致→跳过）/ `updated`（漂移→对齐），
  *      与 I30 的 `ensureOrgEventsStream` 语义一致；update 是「先合并再整体替换」，不丢既有多余字段。
  *   2. **只对齐声明的字段**：subjects / retention / storage / discard / max_bytes（会话流），
- *      外加 max_age / duplicate_window / num_replicas（组织事件流）。其余字段一律不动。
+ *      外加 max_age / duplicate_window / num_replicas / allow_msg_ttl（组织事件流）。其余字段一律不动。
  *   3. **失败大声退出**：连不上（重试 30 次×2s）或建/改失败 → `process.exit(1)`，让 initContainer 卡住 Pod
  *      —— 流没建好就起业务进程，只会把「静默丢事件」带到运行期。
  *
@@ -86,6 +86,9 @@ export function desiredStreams(config) {
       max_age: ORG_MAX_AGE_NS,
       duplicate_window: ORG_DUPLICATE_WINDOW_NS,
       num_replicas: 1,
+      // 流级 per-message TTL 开关（服务端 ≥2.11）；现场已 update 为 true，漂移检测必须认这个字段，
+      // 否则现场 true、脚本仍判漂移 → 每轮 initContainer 无脑 update 重建。
+      allow_msg_ttl: true,
     });
   }
   return streams;
@@ -104,7 +107,7 @@ function sameSubjects(actual, desired) {
 export function diffStream(actual, desired) {
   const drifted = [];
   if (!sameSubjects(actual?.config?.subjects, desired.subjects)) drifted.push('subjects');
-  for (const field of ['retention', 'storage', 'discard', 'max_bytes', 'max_age', 'duplicate_window', 'num_replicas']) {
+  for (const field of ['retention', 'storage', 'discard', 'max_bytes', 'max_age', 'duplicate_window', 'num_replicas', 'allow_msg_ttl']) {
     if (desired[field] === undefined) continue;
     if (actual?.config?.[field] !== desired[field]) drifted.push(field);
   }

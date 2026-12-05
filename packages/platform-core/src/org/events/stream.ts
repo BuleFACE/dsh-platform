@@ -11,7 +11,9 @@
  *     丢老的比让管家写不进去好）；
  *   - `max_age` 7 天：演示与排障窗口够用；KV/CQRS 的真相源是 PG，NATS 只承载「事件流」；
  *   - `storage: file` + `num_replicas: 1`：dsh23 是单节点 k3s，给 3 副本只会一直 pending；
- *   - `duplicate_window` 2 分钟：配合 I29 的 `idempotency_key`（`Nats-Msg-Id`）去重。
+ *   - `duplicate_window` 2 分钟：配合 I29 的 `idempotency_key`（`Nats-Msg-Id`）去重；
+ *   - `allow_msg_ttl: true`：打开流级 per-message TTL 开关（服务端 ≥2.11），消息可各自带 TTL，
+ *     不带 TTL 的消息仍按 `max_age` 等流级策略保留。
  *
  * 幂等三态：不存在 → 建；存在且配置一致 → 什么都不做；存在但漂移（max_age / max_bytes / subjects /
  * discard / storage / replicas）→ `update`。**只对齐本条关心的字段**，其余字段（如 `allow_rollup_hdrs`）
@@ -42,8 +44,12 @@ export const ORG_EVENTS_REPLICAS = 1;
 /**
  * 目标配置：只声明本条关心的字段（`StreamConfig` 里另有 12 个 nats 侧必填项，
  * 它们由服务端默认值兜底，不在这里编造）。
+ *
+ * `allow_msg_ttl` 是服务端 ≥2.11 的流级开关；nats 2.29.3 客户端类型尚未声明该字段，
+ * 这里在交叉类型里显式补一个可选布尔位，避免对象字面量被 TS 当成未知属性拒掉。
  */
-export type OrgEventsStreamConfig = Pick<StreamConfig, 'name' | 'subjects'> & Partial<StreamConfig>;
+export type OrgEventsStreamConfig = Pick<StreamConfig, 'name' | 'subjects'> &
+  Partial<StreamConfig> & { allow_msg_ttl?: boolean };
 
 /** 目标配置（唯一的真相；`mergeStreamConfig` 只做「带进已有配置」的合并）。 */
 export function buildOrgEventsStreamConfig(): OrgEventsStreamConfig {
@@ -57,6 +63,7 @@ export function buildOrgEventsStreamConfig(): OrgEventsStreamConfig {
     max_age: ORG_EVENTS_MAX_AGE_MS * NANOS_PER_MS,
     max_bytes: ORG_EVENTS_MAX_BYTES,
     duplicate_window: ORG_EVENTS_DUPLICATE_WINDOW_MS * NANOS_PER_MS,
+    allow_msg_ttl: true,
   };
 }
 
@@ -93,7 +100,7 @@ export interface EnsureOrgEventsOptions {
 }
 
 /** 本条关心的对齐字段。其它字段一律保留服务端现值。 */
-const DRIFT_FIELDS = ['subjects', 'retention', 'discard', 'storage', 'num_replicas', 'max_age', 'max_bytes', 'duplicate_window'] as const;
+const DRIFT_FIELDS = ['subjects', 'retention', 'discard', 'storage', 'num_replicas', 'max_age', 'max_bytes', 'duplicate_window', 'allow_msg_ttl'] as const;
 
 function normSubjects(subjects: string[] | undefined): string[] {
   return [...(subjects ?? [])].sort();

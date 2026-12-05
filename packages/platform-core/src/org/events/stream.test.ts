@@ -6,6 +6,7 @@ import {
   ensureOrgEventsStream,
   mergeStreamConfig,
   NANOS_PER_MS,
+  ORG_EVENTS_DUPLICATE_WINDOW_MS,
   ORG_EVENTS_MAX_AGE_MS,
   ORG_EVENTS_MAX_BYTES,
   ORG_EVENTS_STREAM,
@@ -74,6 +75,7 @@ describe('ORG_EVENTS 目标配置（B29-I30）', () => {
     expect(ORG_EVENTS_MAX_AGE_MS).toBe(604_800_000);
     expect(cfg.max_bytes).toBe(ORG_EVENTS_MAX_BYTES);
     expect(cfg.duplicate_window).toBe(2 * 60 * 1000 * NANOS_PER_MS);
+    expect(cfg.allow_msg_ttl).toBe(true);
   });
 });
 
@@ -110,6 +112,36 @@ describe('ensureOrgEventsStream：建流与对齐（B29-I30）', () => {
       allow_rollup_hdrs: true,
       name: 'ORG_EVENTS',
     });
+  });
+
+  it('缺 allow_msg_ttl（老流未开 per-message TTL）→ updated，漂移单列 allow_msg_ttl，合并后补齐', async () => {
+    // 老服务端 / 老建流路径回包里不带这个字段（等价 false），目标配置要求 true。
+    const existingWithoutTtl = {
+      name: 'ORG_EVENTS',
+      subjects: ['dsh.org.>'],
+      retention: 'limits',
+      discard: 'old',
+      storage: 'file',
+      num_replicas: 1,
+      max_age: ORG_EVENTS_MAX_AGE_MS * NANOS_PER_MS,
+      max_bytes: ORG_EVENTS_MAX_BYTES,
+      duplicate_window: ORG_EVENTS_DUPLICATE_WINDOW_MS * NANOS_PER_MS,
+    } as StreamConfig;
+    const manager = fakeManager(existingWithoutTtl);
+    const result = await ensureOrgEventsStream({ jetstreamManager: async () => manager as never }, { manager: async () => manager });
+
+    expect(result.action).toBe('updated');
+    expect(result.drifted).toEqual(['allow_msg_ttl']);
+    expect(manager.lastUpdated).toMatchObject({ allow_msg_ttl: true });
+  });
+
+  it('allow_msg_ttl 已为 true → 不算漂移，unchanged 不 update', async () => {
+    const manager = fakeManager(desired());
+    const result = await ensureOrgEventsStream({ jetstreamManager: async () => manager as never }, { manager: async () => manager });
+
+    expect(result.action).toBe('unchanged');
+    expect(result.drifted).toEqual([]);
+    expect(manager.calls).toEqual(['info:ORG_EVENTS']);
   });
 
   it('subjects / discard / replicas 同时漂移 → 全部列出', async () => {
