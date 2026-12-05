@@ -72,24 +72,43 @@ function fail(message) {
 async function applyDdl(client) {
   let files;
   try {
-    files = (await readdir(SQL_DIR)).filter((name) => name.endsWith('.sql')).sort();
+    files = await collectSql(SQL_DIR);
   } catch (error) {
     fail(`读不到 ${SQL_DIR}：${String(error)}`);
     return;
   }
   if (files.length === 0) fail(`${SQL_DIR} 里没有 .sql（挂载丢了？）`);
-  for (const name of files) {
-    const sql = await readFile(path.join(SQL_DIR, name), 'utf8');
+  for (const relative of files) {
+    const sql = await readFile(path.join(SQL_DIR, relative), 'utf8');
     await client.query(sql);
-    log(`DDL 已应用：${name}`);
+    log(`DDL 已应用：${relative}`);
   }
 }
 
+/** 递归收 `*.sql`（跳过 `*.down.sql`），按相对路径排序——目录挂载也照这个口径走。 */
+async function collectSql(root) {
+  const out = [];
+  async function walk(dir, prefix) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        await walk(path.join(dir, entry.name), rel);
+      } else if (entry.name.endsWith('.sql') && !entry.name.endsWith('.down.sql')) {
+        out.push(rel);
+      }
+    }
+  }
+  await walk(root, '');
+  return out.sort();
+}
+
 async function seed(client) {
-  // 组织（幂等）：存在就只补 name，不动 members 之外的人工改动
+  // 组织（幂等）：存在就跳过。`$2` 显式 `::text`——`jsonb_build_object` 的参数没有列类型可推导，
+  // 不转型 PG 会报 `could not determine data type of parameter $2`（I17 首轮真机实测）。
   await client.query(
     `INSERT INTO org_config (org_id, name, members)
-     VALUES ($1, $1, jsonb_build_array(jsonb_build_object('uid', $2, 'role', 'owner')))
+     VALUES ($1, $1::text, jsonb_build_array(jsonb_build_object('uid', $2::text, 'role', 'owner')))
      ON CONFLICT (org_id) DO NOTHING`,
     [ORG_ID, CLIENT_ID],
   );

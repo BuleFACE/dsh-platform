@@ -132,15 +132,12 @@ services:
       BOOTSTRAP_DISPLAY_NAME: ${BOOTSTRAP_DISPLAY_NAME:-b30-e2e 服务主体}
     entrypoint: ["node", "/bootstrap/seed.mjs"]
     volumes:
+      # 整个迁移目录只读挂入（**不逐文件挂**：只读父目录下 docker 无法建逐文件挂载点）；
+      # seed.mjs 递归收 `*.sql` 并按相对路径排序，跳过 `*.down.sql`。
       - ./bootstrap:/bootstrap:ro
-      - ../../packages/platform-core/src/identity/migrations/001_identity.up.sql:/bootstrap/sql/10-identity.sql:ro
-      - ../../packages/platform-core/src/org/migrations/001_org_config.sql:/bootstrap/sql/20-org-config.sql:ro
-      - ../../packages/platform-core/src/org/migrations/002_preset.sql:/bootstrap/sql/21-preset.sql:ro
-      - ../../packages/platform-core/src/org/migrations/003_task.sql:/bootstrap/sql/22-task.sql:ro
-      - ../../packages/platform-core/src/org/migrations/004_schedule.sql:/bootstrap/sql/23-schedule.sql:ro
-      - ../../packages/platform-core/src/session/migrations/001_session_binding.up.sql:/bootstrap/sql/30-session-binding.sql:ro
-      - ../../packages/platform-core/src/session/migrations/002_org_membership.up.sql:/bootstrap/sql/31-org-membership.sql:ro
-      - ../../packages/platform-core/src/session/migrations/003_session_binding_principal.up.sql:/bootstrap/sql/32-session-binding-principal.sql:ro
+      - ../../packages/platform-core/src/identity/migrations:/bootstrap/sql/10-identity:ro
+      - ../../packages/platform-core/src/org/migrations:/bootstrap/sql/20-org:ro
+      - ../../packages/platform-core/src/session/migrations:/bootstrap/sql/30-session:ro
 
   # ── engine-bridge（薄网关 = base 的 SDK 宿主）────────────────────────────────
   engine-bridge:
