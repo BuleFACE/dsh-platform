@@ -408,7 +408,9 @@ export class AgentController {
         responsibleId: subject.uid,
         ...(body.presetId === null ? {} : { presetId: body.presetId }),
       });
-      return jsonResponse(201, toAgentView(created));
+      // B30-I24：201 回带 `presetId`（未绑定为 `null`），与 GET 详情同一字段口径；
+      // 列表项视图仍只用 `toAgentView`（不带 presetId）。
+      return jsonResponse(201, { ...toAgentView(created), presetId: created.presetId });
     } catch (error) {
       if (error instanceof IdentityConflictError) {
         return agentError(409, 'CONFLICT', 'agent 已存在', { orgId: targetOrgId, name: body.name });

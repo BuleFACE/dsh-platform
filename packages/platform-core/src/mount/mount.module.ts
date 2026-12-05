@@ -30,6 +30,10 @@ import {
   type MountHttpResult,
   type MountRuntime,
 } from './mount.runtime.js';
+import {
+  FACADE_AGENT_QUERY,
+  type FacadeAgentQuery,
+} from '../facade/facade.controller.js';
 import { InternalPresetController } from './internal-preset.controller.js';
 import { matchMountRoute } from './route-table.js';
 
@@ -165,10 +169,26 @@ export class MountBootstrap implements OnModuleInit {
   controllers: [InternalPresetController],
   providers: [
     { provide: MOUNT_RUNTIME, useFactory: (): MountRuntime => createMountRuntime() },
+    // B30-I24：门面 agentId → presetId 解析端口，复用 MOUNT_RUNTIME 那份 identity 仓储；
+    // 休眠（无 PG）时提供 `undefined`，门面按无预设降级。
+    {
+      provide: FACADE_AGENT_QUERY,
+      useFactory: (runtime: MountRuntime): FacadeAgentQuery | undefined => {
+        const repository = runtime.agentRepository;
+        if (repository === undefined) return undefined;
+        return {
+          getAgentPreset: async (agentId: string) => {
+            const agent = await repository.getAgent(agentId);
+            return agent === null ? null : { presetId: agent.presetId };
+          },
+        };
+      },
+      inject: [MOUNT_RUNTIME],
+    },
     MountHttpMiddleware,
     MountBootstrap,
   ],
-  exports: [MOUNT_RUNTIME],
+  exports: [MOUNT_RUNTIME, FACADE_AGENT_QUERY],
 })
 export class MountModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {

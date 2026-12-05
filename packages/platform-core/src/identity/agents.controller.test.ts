@@ -72,7 +72,12 @@ function makeController(
       async createAgent(input) {
         created.push(input);
         if (options.onCreate) return options.onCreate(input);
-        return agent({ orgId: input.orgId, displayName: input.displayName, responsibleId: input.responsibleId });
+        return agent({
+          orgId: input.orgId,
+          displayName: input.displayName,
+          responsibleId: input.responsibleId,
+          presetId: input.presetId ?? null,
+        });
       },
       async listAgents(orgId, opts) {
         calls.push(`list:${orgId}:${opts?.status ?? '-'}:${String(opts?.limit ?? '-')}`);
@@ -153,8 +158,11 @@ describe('AgentController · create', () => {
     );
     expect(res.status).toBe(201);
     const body = JSON.parse(res.body) as Record<string, unknown>;
-    expect(Object.keys(body).sort()).toEqual(['agentId', 'createdAt', 'name', 'orgId', 'status'].sort());
+    expect(Object.keys(body).sort()).toEqual(
+      ['agentId', 'createdAt', 'name', 'orgId', 'presetId', 'status'].sort(),
+    );
     expect(body.status).toBe('active');
+    expect(body.presetId).toBeNull();
     expect(JSON.stringify(body)).not.toContain('会议纪要');
     expect(created[0]).toEqual({ orgId: ORG, displayName: '晨会管家', responsibleId: 'u-1234' });
   });
@@ -222,6 +230,8 @@ describe('AgentController · create', () => {
     expect(res.status).toBe(201);
     expect(seen).toEqual(['ps-1']);
     expect((created[0] as { presetId: string }).presetId).toBe('ps-1');
+    // B30-I24：201 回带绑定的 presetId（与 GET 详情同字段口径）。
+    expect((JSON.parse(res.body) as { presetId: string }).presetId).toBe('ps-1');
   });
 
   it('不带 presetId：仍能建，仓储入参不带 presetId 键', async () => {
