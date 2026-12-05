@@ -21,6 +21,7 @@ B29 的 62 条已全部合入 `batch/29`（`76ea941`），但它把 agent 的执
 | D-5 | IM 交互 | 留到 B32 | B30 / B31 不出现任何 IM 代码 |
 | D-6 | 平台须能全局改 LLM provider | 三层：全局 provider（管理员改）/ 预设只选 route 下的 model / 密钥只存变量名引用、不明文入库 | 落 B31-K02 |
 | D-7 | 网关对接 base 的方式 | **SDK 协议**（JSON-RPC，按行分帧，走 stdio）。网关是 base 进程的父进程，两者同 Pod | 落 B30-I12 / I13；headless 一次性 runner 撤出主路径 |
+| D-8 | MCP 服务挂在哪一层 | 用 dsh 原生 `mcp-client` / `mcp-manager`，不自研客户端。预设 `plugins[]` 里 package 为 `@deepseek-ai/dsh-mcp-client` 的条目，渲染进 profile patch 的 `mcp-manager.config.servers`，随进程启动固化；不写进 per-turn 合成的 patch。B29 的片段签名 / 派生令牌 / 工具交集链保留，但降级为"需要按人隔离时才启用" | 落 I09 渲染规则；与基线 BL-G05（外脑用原生 mcp-manager、不自研）一致 |
 | — | 运行时版本 | alpha.3，不再按 rc.3 写 | B30-I01 先核差异 |
 
 ---
@@ -169,7 +170,9 @@ B30 起的口径：
 
 **I09 预设渲染器（0.5）**
 - 目标：纯函数 `renderProfilePatch(preset, orgConfig, globalProviderRoutes) -> {profileName, patchYamlText}`。输出包含：agent preset 声明、`plugins[]` 对应的插件配置、model 映射到 route 下的模型名。不做任何读写盘。
-- 验收：快照测试覆盖"无插件 / 带插件 / 含密钥变量引用"三例；输出经 alpha.3 的配置校验（按 I01 回执给出的命令）通过。
+- `profileName` 必须能区分（预设 × 模型路由）：`<预设名>@<route>`，同预设不同 route 不得同名（I01 裁决：一进程一组合）。
+- `plugins[]` 分两类渲染：① `package` 为 `@deepseek-ai/dsh-mcp-client` 的条目（D-8），渲染进 profile patch 的 `mcp-manager.config.servers.<name>` 段，字段取 `transport / url / headers / toolCallTimeoutMs / failOnStartupError`，`headers` 支持但演示期留空；② 其余插件渲染为独立插件行（`- id / name / config`）。
+- 验收：快照测试覆盖"无插件 / 带插件 / 含密钥变量引用 / 带一个 mcp 条目"四例；带 mcp 条目时断言输出落在 `mcp-manager.servers` 段而非顶层插件行；同预设两个 route 的 `profileName` 不同名；输出经 alpha.3 的配置校验（按 I01 回执给出的命令）通过。
 
 **I10 插件配置落盘与生效（0.5）**
 - 目标：`ProfileStore`：把 I09 的渲染结果增量写到该预设的 `cordis.patch.yml`（保留文件里已有、本次未涉及的内容），记录版本；`plugin set` 之后按 I01 回执的结论选择"重启该进程"或"热生效"。
@@ -221,7 +224,7 @@ B30 起的口径：
 
 ## 6. 遗留项（不属 B30 / B31，需另行裁定）
 
-- `issue/29-I63`（`09030d5`，dsh23 部署 PG16 并注入连接串）在本地存在，未合入 `batch/29`，台账无登记。
+- `issue/29-I63`（`09030d5`，dsh23 部署 PG16 并注入连接串）：**已裁定补合**——以 `batch/29` 为 base 补 PR，登记进 B29 台账；若 `batch/29` 已并入 `main`，同一 PR 再向 `main` 补一次，确保重建测试环境时可复现。
 - 契约 `b29-api-v1.md` 的 B4 `event emit` 应写 `200|201`，未改。
 - `wt-top` 的文档提交未 push。
 - B29 四项真机门（管家会话 allocate/reap、portal `/api/user`、NATS 建流容量、arm64 前置）未跑；其中 arm64 前置与 B30-I01 第 ⑥ 问合并处理。
@@ -249,6 +252,8 @@ B30 起的口径：
 7. 测试镜像走云端构建并推到 `-test` 仓库名，会占用阿里云镜像仓库额度与存储；每批只保留当批的测试 tag，上一批的在批次收口时清理。
 8. `build.yml` 目前只出 amd64。生产是鲲鹏 ARM64，arm64 镜像怎么出（云端跨架构构建，或内网 ARM64 机器构建）在 B31-K03 定，B30 不处理。
 9. alpha.3 的 dsh 可执行包能否在构建期从公开包源装到，尚未核实；装不到则云端构建走不通，I02 会停下上报。
+10. `mcp-manager` 的 `failOnStartupError` 默认 false：MCP 服务地址错 / 连不上时进程照常启动、只是没有工具，表现为"agent 说它不会"，而不是报错。缓解：I15 的端到端脚本加一步 probe（列出工具数与名字）；演示上台前必须看到工具清单。
+11. MCP 服务进 profile（D-8）后，同一常驻进程内所有会话共用这一组服务，做不到按用户差异化授权。缓解：需要按人隔离时回退到 B29 的绑定链（保留未删）；B30/B31 不做。
 
 ---
 
