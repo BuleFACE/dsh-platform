@@ -2,141 +2,248 @@
 
 | 项 | 值 |
 | --- | --- |
-| 文档版本 | v1（B30 第 1 波 · I06） |
+| 文档版本 | v1（B30 · I16 端点补齐与契约冻结） |
+| 基线 | `batch/30` @ `2a5120d` |
 | 基线契约 | `docs/contracts/b29-api-v1.md`（B29 v1.1.0） |
-| 基线 commit | `76ea941`（batch/30） |
-| 适用范围 | 预设（agentPreset）manifest 的 `plugins[]` 字段、合成结果透传、密钥引用口径 |
-| 不在本条范围 | facade / 会话装配 / 引擎桥事件契约（分别归其他 issue）；`@dsh/shared` 既有契约形状本条不动 |
+| 枚举口径 | 本文件每条端点均从 `packages/platform-core` 现行代码枚举；代码未挂出的路径不写成已实现 |
+| 不在本条范围 | provider 编排、组织管理面、引擎桥内部事件契约；`@dsh/shared` 既有契约形状本条不动 |
 
-> 本文件只写 **B30 相对 B29 的增量**。B29 已定义的端点鉴权、分页、错误信封、digest 口径等，仍以 B29 契约为准，本条不重复抄录。
+## 0. 规矩（口径原文）
+
+- 只写已经实现的路径，没实现的不许写成"计划中"混进去；B31 的 provider / org 另起 v2。
+- 路径或字段一变就升 v2，不许原地改；改代码不改文档视为未完成。
+- 错误信封统一 `{error: {code, message}}`，与现有实现对齐。
+
+## 通用约定
+
+- **鉴权方案**（按端点分组见各节）：
+  - `Authorization: Bearer <平台令牌>`：用户/服务/agent 档 JWT，携带 `act`、`orgId`、`scope[]`、`epoch` claim。
+  - `Authorization: Bearer <门户 accessToken>`：仅 `POST /v1/auth/exchange` 入口使用。
+  - `X-Internal-Token`：仅 `/internal/**` 内部端点使用，不对外（本契约五组 v1 端点不涉及）。
+  - facade apiKey：`POST /v1/chat/completions` legacy 模式使用；enforce 模式改走平台令牌守卫。
+- **错误信封**：`{ "error": { "code": string, "message": string, "details"?: object } }`；HTTP 状态码与 `code` 对照见各节。不存在的路径/方法一律 `404 NOT_FOUND`（契约 v1 不定义 405）。
+- **时间格式**：出参一律毫秒精度 ISO 8601（`createdAt` / `publishedAt` 等）。
+- **分页**：`{ items, nextCursor, hasMore }`；`nextCursor` 为不透明 base64url，无下一页时为 `null`。
+- **scope 定稿 8 词**：`org:read`、`org:write`、`preset:rw`、`task:rw`、`agent:rw`、`event:write`、`session:read`、`ticker:fire`。
+- **跨组织口径**：令牌绑定了 `orgId` 的主体，访问其他组织资源一律 `403 ORG_MISMATCH`（不回 404，避免探测组织存在性）。
 
 ---
 
-## 1. 背景与语义
+## 1. 认证
 
-B29 的预设 manifest 只承载人设、模型、MCP 服务、工具、技能与限额。B30 最小集需要在预设层面声明「随预设一起固化的插件」，因此在 manifest 上新增可选字段 `plugins[]`。
+### 1.1 `POST /v1/auth/exchange`
 
-**预设是进程级常驻**（I01 裁决口径）：一个常驻 base 进程服务一个（预设 × 模型路由）组合。由此确定 `plugins[]` 的语义：
+门户访问令牌换平台用户令牌。
 
-- 插件随预设**固化进 profile**，在预设合成时一并归一进合成结果；
-- **不是会话内热挂**：会话创建之后、运行之中，不通过 `plugins[]` 动态增删插件；要改插件面，改 draft 预设并重新发布新版本。
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `POST /v1/auth/exchange` |
+| 鉴权 | `Authorization: Bearer <门户 accessToken>`（门户 HS256 JWT；校验签名、`iat` 年龄，默认上限 300s）；无请求体 |
+| 查询参数 | `?org=<orgId>`（可选）：命中多个组织时必填；形状须非空、无空白、无点号 |
+| 成功响应 | `200`：`{ "accessToken": string, "tokenType": "Bearer", "expiresIn": 3600, "orgId": string, "roles": ("owner" \| "member")[], "scope": string[] }` |
+| 错误码 | `401 UNAUTHORIZED`（缺令牌 / 无效 / 过期或签发过久 / 缺主体）；`400 INVALID_ARGUMENT`（`org` 形状非法，`details.field=org`）；`403 ORG_MISMATCH`（零命中，或指定 org 不在命中内）；`409 ORG_AMBIGUOUS`（多组织未指定 `org`，`details.candidates=string[]`）；`503 UPSTREAM_UNAVAILABLE`（组织归属查询失败 / 吊销代数不可用，fail-closed）；`500 INTERNAL`（令牌签发失败）；`404 NOT_FOUND`（路径或方法不匹配） |
+| 备注 | `roles` 仅展示、不参与鉴权；`role → scope` 映射在本端点定稿：`owner` 拿全 8 词，`member` 取日常 6 词（去掉 `org:write`、`ticker:fire`） |
 
-## 2. manifest 字段定义
+### 1.2 `POST /v1/auth/token`
 
-预设 manifest 是一个对象。B29 既有字段保持不变，B30 仅追加 `plugins[]`：
+服务凭据换服务令牌。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `POST /v1/auth/token` |
+| 鉴权 | 无 Bearer；凭请求体 `clientId` / `clientSecret` 校验（scrypt + 常量时间比较；失败不区分"主体不存在"与"凭据错"） |
+| 请求体 | `{ "clientId": string, "clientSecret": string, "scope"?: string[] }`；`scope` 缺省 = 不要范围；给了必须是非空字符串数组、词表内、不重复、最多 32 项 |
+| 成功响应 | `200`：`{ "accessToken": string, "tokenType": "Bearer", "expiresIn": 1800, "orgId": string, "roles": [], "scope": string[] }`（服务令牌 `roles` 恒为 `[]`） |
+| 错误码 | `400 INVALID_ARGUMENT`（body 非对象 / JSON 非法 / `clientId`、`clientSecret` 缺失或形状非法 / `scope` 形状非法，`details.field`）；`401 UNAUTHORIZED`（凭据无效，不回显 `clientId`）；`403 TOKEN_SCOPE_MISMATCH`（请求 scope 超出该 client 白名单，`details.beyond` / `details.allowed`；不静默裁剪）；`503 UPSTREAM_UNAVAILABLE`（凭据校验不可用 / 吊销代数不可用）；`500 INTERNAL`（签发失败）；`404 NOT_FOUND` |
+
+---
+
+## 2. 服务账号
+
+### 2.1 `POST /v1/agents`
+
+注册服务账号。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `POST /v1/agents` |
+| 鉴权 | `Bearer` 平台令牌；scope `agent:rw` |
+| 请求体 | `{ "name": string(≤64), "orgId"?: string \| null, "description"?: string(≤500) }`；`orgId` 缺省落到令牌绑定组织；`description` 校验后不落库。客户端附带的 `responsibleId`、`presetId` 入口不采信、不落库（差异登记附录 B） |
+| 成功响应 | `201`：`{ "agentId": string, "name": string, "orgId": string, "status": "active", "createdAt": string }` |
+| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（body / `name` / `orgId` / `description` 形状，或令牌未绑组织且未传 `orgId`）；`409 CONFLICT`（同组织同名已存在）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
+
+### 2.2 `GET /v1/agents`
+
+按组织列出服务账号（游标分页）。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `GET /v1/agents` |
+| 鉴权 | `Bearer` 平台令牌；scope `agent:rw` |
+| 查询参数 | `orgId`（必填）；`status?` = `active` \| `suspended` \| `retired`；`limit?`（默认 50，上限 200，越界截断）；`cursor?` |
+| 成功响应 | `200`：`{ "items": AgentView[], "nextCursor": string \| null, "hasMore": boolean, "truncated"?: boolean }`；`AgentView = { "agentId": string, "name": string, "orgId": string, "status": AgentStatus, "createdAt": string }` |
+| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（`orgId` / `status` / `cursor` 非法）；`400 INVALID_LIMIT`（`limit` 非正整数）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
+
+### 2.3 `GET /v1/agents/:id`（I16 新增）
+
+服务账号详情。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `GET /v1/agents/:agentId`（仅单段；多级段 / 兄弟路径 `404 NOT_FOUND`） |
+| 鉴权 | `Bearer` 平台令牌；scope `agent:rw`；跨组织 `403 ORG_MISMATCH` |
+| 请求体 | 无 |
+| 成功响应 | `200`：`{ "agentId": string, "name": string, "orgId": string, "responsibleId": string, "status": AgentStatus, "createdAt": string }`。字段名对齐 I07 `dsh agent show` 与 I08 `AgentsClient.get` 既有解析 |
+| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（`agentId` 为空）；`404 AGENT_NOT_FOUND`；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND`（路径形状不匹配） |
+| 备注 | 详情视图比列表项多回 `responsibleId`；`presetId` 无持久化来源（identity 仓储无绑定列），本端点不回带，客户端按缺失兜底为空（附录 B） |
+
+---
+
+## 3. 预设（agentPreset）
+
+### 3.1 `POST /v1/presets`
+
+新建 draft 预设。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `POST /v1/presets` |
+| 鉴权 | `Bearer` 平台令牌；scope `preset:write` |
+| 请求体 | `{ "name": string(≤64), "orgId"?: string \| null, "manifest"?: object }`；`orgId` 缺省落到令牌绑定组织；`manifest` 缺省为 `{}` |
+| 成功响应 | `201`：`{ "presetId": string, "name": string, "version": 1, "status": "draft", "digest": string, "createdAt": string }`（`digest` 服务端对规范化 manifest 算 SHA-256，客户端不得自算；响应不含 `manifest` 原文） |
+| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`403 FORBIDDEN`（用户主体创建 `orgId=null` 平台通用预设）；`400 INVALID_ARGUMENT`（body / `name` / `orgId` / `manifest` 形状）；`409 CONFLICT`（同组织同名）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
+| 备注 | HTTP 读写层对 `plugins[]` 不做形状 / 明文密钥校验；该类问题在预设合成阶段拦截（附录 A） |
+
+### 3.2 `GET /v1/presets`
+
+按组织列出预设（游标分页）；列表项不带 `manifest`。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `GET /v1/presets` |
+| 鉴权 | `Bearer` 平台令牌；scope `preset:read` |
+| 查询参数 | `orgId`（必填）；`status?` = `draft` \| `published`（缺省只看 `published`）；`limit?`（默认 50，上限 200）；`cursor?` |
+| 成功响应 | `200`：`{ "items": PresetSummary[], "nextCursor": string \| null, "hasMore": boolean }`；`PresetSummary = { "presetId": string, "name": string, "orgId": string \| null, "version": number, "status": "draft" \| "published", "digest": string, "publishedAt": string \| null, "createdAt": string }` |
+| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（`orgId` / `status` / `cursor` 非法）；`400 INVALID_LIMIT`（`limit` 非正整数）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
+
+### 3.3 `GET /v1/presets/:id`
+
+读取预设单条（含 `manifest` 原文）。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `GET /v1/presets/:presetId` |
+| 鉴权 | `Bearer` 平台令牌；scope `preset:read`；跨组织 `403 ORG_MISMATCH`；`service` 令牌不可见 `draft`（按 `404 PRESET_NOT_FOUND` 回） |
+| 请求体 | 无 |
+| 成功响应 | `200`：`{ "presetId": string, "name": string, "orgId": string \| null, "version": number, "status": "draft" \| "published", "digest": string, "publishedAt": string \| null, "createdAt": string, "manifest": object }` |
+| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`404 PRESET_NOT_FOUND`；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
+
+### 3.4 `POST /v1/presets/:id/publish`
+
+draft 发布为新版本。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `POST /v1/presets/:presetId/publish` |
+| 鉴权 | `Bearer` 平台令牌；scope `preset:write`；跨组织 `403 ORG_MISMATCH` |
+| 请求体 | 无 |
+| 成功响应 | `200`：`{ "presetId": string, "version": number, "status": "published", "digest": string, "publishedAt": string \| null }` |
+| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`404 PRESET_NOT_FOUND`；`409 PRESET_STATE_CONFLICT`（重复发布同一 draft / 状态不允许发布 / 并发改写，请重新读取）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
+
+### 3.5 `PUT /v1/presets/:id`（I16 新增）
+
+全量回写 draft 的 `manifest`（`plugin set` 落点）。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `PUT /v1/presets/:presetId` |
+| 鉴权 | `Bearer` 平台令牌；scope `preset:write`；跨组织 `403 ORG_MISMATCH` |
+| 请求体 | `{ "manifest": object }`，全量回写；只改 `manifest` 内容，`status` / `version` / `presetId` / `orgId` / `createdAt` 一律不动 |
+| 写期校验 | 复用合成期同一套 `plugins[]` 规则（附录 A）：条目形状、`name` 命名与重名、`config` 敏感字段明文密钥（含嵌套对象 / 数组）一律落库前拦截；`${VAR}`、`${credential:REF}` 占位符放行。校验错误映射到 `400 INVALID_ARGUMENT`，`details.field=manifest`，`details.reason=bad-plugin \| bad-manifest` |
+| 成功响应 | `200`：完整预设视图，形状同 §3.3（含 `manifest` 原文） |
+| 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（body / `manifest` 形状或 `plugins[]` 校验失败）；`404 PRESET_NOT_FOUND`；`409 PRESET_STATE_CONFLICT`（**`published` 预设不可改内容：请改 draft 后重新 publish 升版本**；或状态并发改写）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
+| 并发 / 冲突 | 沿用既有仓储 `updateManifest` 语义；不引入 ETag；published 守卫在打库前拒绝，拒绝后 `GET` 回读内容与版本号均不变 |
+
+---
+
+## 4. 会话（v1 公开面：本批未实现）
+
+> 本节三条在 B30 平台 v1 公开面**均未挂出**，本批不做、不补实现。内部等价路径与现状差异逐条登记如下；是否补实现由批次负责人裁决。
+
+### 4.1 `POST /v1/sessions` —— 未实现（本批不做）
+
+- 现状：平台内部会话打开走 `POST /internal/sessions`（`X-Internal-Token` 校验，不对外）；`/v1/sessions` 是平台 → 引擎桥的上游路径，不是平台对外端点。
+
+### 4.2 `POST /v1/sessions/:id/turns` —— 未实现（本批不做）
+
+- 现状：内部等价 `POST /internal/sessions/:id/turns`，响应 `application/x-ndjson`，每行一个 `EngineEvent`，`X-Internal-Token` 校验。
+
+### 4.3 `GET /v1/sessions/:id`（事件 NDJSON）—— 未实现（本批不做）
+
+- 现状：不存在裸 `GET /v1/sessions/:id`。v1 面现有会话观测子路径（非本节三条，仅作现状备注）：`GET /v1/sessions/:sid/agui/snapshot`、`GET /v1/sessions/:sid/agui/events`、`GET /v1/sessions/:sid/agui/stream`、`GET /v1/sessions/:sid/trace`、`GET /v1/sessions/:sid/bind`，以及 `POST /v1/sessions/:sid/bind`。
+
+---
+
+## 5. 对话
+
+### 5.1 `POST /v1/chat/completions`
+
+OpenAI 兼容门面入口（SSE 流式）。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `POST /v1/chat/completions`（前缀 `facade.basePath`，缺省 `/v1`） |
+| 鉴权 | legacy：`Authorization: Bearer <facade.apiKey>`；enforce：平台令牌经门面守卫判定，scope `session:read` |
+| 请求体 | `{ "model": string, "messages": ChatMessage[], "stream"?: boolean, "user"?: string, "max_tokens"?: number, "temperature"?: number, "sessionId"?: string, "metadata"?: { "agentPreset"?: string } }`。`user` 字段不采信（principal 服务端派生）；`metadata.agentPreset` 有值时按预设合成 `systemPrompt` / `model` / 插件清单下发，预设不存在或合成失败静默降级为无预设，不打断对话 |
+| 成功响应 | `200`，`content-type: text/event-stream; charset=utf-8`；逐帧 `data: {chat.completion.chunk}`，收尾 `data: [DONE]`；chunk 形状 `{ id, object:"chat.completion.chunk", created, model, choices:[{ index, delta:{ role?, content?, tool_calls? }, finish_reason }], usage? }` |
+| 错误码 | 鉴权拒绝：`401 UNAUTHORIZED`（含 `EPOCH_STALE` 令牌已吊销）；`403 FORBIDDEN_POLICY`（缺端点要求 scope，`details.missing=string[]`）。会话 / 引擎期错误不回 HTTP 错误体，写入 SSE error 帧 `{ error:{ message, type, code, retry_after? } }` 后收尾 `[DONE]`；客户端断连不补发 error 帧 |
+
+---
+
+## 附录 A. 预设 manifest 与 `plugins[]` 字段口径（沿用 I06）
+
+### A.1 manifest 字段
+
+预设 manifest 是一个对象。B29 既有字段保持不变，B30 追加 `plugins[]`：
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `systemPrompt` | string | 否 | 人设/指令文本（裁剪后原样透传） |
+| `systemPrompt` | string | 否 | 人设 / 指令文本（裁剪后原样透传） |
 | `model` | string | 否 | 模型选择标识；缺失时取部署级默认模型 |
-| `mcp[]` | array | 否 | MCP 服务清单（B29 既有，本条不动） |
+| `mcp[]` | array | 否 | MCP 服务清单（B29 既有） |
 | `tools[]` | string[] | 否 | 允许调用的工具白名单（B29 既有） |
 | `skills[]` | string[] | 否 | 技能引用清单（B29 既有） |
-| `limits{}` | object | 否 | 代次/时长/预算限额（B29 既有） |
-| `plugins[]` | array | 否 | **B30 新增**：随预设固化的插件声明清单；未声明时合成结果为空数组 |
+| `limits{}` | object | 否 | 代次 / 时长 / 预算限额（B29 既有） |
+| `plugins[]` | array | 否 | 随预设固化的插件声明清单；未声明时合成结果为空数组 |
 
-### 2.1 `plugins[]` 元素结构
-
-每个插件元素是一个对象：
+### A.2 `plugins[]` 元素结构
 
 | 字段 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
-| `name` | string | 是 | 插件在预设内的唯一名称（展示与引用键）；须匹配 `^[A-Za-z0-9][A-Za-z0-9_-]*$`；同一预设内不可重复 |
+| `name` | string | 是 | 预设内唯一名称（展示与引用键）；匹配 `^[A-Za-z0-9][A-Za-z0-9_-]*$`；同一预设内不可重复 |
 | `package` | string | 是 | 插件包名（npm 包名或本地包标识）；非空白字符串 |
-| `config` | object | 否 | 插件配置对象；缺省为 `{}`。非敏感值可为 string / number / boolean / object / array；敏感字段按 §3.2 规则处理 |
+| `config` | object | 否 | 插件配置对象；缺省 `{}`。非敏感值可为 string / number / boolean / object / array；敏感字段按 A.3 处理 |
 
-示例：
+### A.3 密钥引用规则
 
-```json
-{
-  "plugins": [
-    {
-      "name": "memory",
-      "package": "@dsh/plugin-memory",
-      "config": { "window": 20, "scope": "session" }
-    },
-    {
-      "name": "kb",
-      "package": "@dsh/plugin-kb",
-      "config": { "endpoint": "https://kb.local", "apiKey": "${KB_API_KEY}" }
-    }
-  ]
-}
-```
+- `config` 中**敏感字段**（键名命中 `/api[-_]?key|secret|token|password|passwd|credential/i`，大小写不敏感）的值**必须是变量引用占位符**；明文密钥一律拒绝。
+- 占位符形式：`${VAR}`（`VAR` 为非空标识）；兼容 `${credential:REF}`。
+- 非敏感字段（`endpoint`、`window`、`channel` 等）不做占位符约束，原样保留。
+- 扫描递归进入嵌套对象与数组元素；嵌套层敏感字段同样适用。
+- 校验位置：`POST /v1/presets` 与 `GET` 读写层只做 manifest 对象透传，插件规则在合成阶段拦截；`PUT /v1/presets/:id` 在写期落库前复用同一套规则拦截（§3.5）。
 
-## 3. 校验规则
+允许：`{ "apiKey": "${KB_API_KEY}", "endpoint": "https://kb.local" }`
+拒绝：`{ "apiKey": "sk-abc123" }`、`{ "token": "plain-token" }`、`{ "nested": { "secret": "plain" } }`。
 
-校验在预设合成（`composePreset`）阶段执行，与 `mcp[]` 的归一位置一致；HTTP 读写面仍只做 manifest 对象透传，不额外变形。
+### A.4 合成结果
 
-### 3.1 形状校验
+`ComposedPreset` 在 `{ systemPrompt, model, mcp[], meta }` 基础上追加 `plugins[]`：归一后插件清单，顺序保持声明顺序，无插件为 `[]`；`meta.digest` 规范化摘要纳入 `plugins[]`，插件清单变化必然导致 digest 变化。
 
-| 场景 | 错误码 | 说明 |
-| --- | --- | --- |
-| `plugins` 不是数组（对象/字符串/数字等） | `bad-manifest` | manifest 顶层字段类型错误 |
-| 数组元素不是对象 | `bad-plugin` | 插件条目形状非法 |
-| `name` 缺失/为空/不匹配命名正则 | `bad-plugin` | 名称非法 |
-| `package` 缺失/为空白串 | `bad-plugin` | 包名非法 |
-| `config` 存在但不是普通对象（数组/原始值） | `bad-plugin` | 配置形状非法 |
-| 同一预设内出现重复 `name` | `bad-plugin` | 插件重名 |
+## 附录 B. 实现差异与未决登记
 
-### 3.2 密钥引用规则（D-6 落地口径）
-
-- `config` 中的**敏感字段**（键名命中 `/api[-_]?key|secret|token|password|passwd|credential/i`，大小写不敏感），其值**必须是变量引用占位符**；出现明文密钥一律拒绝。
-- 占位符形式：`${VAR}`，其中 `VAR` 为非空标识；兼容既有 `${credential:REF}` 写法。
-- 非敏感字段（如 `endpoint`、`window`、`channel`）不做占位符约束，原样保留。
-- 扫描递归进入嵌套对象与数组元素；嵌套层的敏感字段同样适用上述规则。
-
-允许：
-
-```json
-{ "apiKey": "${KB_API_KEY}", "endpoint": "https://kb.local" }
-```
-
-拒绝（合成期抛 `bad-plugin`）：
-
-```json
-{ "apiKey": "sk-abc123" }
-{ "token": "plain-token" }
-{ "nested": { "secret": "plain" } }
-```
-
-> 明文令牌、密钥、口令不得出现在预设 manifest 与合成结果中；引用句柄在装载阶段由凭据解析器替换为实际值。
-
-### 3.3 合成结果
-
-合成结果 `ComposedPreset` 在 B29 既有 `{ systemPrompt, model, mcp[], meta }` 基础上追加 `plugins[]`：
-
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| `plugins` | `ComposedPlugin[]` | 归一后的插件清单，顺序保持 manifest 声明顺序；无插件时为 `[]` |
-| `plugins[].name` | string | 同 §2.1 |
-| `plugins[].package` | string | 同 §2.1 |
-| `plugins[].config` | object | 归一后的配置对象（浅拷贝，不替换其中的嵌套引用） |
-
-`meta.digest`（sha256 前 32 位）的规范化摘要**纳入 `plugins[]`**：插件清单变化必然导致 digest 变化；同一输入两次合成 digest 不变。
-
-## 4. 与 B29 契约的差异对照
-
-| 维度 | B29 v1.1.0 | B30 v1（本条） | 兼容性 |
+| # | 差异点 | 现状 | 处置口径 |
 | --- | --- | --- | --- |
-| manifest 顶层 | 自由结构对象（systemPrompt/model/mcp/tools/skills/limits） | 追加可选 `plugins[]` | 纯加字段；B29 既有字段语义不变 |
-| 合成结果形状 | `{ systemPrompt, model, mcp[], meta }` | 追加 `plugins[]` | 加字段，不改既有字段形状；`@dsh/shared` 契约形状不动 |
-| 密钥约束 | 未对插件配置作约束（无插件面） | 插件配置敏感字段只允许 `${VAR}` 引用，明文密钥拒绝 | 新增约束，仅作用于 `plugins[].config` |
-| 插件装载时机 | 无 | 随预设固化进 profile；不在会话内热挂 | 进程级预设口径（I01 裁决） |
-| HTTP 读写面 | manifest 原文透传 | 不变；`GET /v1/presets/:id` 读到的 manifest 原文自带 `plugins[]` | 端点路径、请求/响应信封、分页与鉴权均未改 |
-| 旧版本客户端 | — | 不识别 `plugins[]` 的旧版本忽略该字段，不影响既有字段解析 | 向后兼容 |
-
-## 5. 错误码补充
-
-| 错误码 | 触发位置 | 含义 |
-| --- | --- | --- |
-| `bad-manifest` | 合成期 | `plugins` 顶层不是数组（同 manifest 类型错误口径） |
-| `bad-plugin` | 合成期 | 插件条目形状非法 / 重名 / 配置含明文密钥 |
-
-其余错误码（`not-published`、`org-mismatch`、`bad-mcp`、`duplicate-mcp-server`、`model-missing` 等）沿用 B29 契约，本条不改动。
-
-## 6. 未决与边界
-
-- `plugins[].package` 的包来源解析（本地包标识 / 包注册表）由后续插件装载 issue 定义；本条只固化声明与配置校验。
-- 插件配置在装载期如何被凭据解析器注入实际值，归引擎桥与会话装配 issue，本条不展开。
-- 本条不新增数据库表结构；`plugins[]` 存于既有 `preset.manifest` JSONB 列内。
+| B-1 | 预设端点 scope 用词 | 既有代码写期判定 `preset:write`、读期判定 `preset:read`；8 词定稿词表为 `preset:rw` | 本条按代码真值记录；词表归一归后续 issue，本批不改判定 |
+| B-2 | agent ↔ preset 绑定 | `agent_identity` 表无 `presetId` 列；`POST /v1/agents` 收到的 `presetId` 不采信、不落库；`GET /v1/agents/:id` 不回带 `presetId` | I07 CLI 按 `presetId` 缺失兜底为空；绑定持久化归后续 issue |
+| B-3 | 会话 v1 公开面 | §4 三条未在平台 v1 面挂出；打开 / turn 流走 `/internal/sessions`（内部令牌） | 本批不补实现；是否对外暴露由负责人裁决 |
+| B-4 | 预设 ID 前缀 / 版本号 | 仓储 `preset_id` 前缀为 `ps_`；新建 version=1，首次发布 version=2 | 出参原样回存储值；前缀与版本语义与 B29 契约示例的偏差沿用既有记账 |
