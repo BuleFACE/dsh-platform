@@ -3,7 +3,6 @@ import { PassThrough } from 'node:stream';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parse as parseYaml } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { SdkHost, type SdkChild, type SpawnFn } from './sdk-host.js';
 import { EngineRunner, type TurnSink } from './runner.js';
@@ -167,6 +166,17 @@ function collectSink(): { lines: string[]; sink: TurnSink } {
     end: () => undefined,
   };
   return { lines, sink };
+}
+
+/**
+ * 提取 patch 产物的有效行（去掉注释 / 空行 / 行尾空白，保留缩进）。
+ * 不依赖第三方 YAML 解析：用行级缩进与顶层 `- ` 结构做等价断言。
+ */
+function patchProductLines(text: string): string[] {
+  return text
+    .split('\n')
+    .map((line) => line.replace(/\s+$/, ''))
+    .filter((line) => line.trim() !== '' && !line.trimStart().startsWith('#'));
 }
 
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
@@ -415,7 +425,7 @@ describe('B30-I18-rework 预设 → patch 单向渲染', () => {
     return argv as string[];
   }
 
-  it('预设存在 → 产物文件真实生成、绝对路径进 --patch、YAML 可解析；argv 无 --preset', async () => {
+  it('预设存在 → 产物文件真实生成、绝对路径进 --patch、行结构符合预期；argv 无 --preset', async () => {
     const harness = makeHarness();
     const { runner, host } = harness;
     const a = runner.openSession({ sessionId: 'session-i18', agentPreset: 'ps_demo' });
@@ -431,8 +441,20 @@ describe('B30-I18-rework 预设 → patch 单向渲染', () => {
     const patchFile = argv[patchIdx + 1] as string;
     expect(path.isAbsolute(patchFile)).toBe(true);
     expect(fs.existsSync(patchFile)).toBe(true);
-    const parsed = parseYaml(fs.readFileSync(patchFile, 'utf8'));
-    expect(Array.isArray(parsed)).toBe(true);
+    const lines = patchProductLines(fs.readFileSync(patchFile, 'utf8'));
+    // 顶层条目只有注册表启用覆盖行；空插件清单不产出 `- insert:` 块
+    expect(lines[0]).toBe('- id: "agent-preset-registry"');
+    expect(lines[1]).toBe('  disabled: false');
+    expect(lines.some((line) => line.startsWith('- insert:'))).toBe(false);
+    // 不回写预设声明行 / 默认模型选择行
+    expect(lines.some((line) => line.includes('agent-default-model'))).toBe(false);
+    expect(lines.some((line) => line.includes('dsh-agent-preset'))).toBe(false);
+    expect(lines.some((line) => /^- id: "preset-/.test(line))).toBe(false);
+    // 行缩进层级合法：顶层 `- ` 条目之外，子行必须缩进
+    for (const line of lines) {
+      if (line.startsWith('- ')) continue;
+      expect(line.startsWith('  ')).toBe(true);
+    }
     // 池键 preset 段保留：进程分组事实不变，预设 id 不参与 profile 槽
     expect(host.get({ profile: 'headless', preset: 'ps_demo', modelRoute: 'route-x' })).toBeDefined();
     expect(host.get({ profile: 'ps_demo', modelRoute: 'route-x' })).toBeUndefined();
@@ -464,7 +486,16 @@ describe('B30-I18-rework 预设 → patch 单向渲染', () => {
     expect(text).toContain('serverName: "docs-mcp"');
     expect(text).not.toContain('mcp-manager');
     expect(text).not.toContain('servers:');
-    expect(Array.isArray(parseYaml(text))).toBe(true);
+    const lines = patchProductLines(text);
+    // 注册表覆盖行在 `- insert:` 块之前
+    expect(lines[0]).toBe('- id: "agent-preset-registry"');
+    const insertIdx = lines.findIndex((line) => line === '- insert:');
+    expect(insertIdx).toBeGreaterThanOrEqual(0);
+    // insert 子行缩进层级：`    - id:` / `      name:` / `      config:` / `        serverName:`
+    expect(lines[insertIdx + 1]).toBe('    - id: "mcp-docs-mcp"');
+    expect(lines[insertIdx + 2]).toBe('      name: "@deepseek-ai/dsh-mcp-client"');
+    expect(lines[insertIdx + 3]).toBe('      config:');
+    expect(lines[insertIdx + 4]).toBe('        serverName: "docs-mcp"');
   });
 
   it('会话不带预设 → 不产生 --patch，也无 --preset，--profile 为 SDK profile（sdk）', async () => {
