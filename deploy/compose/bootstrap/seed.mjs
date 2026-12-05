@@ -53,7 +53,7 @@ const scrypt = promisify(scryptCb);
 
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keylen: 32 };
 
-const SQL_DIR = '/bootstrap/sql';
+const SQL_DIR = process.env.BOOTSTRAP_SQL_DIR || '/sql';
 const ORG_ID = (process.env.BOOTSTRAP_ORG || 'org-a').trim();
 const CLIENT_ID = (process.env.BOOTSTRAP_CLIENT_ID || 'svc-e2e').trim();
 const CLIENT_SECRET = process.env.BOOTSTRAP_CLIENT_SECRET || '';

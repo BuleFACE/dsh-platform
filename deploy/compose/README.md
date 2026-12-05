@@ -86,8 +86,12 @@ docker compose down -v      # 停栈并删数据卷（联调重置用）
 - **B30-I17 起 `dsh-runtime` 有明确形态**：卷空则从镜像内 `/usr/local/lib/node_modules/@deepseek-ai/dsh`
   幂等 `cp -a` 到 `/app/runtime/dsh`，填完 `sleep infinity` 常驻（供给容器）；卷非空跳过拷贝。
   填完仍缺 `lib/profile-boot.js` 就非零退出，**不静默常驻**。镜像本身未改（I02 产物不动）。
-- **B30-I17 起补 `bootstrap` 一次性服务**：按序执行仓内既有 `.sql`（只读挂载，不复制 DDL）+ 幂等种一个
-  服务主体（凭据只存 scrypt 哈希）。最小集此前**没有建表步骤**，平台端点一打库就 503。
+- **B30-I17 起 `engine-bridge` 的引擎命令改为 `DSH_BIN=node` + `DSH_BIN_ARGS=/app/runtime/dsh/lib/bin.js`**：
+  桥容器里没有 `dsh` 可执行文件（闭包只在 `runtime-bundle` 卷里，入口是 `package.json` 的
+  `bin.dsh = lib/bin.js`）。此前 `DSH_BIN=dsh` 直接 spawn ENOENT → turn 恒 `INITIALIZE_FAILED`。
+- **B30-I17 起补 `bootstrap` 一次性服务**：SQL 目录挂到 `/sql/*`（`/bootstrap` 是只读绑定，嵌套挂载点建不出来），
+  按相对路径递归执行既有 `.sql`（跳过 `.down.sql`）+ 幂等种一个服务主体（凭据只存 scrypt 哈希）。
+  最小集此前**没有建表步骤**，平台端点一打库就 503。
 - 单机编排中 engine-bridge 走 `DSH__ENGINE__RESOLVER=static` 直连桥地址，不经调度器；调度器（warmpool）不在本最小集内。
 - NATS JetStream 流（`DSH_SESSIONS` / `ORG_EVENTS`）的初始化脚本在 k8s 侧由 init 容器承担；compose 形态下的流初始化方式待 I15 端到端验收脚本一并补齐。
 - `initdb/01-create-databases.sql` 只在**空数据目录**首启执行；已有卷不会重跑——所以建表放在每次 `up` 都会跑的

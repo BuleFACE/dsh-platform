@@ -126,18 +126,20 @@ services:
         condition: service_healthy
     environment:
       DSH__SESSION__PG__URL: ${DSH__SESSION__PG__URL}
+      BOOTSTRAP_SQL_DIR: "/sql"
       BOOTSTRAP_ORG: ${BOOTSTRAP_ORG:-org-a}
       BOOTSTRAP_CLIENT_ID: ${BOOTSTRAP_CLIENT_ID:-svc-e2e}
       BOOTSTRAP_CLIENT_SECRET: ${BOOTSTRAP_CLIENT_SECRET}
       BOOTSTRAP_DISPLAY_NAME: ${BOOTSTRAP_DISPLAY_NAME:-b30-e2e 服务主体}
     entrypoint: ["node", "/bootstrap/seed.mjs"]
     volumes:
-      # 整个迁移目录只读挂入（**不逐文件挂**：只读父目录下 docker 无法建逐文件挂载点）；
-      # seed.mjs 递归收 `*.sql` 并按相对路径排序，跳过 `*.down.sql`。
+      # 脚本目录与 SQL 目录**分开挂**：`/bootstrap` 是只读绑定，runc 在只读父层里建不出
+      # 子挂载点父目录（实测 `mkdirat .../merged/bootstrap/sql: read-only file system`），
+      # 所以 SQL 挂到 `/sql/*`（父 `/sql` 在镜像可写层里由 docker 建）。
       - ./bootstrap:/bootstrap:ro
-      - ../../packages/platform-core/src/identity/migrations:/bootstrap/sql/10-identity:ro
-      - ../../packages/platform-core/src/org/migrations:/bootstrap/sql/20-org:ro
-      - ../../packages/platform-core/src/session/migrations:/bootstrap/sql/30-session:ro
+      - ../../packages/platform-core/src/identity/migrations:/sql/10-identity:ro
+      - ../../packages/platform-core/src/org/migrations:/sql/20-org:ro
+      - ../../packages/platform-core/src/session/migrations:/sql/30-session:ro
 
   # ── engine-bridge（薄网关 = base 的 SDK 宿主）────────────────────────────────
   engine-bridge:
@@ -164,8 +166,13 @@ services:
       # 运行时闭包目录（共享卷，只读消费）
       DSH_RUNTIME_DIR: "/app/runtime/dsh"
       # 引擎可执行命令与固定前缀参数（命令名 / argv 由桥配置契约解析）
-      DSH_BIN: ${DSH_BIN:-dsh}
-      DSH_BIN_ARGS: ${DSH_BIN_ARGS:-}
+      # B30-I17：bridge 容器里**没有** `dsh` 可执行文件（闭包只在 `runtime-bundle` 卷里，
+      # `package.json` 的 `bin.dsh = lib/bin.js`）。此前 `DSH_BIN=dsh` → spawn ENOENT →
+      # 常驻进程 registerSpawnFailure → turn 一律 INITIALIZE_FAILED/ENGINE_UNAVAILABLE
+      # （真机取证：`command -v dsh` = NO_DSH；`node /app/runtime/dsh/lib/bin.js --version`
+      # = 0.2.3-alpha.3 exit 0）。改用桥自己的 node 跑闭包入口，镜像不动。
+      DSH_BIN: ${DSH_BIN:-node}
+      DSH_BIN_ARGS: ${DSH_BIN_ARGS:-/app/runtime/dsh/lib/bin.js}
       # 预设 / profile home
       DSH_PRESET_ENABLED: "true"
       DSH_PRESET_PROFILE: ${DSH_PRESET_PROFILE:-headless}
