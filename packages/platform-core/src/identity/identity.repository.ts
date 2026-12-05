@@ -141,6 +141,8 @@ export interface AgentIdentity {
   responsibleId: string;
   status: AgentStatus;
   createdAt: string;
+  /** 绑定的预设 ID；未绑定为 `null`。B30-I19 最小绑定：1 agent : 0..1 preset，不做组织 / 权限语义。 */
+  presetId: string | null;
 }
 
 /** 对外可见的凭据视图：**不含 secret_hash**。 */
@@ -165,7 +167,7 @@ export type CredentialVerification =
 
 export const IDENTITY_REPOSITORY = 'IDENTITY_REPOSITORY';
 
-const AGENT_COLUMNS = 'agent_id, org_id, display_name, responsible_id, status, created_at';
+const AGENT_COLUMNS = 'agent_id, org_id, display_name, responsible_id, status, preset_id, created_at';
 const CREDENTIAL_COLUMNS = 'credential_id, agent_id, secret_hash, status, expires_at, created_at';
 
 function mapAgent(row: Record<string, unknown> | undefined): AgentIdentity {
@@ -178,6 +180,7 @@ function mapAgent(row: Record<string, unknown> | undefined): AgentIdentity {
     displayName: String(row.display_name),
     responsibleId: String(row.responsible_id),
     status,
+    presetId: row.preset_id === null || row.preset_id === undefined ? null : String(row.preset_id),
     createdAt: toIso(row.created_at, 'agent_identity.created_at'),
   };
 }
@@ -227,10 +230,15 @@ export class IdentityRepository {
     displayName: string;
     responsibleId: string;
     agentId?: string;
+    presetId?: string | null;
   }): Promise<AgentIdentity> {
     if (input.orgId === '') throw new Error('identity.createAgent：orgId 不能为空');
     if (input.displayName === '') throw new Error('identity.createAgent：displayName 不能为空');
     if (input.responsibleId === '') throw new Error('identity.createAgent：responsibleId 不能为空');
+    const presetId =
+      input.presetId === undefined || input.presetId === null || input.presetId.trim() === ''
+        ? null
+        : input.presetId.trim();
     let agentId = input.agentId;
     if (agentId === undefined) {
       agentId = `agt_${generateUlid()}`;
@@ -239,10 +247,10 @@ export class IdentityRepository {
     }
     try {
       const { rows } = await this.pool.query(
-        `INSERT INTO agent_identity (agent_id, org_id, display_name, responsible_id)
-         VALUES ($1, $2, $3, $4)
+        `INSERT INTO agent_identity (agent_id, org_id, display_name, responsible_id, preset_id)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING ${AGENT_COLUMNS}`,
-        [agentId, input.orgId, input.displayName, input.responsibleId],
+        [agentId, input.orgId, input.displayName, input.responsibleId, presetId],
       );
       return mapAgent(rows[0]);
     } catch (error) {

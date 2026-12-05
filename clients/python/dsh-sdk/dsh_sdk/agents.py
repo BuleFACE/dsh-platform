@@ -84,6 +84,12 @@ class Agent:
         return self._data.get("orgId")
 
     @property
+    def preset_id(self) -> str | None:
+        """绑定的预设 ID；未绑定为 `None`（B30-I19 最小绑定回读）。"""
+        value = self._data.get("presetId")
+        return None if value is None or value == "" else str(value)
+
+    @property
     def status(self) -> str:
         return str(self._data.get("status") or "")
 
@@ -192,8 +198,12 @@ class AgentsClient:
         name: str,
         org_id: str | None = None,
         description: str = "",
+        preset_id: str | None = None,
     ) -> Agent:
-        """注册 agent。`org_id=None` 时不下发 orgId，由服务端落令牌绑定组织。"""
+        """注册 agent。`org_id=None` 时不下发 orgId，由服务端落令牌绑定组织。
+
+        `preset_id` 可选：绑定既有预设；服务端校验预设存在性，不存在回 `404 PRESET_NOT_FOUND`。
+        """
         if not isinstance(name, str) or name.strip() == "":
             raise ValueError("name 必填且不能为空")
         if len(name.strip()) > 64:
@@ -203,6 +213,10 @@ class AgentsClient:
             if not str(org_id).strip():
                 raise ValueError("org_id 不能为空串（要缺省就传 None）")
             body["orgId"] = str(org_id).strip()
+        if preset_id is not None:
+            if not str(preset_id).strip():
+                raise ValueError("preset_id 不能为空串（要缺省就传 None）")
+            body["presetId"] = str(preset_id).strip()
         payload = self._json(
             self._client.request("POST", AGENTS_PATH, json_body=body)
         )

@@ -255,6 +255,35 @@ def test_register_403_is_auth_error(platform: FakePlatform, capsys: pytest.Captu
     assert "ORG_MISMATCH" in capsys.readouterr().err
 
 
+def test_create_404_preset_not_found_is_remote_missing(
+    platform: FakePlatform, capsys: pytest.CaptureFixture[str]
+):
+    """B30-I19：绑定不存在的预设 → 404 PRESET_NOT_FOUND，退出码 6（与 GET /v1/presets/:id 同口径）。"""
+    login(platform.base_url)
+    platform.agents_status = 404
+    platform.agents_payload = {
+        "error": {"code": "PRESET_NOT_FOUND", "message": "预设不存在（ps-missing）", "details": {"presetId": "ps-missing"}}
+    }
+    capsys.readouterr()
+    code = main(
+        [
+            "agent",
+            "create",
+            "--name",
+            "值班管家",
+            "--org",
+            "org-a",
+            "--preset",
+            "ps-missing",
+            "--base-url",
+            platform.base_url,
+        ]
+    )
+    assert code == EXIT_REMOTE_MISSING
+    err = capsys.readouterr().err
+    assert "PRESET_NOT_FOUND" in err
+
+
 # ───────────────────────── trace ─────────────────────────
 
 
