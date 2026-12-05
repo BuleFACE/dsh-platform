@@ -37,6 +37,17 @@ export const AGENT_DEFAULT_LIMIT = 50;
 export const AGENT_SCAN_LIMIT = 1000;
 export const AGENT_NAME_MAX_LENGTH = 64;
 
+export type AgentRoute = { kind: 'collection' } | { kind: 'item'; agentId: string };
+
+/** 认两种形状：`/v1/agents` 与 `/v1/agents/:agentId`；其余（多级段、兄弟路径）一律 null。 */
+export function matchAgentRoute(clean: string): AgentRoute | null {
+  if (clean === AGENTS_PATH) return { kind: 'collection' };
+  if (!clean.startsWith(`${AGENTS_PATH}/`)) return null;
+  const rest = clean.slice(AGENTS_PATH.length + 1);
+  if (rest === '' || rest.includes('/')) return null;
+  return { kind: 'item', agentId: decodeURIComponent(rest) };
+}
+
 /* ───────────────────────────── 鉴权端口 ───────────────────────────── */
 
 export interface AgentSubject {
@@ -106,9 +117,9 @@ export interface AgentHttpResponse {
 
 export interface AgentControllerOptions {
   auth: AgentAuthPort;
-  repository: Pick<IdentityRepository, 'createAgent' | 'listAgents'>;
+  repository: Pick<IdentityRepository, 'createAgent' | 'listAgents' | 'getAgent'>;
   maxBodyBytes?: number;
-  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'list' }) => void;
+  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' }) => void;
 }
 
 function jsonResponse(status: number, payload: unknown): AgentHttpResponse {
@@ -152,6 +163,30 @@ export function toAgentView(agent: AgentIdentity): AgentView {
     agentId: agent.agentId,
     name: agent.displayName,
     orgId: agent.orgId,
+    status: agent.status,
+    createdAt: toIso(agent.createdAt, 'createdAt'),
+  };
+}
+
+/**
+ * 详情视图（`GET /v1/agents/:id`）：比列表项多回 `responsibleId`（I07 `dsh agent show` 解析该键）。
+ * 字段名对齐 I07 CLI / I08 SDK 既有解析；`presetId` 无持久化来源（identity 仓储无绑定列），不回带。
+ */
+export interface AgentDetailView {
+  agentId: string;
+  name: string;
+  orgId: string;
+  responsibleId: string;
+  status: AgentStatus;
+  createdAt: string;
+}
+
+export function toAgentDetailView(agent: AgentIdentity): AgentDetailView {
+  return {
+    agentId: agent.agentId,
+    name: agent.displayName,
+    orgId: agent.orgId,
+    responsibleId: agent.responsibleId,
     status: agent.status,
     createdAt: toIso(agent.createdAt, 'createdAt'),
   };
@@ -291,7 +326,8 @@ export class AgentController {
   async handleHttp(request: AgentHttpRequest): Promise<AgentHttpResponse> {
     const method = (request.method ?? 'GET').toUpperCase();
     const clean = (request.path.split('?')[0] ?? '').replace(/\/+$/, '');
-    if (clean !== AGENTS_PATH) return agentError(404, 'NOT_FOUND', '路由不存在');
+    const route = matchAgentRoute(clean);
+    if (route === null) return agentError(404, 'NOT_FOUND', '路由不存在');
 
     const auth = this.options.auth.authorize(request.headers);
     if (!auth.ok) {
@@ -300,10 +336,11 @@ export class AgentController {
     }
     const subject = auth.subject;
 
-    if (method === 'POST') return this.handleCreate(request, subject);
-    if (method === 'GET') return this.handleList(request, subject);
+    if (route.kind === 'collection' && method === 'POST') return this.handleCreate(request, subject);
+    if (route.kind === 'collection' && method === 'GET') return this.handleList(request, subject);
+    if (route.kind === 'item' && method === 'GET') return this.handleGet(route.agentId, subject);
     // 契约 §5 无 405：与 I21/I23/I25/I37 口径一致按 NOT_FOUND 回
-    return agentError(404, 'NOT_FOUND', `不支持 ${method} ${AGENTS_PATH}`);
+    return agentError(404, 'NOT_FOUND', `不支持 ${method} ${clean}`);
   }
 
   private async handleCreate(request: AgentHttpRequest, subject: AgentSubject): Promise<AgentHttpResponse> {
@@ -391,7 +428,26 @@ export class AgentController {
     }
   }
 
-  private notify(error: Error, context: { phase: 'auth' | 'create' | 'list' }): void {
+  private async handleGet(agentId: string, subject: AgentSubject): Promise<AgentHttpResponse> {
+    if (!hasAgentScope(subject)) {
+      return agentError(403, 'TOKEN_SCOPE_MISMATCH', `令牌 scope 不覆盖 ${AGENT_SCOPE}`);
+    }
+    if (agentId.trim() === '') return agentError(400, 'INVALID_ARGUMENT', 'agentId 不能为空');
+    let agent: AgentIdentity | null;
+    try {
+      agent = await this.options.repository.getAgent(agentId);
+    } catch (error) {
+      this.notify(asError(error), { phase: 'get' });
+      return agentError(503, 'UPSTREAM_UNAVAILABLE', 'agent 读取失败，稍后重试');
+    }
+    if (agent === null) return agentError(404, 'AGENT_NOT_FOUND', `agent 不存在（${agentId}）`);
+    if (subject.orgId !== undefined && agent.orgId !== subject.orgId) {
+      return agentError(403, 'ORG_MISMATCH', '跨组织访问被拒绝', { orgId: agent.orgId });
+    }
+    return jsonResponse(200, toAgentDetailView(agent));
+  }
+
+  private notify(error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' }): void {
     try {
       this.options.onError?.(error, context);
     } catch {

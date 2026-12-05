@@ -31,6 +31,8 @@ import {
   type PresetRepository,
   type PresetStatus,
 } from './preset.repository.js';
+import { PresetComposeError, composePreset } from './preset-composer.js';
+import type { OrgConfig } from './org-config.repository.js';
 
 export const PRESETS_PATH = '/v1/presets';
 export const PRESET_MAX_BODY_BYTES = 256 * 1024;
@@ -109,9 +111,9 @@ export interface PresetHttpResponse {
 
 export interface PresetControllerOptions {
   auth: PresetAuthPort;
-  repository: Pick<PresetRepository, 'create' | 'get' | 'listByOrg' | 'publish'>;
+  repository: Pick<PresetRepository, 'create' | 'get' | 'listByOrg' | 'publish' | 'updateManifest'>;
   maxBodyBytes?: number;
-  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'publish' | 'list' | 'get' }) => void;
+  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'publish' | 'list' | 'get' | 'update' }) => void;
 }
 
 function jsonResponse(status: number, payload: unknown): PresetHttpResponse {
@@ -272,6 +274,12 @@ export interface PresetCreateBody {
 
 export type PresetBodyParse = { ok: true; body: PresetCreateBody } | { ok: false; field: string; message: string };
 
+export interface PresetUpdateBody {
+  manifest: Record<string, unknown>;
+}
+
+export type PresetUpdateParse = { ok: true; body: PresetUpdateBody } | { ok: false; field: string; message: string };
+
 export function parsePresetCreateBody(raw: string): PresetBodyParse {
   const trimmed = raw.trim();
   if (trimmed === '') return { ok: false, field: 'body', message: 'body 不能为空' };
@@ -314,6 +322,62 @@ export function parsePresetCreateBody(raw: string): PresetBodyParse {
   };
 }
 
+/** `PUT /v1/presets/:id` body：`{manifest}` 全量回写；只收 manifest 对象，不带 name/orgId。 */
+export function parsePresetUpdateBody(raw: string): PresetUpdateParse {
+  const trimmed = raw.trim();
+  if (trimmed === '') return { ok: false, field: 'body', message: 'body 不能为空' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, field: 'body', message: 'body 不是合法 JSON' };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, field: 'body', message: 'body 必须是对象' };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const manifest = obj.manifest;
+  if (manifest === undefined) return { ok: false, field: 'manifest', message: 'manifest 必填' };
+  if (manifest === null || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return { ok: false, field: 'manifest', message: 'manifest 必须是对象' };
+  }
+  return { ok: true, body: { manifest: manifest as Record<string, unknown> } };
+}
+
+/**
+ * 写期校验：复用 composer 合成管线对候选 manifest 跑形状 / 密钥校验（规则单一来源仍是
+ * composer，控制器不另写一份插件规则）。不查库、不取组织上下文——只在内存拼一条「探针」
+ * 预设与空组织，把 composer 里与状态 / 组织 / 默认模型相关的闸绕开；探针不落库、不出参。
+ * 抛 `PresetComposeError`：`bad-manifest` / `bad-mcp` / `duplicate-mcp-server` /
+ * `bad-plugin` 为候选 body 形状问题；`not-published` / `org-mismatch` / `model-missing`
+ * 是探针构造不应触发的内部码，交由控制器按 503 兜底。
+ */
+function probeManifestViaComposer(manifest: Record<string, unknown>, presetId: string): void {
+  const probePreset: Preset = {
+    presetId,
+    name: '__write-validate__',
+    orgId: null,
+    version: 1,
+    manifest,
+    status: 'published',
+    publishedAt: null,
+    createdAt: '',
+    updatedAt: '',
+  };
+  const probeOrg: OrgConfig = {
+    orgId: '__write-validate__',
+    name: '',
+    parentOrgId: null,
+    responsibilities: '',
+    members: [],
+    subscriptions: [],
+    schedules: [],
+    createdAt: '',
+    updatedAt: '',
+  };
+  composePreset({ preset: probePreset, org: probeOrg }, { defaultModel: '__probe__' });
+}
+
 /** cursor 对客户端不透明（§1.5）：这里编成 `base64url(name \u001f presetId)`。 */
 export function encodePresetCursor(preset: Preset): string {
   return Buffer.from(`${preset.name}\u001f${preset.presetId}`, 'utf8').toString('base64url');
@@ -354,6 +418,7 @@ export class PresetController {
     if (route.kind === 'collection' && method === 'GET') return this.handleList(request, subject);
     if (route.kind === 'collection' && method === 'POST') return this.handleCreate(request, subject);
     if (route.kind === 'item' && method === 'GET') return this.handleGet(route.presetId, subject);
+    if (route.kind === 'item' && method === 'PUT') return this.handleUpdate(route.presetId, request, subject);
     if (route.kind === 'publish' && method === 'POST') return this.handlePublish(route.presetId, subject);
 
     // 契约 §5 没有 405；与 I37/I21 口径一致按 NOT_FOUND 回
@@ -460,6 +525,83 @@ export class PresetController {
     }
   }
 
+  /**
+   * `PUT /v1/presets/:id`：全量回写 draft 的 manifest。
+   * 只改 manifest 内容：`status / version / id / orgId / createdAt` 一律不动；published 明确拒绝
+   * （线上预设不可悄悄改内容，要改走「改 draft → publish → version+1」）。写期校验走 composer
+   * 探针（合成期同一套形状 / 密钥规则，单一来源在 composer），错误信封与 POST 一致。
+   */
+  private async handleUpdate(
+    presetId: string,
+    request: PresetHttpRequest,
+    subject: PresetSubject,
+  ): Promise<PresetHttpResponse> {
+    if (!hasScope(subject, 'preset:write')) {
+      return presetError(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 preset:write');
+    }
+    if (presetId.trim() === '') return presetError(400, 'INVALID_ARGUMENT', 'presetId 不能为空');
+    const raw = request.body ?? '';
+    if (Buffer.byteLength(raw, 'utf8') > this.maxBodyBytes) {
+      return presetError(400, 'INVALID_ARGUMENT', `body 超过上限 ${this.maxBodyBytes} 字节`, { field: 'body' });
+    }
+    const parsed = parsePresetUpdateBody(raw);
+    if (!parsed.ok) return presetError(400, 'INVALID_ARGUMENT', parsed.message, { field: parsed.field });
+
+    let current: Preset | null;
+    try {
+      current = await this.options.repository.get(presetId);
+    } catch (error) {
+      this.notify(asError(error), { phase: 'update' });
+      return presetError(503, 'UPSTREAM_UNAVAILABLE', '预设读取失败，稍后重试');
+    }
+    if (current === null) return presetError(404, 'PRESET_NOT_FOUND', `预设不存在（${presetId}）`);
+    if (subject.orgId !== undefined && current.orgId !== null && current.orgId !== subject.orgId) {
+      return presetError(403, 'ORG_MISMATCH', '跨组织访问被拒绝', { orgId: current.orgId });
+    }
+    // published 不打库、直接拒（与 publish 的状态闸同一口径）。
+    if (current.status !== 'draft') {
+      return presetError(409, 'PRESET_STATE_CONFLICT', '已发布预设不可改内容：请改 draft 后重新 publish 升版本', {
+        presetId,
+        status: current.status,
+        version: current.version,
+      });
+    }
+
+    // 复用 composer 合成管线：plugins[] / mcp[] 形状、重名、明文密钥（含嵌套）落库前拦截。
+    try {
+      probeManifestViaComposer(parsed.body.manifest, presetId);
+    } catch (error) {
+      if (error instanceof PresetComposeError) {
+        // not-published / org-mismatch / model-missing 是探针构造不应触发的内部码，不回给客户端当 body 错。
+        if (error.code === 'not-published' || error.code === 'org-mismatch' || error.code === 'model-missing') {
+          this.notify(asError(error), { phase: 'update' });
+          return presetError(503, 'UPSTREAM_UNAVAILABLE', '预设校验失败，稍后重试');
+        }
+        return presetError(400, 'INVALID_ARGUMENT', error.message, {
+          field: 'manifest',
+          reason: error.code,
+        });
+      }
+      this.notify(asError(error), { phase: 'update' });
+      return presetError(503, 'UPSTREAM_UNAVAILABLE', '预设校验失败，稍后重试');
+    }
+
+    try {
+      const updated = await this.options.repository.updateManifest(presetId, parsed.body.manifest);
+      return jsonResponse(200, toPresetView(updated, { includeManifest: true }));
+    } catch (error) {
+      this.notify(asError(error), { phase: 'update' });
+      const message = asError(error).message;
+      if (/不存在/.test(message)) return presetError(404, 'PRESET_NOT_FOUND', `预设不存在（${presetId}）`);
+      if (/并发冲突|拒绝/.test(message)) {
+        return presetError(409, 'PRESET_STATE_CONFLICT', '预设当前状态不允许修改，或状态已被改写，请重新读取', {
+          presetId,
+        });
+      }
+      return presetError(503, 'UPSTREAM_UNAVAILABLE', '预设更新失败，稍后重试');
+    }
+  }
+
   private async handleGet(presetId: string, subject: PresetSubject): Promise<PresetHttpResponse> {
     if (!hasScope(subject, 'preset:read')) {
       return presetError(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 preset:read');
@@ -530,7 +672,7 @@ export class PresetController {
     }
   }
 
-  private notify(error: Error, context: { phase: 'auth' | 'create' | 'publish' | 'list' | 'get' }): void {
+  private notify(error: Error, context: { phase: 'auth' | 'create' | 'publish' | 'list' | 'get' | 'update' }): void {
     try {
       this.options.onError?.(error, context);
     } catch {
@@ -575,7 +717,7 @@ export function createPresetNodeHandler(
     void (async () => {
       let body = '';
       try {
-        if ((req.method ?? 'GET').toUpperCase() === 'POST') {
+        if (['POST', 'PUT'].includes((req.method ?? 'GET').toUpperCase())) {
           body = await readBody(req, controller.maxBodyBytes);
         }
       } catch {

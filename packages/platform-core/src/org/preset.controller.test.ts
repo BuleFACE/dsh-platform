@@ -52,6 +52,7 @@ function makeController(
     presets?: Preset[];
     onCreate?: () => Preset;
     onPublish?: () => Preset;
+    onUpdate?: (manifest: Record<string, unknown>) => Preset;
     scopes?: string[];
     subjectOrgId?: string | null;
     typ?: 'user' | 'service' | 'agent';
@@ -60,6 +61,7 @@ function makeController(
 ) {
   const calls: string[] = [];
   const created: unknown[] = [];
+  const updated: unknown[] = [];
   const scopes = options.scopes ?? ['preset:read', 'preset:write'];
   const deps: PresetControllerOptions = {
     auth: staticPresetTokenAuth({
@@ -90,10 +92,16 @@ function makeController(
         if (options.onPublish) return options.onPublish();
         return row({ presetId, status: 'published', version: 2, publishedAt: CREATED.toString() });
       },
+      async updateManifest(presetId, manifest) {
+        calls.push(`update:${presetId}`);
+        updated.push(manifest);
+        if (options.onUpdate) return options.onUpdate(manifest);
+        return row({ presetId, manifest });
+      },
     },
     onError: (error, context) => calls.push(`err:${context.phase}:${error.message}`),
   };
-  return { controller: new PresetController(deps), calls, created };
+  return { controller: new PresetController(deps), calls, created, updated };
 }
 
 function req(over: Partial<PresetHttpRequest> = {}): PresetHttpRequest {
@@ -395,6 +403,117 @@ describe('PresetController · get / list', () => {
     const { controller } = makeController();
     expect((await controller.handleHttp(req({ method: 'DELETE' }))).status).toBe(404);
     expect((await controller.handleHttp(req({ method: 'POST', path: '/v1/presets/ps_1' }))).status).toBe(404);
+  });
+});
+
+describe('PresetController · PUT /v1/presets/:id（I16）', () => {
+  const draft = row({
+    presetId: 'ps_01J9',
+    manifest: { systemPrompt: '你是管家', plugins: [] },
+  });
+
+  it('draft 全量回写 manifest → 200，GET 回读一致；${VAR} / ${credential:REF} 放行', async () => {
+    const nextManifest = {
+      systemPrompt: '你是改版管家',
+      plugins: [
+        { name: 'kb', package: '@dsh/plugin-kb', config: { apiKey: '${KB_API_KEY}', endpoint: 'https://kb.local' } },
+        { name: 'mem', package: '@dsh/plugin-memory', config: { token: '${credential:mem-ref}' } },
+      ],
+    };
+    const { controller, calls, updated } = makeController({
+      preset: draft,
+      onUpdate: (manifest) => row({ presetId: 'ps_01J9', manifest }),
+    });
+    const res = await controller.handleHttp(
+      req({ method: 'PUT', path: '/v1/presets/ps_01J9', body: JSON.stringify({ manifest: nextManifest }) }),
+    );
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body) as { manifest: Record<string, unknown>; status: string; version: number };
+    expect(body.manifest).toEqual(nextManifest);
+    expect(body.status).toBe('draft');
+    expect(body.version).toBe(1);
+    expect(updated).toEqual([nextManifest]);
+    expect(calls).toContain('update:ps_01J9');
+  });
+
+  it('含明文 apiKey 的 manifest → 400 INVALID_ARGUMENT（reason=bad-plugin），不落库', async () => {
+    const { controller, calls, updated } = makeController({ preset: draft });
+    const res = await controller.handleHttp(
+      req({
+        method: 'PUT',
+        path: '/v1/presets/ps_01J9',
+        body: JSON.stringify({ manifest: { plugins: [{ name: 'kb', package: '@dsh/plugin-kb', config: { apiKey: 'sk-abc123' } }] } }),
+      }),
+    );
+    expect(res.status).toBe(400);
+    const err = JSON.parse(res.body).error as { code: string; details?: { reason: string } };
+    expect(err.code).toBe('INVALID_ARGUMENT');
+    expect(err.details?.reason).toBe('bad-plugin');
+    expect(updated).toHaveLength(0);
+    expect(calls.filter((c) => c.startsWith('update:'))).toHaveLength(0);
+  });
+
+  it('嵌套明文 secret → 400；plugins 非数组 → 400（bad-manifest）', async () => {
+    const nested = makeController({ preset: draft });
+    const r1 = await nested.controller.handleHttp(
+      req({
+        method: 'PUT',
+        path: '/v1/presets/ps_01J9',
+        body: JSON.stringify({ manifest: { plugins: [{ name: 'kb', package: 'p', config: { nested: { secret: 'plain' } } }] } }),
+      }),
+    );
+    expect(r1.status).toBe(400);
+    expect(JSON.parse(r1.body).error.details?.reason).toBe('bad-plugin');
+
+    const notArray = makeController({ preset: draft });
+    const r2 = await notArray.controller.handleHttp(
+      req({ method: 'PUT', path: '/v1/presets/ps_01J9', body: JSON.stringify({ manifest: { plugins: 'x' } }) }),
+    );
+    expect(r2.status).toBe(400);
+    expect(JSON.parse(r2.body).error.details?.reason).toBe('bad-manifest');
+  });
+
+  it('不存在 → 404 PRESET_NOT_FOUND；不打 update', async () => {
+    const { controller, calls, updated } = makeController({ preset: null });
+    const res = await controller.handleHttp(
+      req({ method: 'PUT', path: '/v1/presets/ps_x', body: JSON.stringify({ manifest: { a: 1 } }) }),
+    );
+    expect(res.status).toBe(404);
+    expect(JSON.parse(res.body).error.code).toBe('PRESET_NOT_FOUND');
+    expect(updated).toHaveLength(0);
+    expect(calls.filter((c) => c.startsWith('update:'))).toHaveLength(0);
+  });
+
+  it('published 预设 PUT → 409 PRESET_STATE_CONFLICT；拒绝后内容与版本号均未变', async () => {
+    const published = row({ status: 'published', version: 2, publishedAt: CREATED.toString(), manifest: { systemPrompt: '线上版' } });
+    const { controller, calls, updated } = makeController({ preset: published });
+    const res = await controller.handleHttp(
+      req({ method: 'PUT', path: '/v1/presets/ps_01J9', body: JSON.stringify({ manifest: { systemPrompt: '想改线上' } }) }),
+    );
+    expect(res.status).toBe(409);
+    expect(JSON.parse(res.body).error.code).toBe('PRESET_STATE_CONFLICT');
+    expect(updated).toHaveLength(0);
+    expect(calls.filter((c) => c.startsWith('update:'))).toHaveLength(0);
+    // 仓储里那条仍是 published / version 2 / 原 manifest（fake 未被改写）
+    expect(published.status).toBe('published');
+    expect(published.version).toBe(2);
+    expect(published.manifest).toEqual({ systemPrompt: '线上版' });
+  });
+
+  it('跨 org → 403；缺 preset:write → 403', async () => {
+    const cross = makeController({ preset: row({ orgId: 'org-b' }) });
+    const res = await cross.controller.handleHttp(
+      req({ method: 'PUT', path: '/v1/presets/ps_01J9', body: JSON.stringify({ manifest: { a: 1 } }) }),
+    );
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.body).error.code).toBe('ORG_MISMATCH');
+
+    const readOnly = makeController({ scopes: ['preset:read'] });
+    const res2 = await readOnly.controller.handleHttp(
+      req({ method: 'PUT', path: '/v1/presets/ps_01J9', body: JSON.stringify({ manifest: { a: 1 } }) }),
+    );
+    expect(res2.status).toBe(403);
+    expect(JSON.parse(res2.body).error.code).toBe('TOKEN_SCOPE_MISMATCH');
   });
 });
 
