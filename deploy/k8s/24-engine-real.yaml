@@ -1,5 +1,11 @@
 # 24 批 Phase 2 · 真实引擎上 k3s（dsh23 命名空间增量件；不重 apply 23 批 Secret，避免覆盖部署期注入值）
 # ark 凭据：git 仅占位；部署期 kubectl create secret 覆盖（值只从仓外 creds.env source，禁入 git/镜像/报告）。
+#
+# B30-I32（⚠ 未真机验证，k8s 侧）：回声 provider 插件 `dsh-echo`（`llm-echo.mjs`）由
+# `echo-plugin-seed` initContainer 投递到共享 runtime 卷 `<runtime>/plugins/llm-echo.mjs`，
+# 与 compose `dsh-runtime` 同口径（幂等补齐 + 缺源 fail-fast）。compose 侧装配口径已在测试 VM
+# 手工实证；本清单是同口径翻译，**未在 k3s 集群跑通过**，镜像内也未打包 `driver/`（Dockerfile
+# 只 COPY dist），源经节点 hostPath 挂入；上线前需在集群复核 hostPath 路径与 init 容器 shell 可用性。
 apiVersion: v1
 kind: Secret
 metadata:
@@ -23,6 +29,33 @@ spec:
     metadata:
       labels: { app: engine-bridge }
     spec:
+      initContainers:
+        # B30-I32：把回声 provider 插件投递到共享 runtime 卷（与 compose `dsh-runtime` 同口径）。
+        # ⚠ B30 未真机验证（k8s 侧）：镜像内不打包 `driver/`，源经 hostPath 挂节点上仓内
+        # `packages/engine-bridge/driver`（只读）；init 容器幂等拷贝，卷内已有则跳过；
+        # 缺源（/plugins-src 未挂上或文件缺失）非零退出，不静默常驻。
+        # 若后续 dsh-runtime 镜像把 `driver/` 打进镜像，可把源换成镜像内路径并去掉 plugins-src 卷。
+        - name: echo-plugin-seed
+          image: 192.168.66.10:30002/myapps/dsh-engine-bridge:24c-20261202
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              dst=/app-runtime/dsh
+              mkdir -p "$dst/plugins"
+              if [ ! -f "$dst/plugins/llm-echo.mjs" ]; then
+                if [ ! -f /plugins-src/llm-echo.mjs ]; then
+                  echo "[echo-plugin-seed] 缺回声插件源：/plugins-src/llm-echo.mjs 不存在（plugins-src hostPath 是否挂上？挂载源 packages/engine-bridge/driver）" >&2
+                  exit 1
+                fi
+                cp /plugins-src/llm-echo.mjs "$dst/plugins/llm-echo.mjs"
+                echo "[echo-plugin-seed] 已补齐 plugins/llm-echo.mjs → $dst/plugins/"
+              else
+                echo "[echo-plugin-seed] plugins/llm-echo.mjs 已在卷内，跳过拷贝（幂等）"
+              fi
+          volumeMounts:
+            - { name: dsh-runtime, mountPath: /app-runtime/dsh }
+            - { name: plugins-src, mountPath: /plugins-src, readOnly: true }
       containers:
         - name: engine-bridge
           image: 192.168.66.10:30002/myapps/dsh-engine-bridge:24c-20261202
@@ -78,6 +111,9 @@ spec:
           hostPath: { path: /home/raticat/dsh23-runtime/dsh-home-24, type: Directory }
         - name: shim-script
           hostPath: { path: /home/raticat/dsh23-src/deploy/docker, type: Directory }
+        # B30-I32：回声插件只读源（节点上仓内 packages/engine-bridge/driver），供 echo-plugin-seed 拷贝
+        - name: plugins-src
+          hostPath: { path: /home/raticat/dsh23-src/packages/engine-bridge/driver, type: Directory }
 ---
 apiVersion: v1
 kind: Service
