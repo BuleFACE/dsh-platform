@@ -77,6 +77,12 @@ services:
   # `lib/profile-boot.js`）。这里改成「幂等填充 + 常驻」：卷空才 cp，非空跳过（重启不覆盖），
   # 填完 `sleep infinity` 当纯供给容器。镜像本身不动（不重建 I02 产物）。
   # 命名卷初始属主是 root，node 用户（uid 1000）写不进去 → 本服务以 root 跑。
+  #
+  # B30-I32：回声 provider 插件 `dsh-echo`（`packages/engine-bridge/driver/llm-echo.mjs`）
+  # 是运行时侧 LLM 插件，闭包镜像不打包 `driver/`（Dockerfile 只 COPY dist）；预设 patch 以
+  # 绝对路径 `/app/runtime/dsh/plugins/llm-echo.mjs` 插入，文件不在卷内 → 闭包导入失败、
+  # `initialize` 回 `no adapter registered for provider "dsh-echo"`。由本服务从只读挂载
+  # `/plugins-src` 幂等拷进卷内 `plugins/`；缺插件与缺闭包文件一样 fail-fast，不静默常驻。
   dsh-runtime:
     image: ${IMAGE_REGISTRY}/dsh-agent/dsh-runtime-test:${IMAGE_TAG:-b30-76ea941}
     container_name: dsh-runtime
@@ -102,13 +108,34 @@ services:
         else
           echo "[dsh-runtime] runtime-bundle 已有 $$(ls -A "$${dst}" | wc -l) 个条目，跳过拷贝（幂等）"
         fi
-        if [ ! -f "$${dst}/lib/profile-boot.js" ]; then
-          echo "[dsh-runtime] 填充后仍缺 lib/profile-boot.js，拒绝常驻" >&2
+        # B30-I32：幂等补齐回声插件。放在闭包填充 / 跳过之后、fail-fast 之前：
+        # 若先建 `plugins/` 再做闭包填充的空卷探测，`ls -A "$dst"` 会误判卷非空、
+        # 跳过闭包拷贝（实测仿真复现）。目录已建、文件已在则跳过（重启不重复拷贝、不覆盖）；
+        # 源来自只读挂载 `/plugins-src`。
+        mkdir -p "$${dst}/plugins"
+        if [ ! -f "$${dst}/plugins/llm-echo.mjs" ]; then
+          if [ ! -f /plugins-src/llm-echo.mjs ]; then
+            echo "[dsh-runtime] 缺回声插件源：/plugins-src/llm-echo.mjs 不存在（/plugins-src 是否挂上？挂载源 packages/engine-bridge/driver）" >&2
+            exit 1
+          fi
+          cp /plugins-src/llm-echo.mjs "$${dst}/plugins/llm-echo.mjs"
+          echo "[dsh-runtime] 已补齐 plugins/llm-echo.mjs → $${dst}/plugins/"
+        else
+          echo "[dsh-runtime] plugins/llm-echo.mjs 已在卷内，跳过拷贝（幂等）"
+        fi
+        missing=""
+        if [ ! -f "$${dst}/lib/profile-boot.js" ]; then missing="$${missing} lib/profile-boot.js"; fi
+        if [ ! -f "$${dst}/plugins/llm-echo.mjs" ]; then missing="$${missing} plugins/llm-echo.mjs"; fi
+        if [ -n "$$missing" ]; then
+          echo "[dsh-runtime] 填充后仍缺运行时必备文件：$${missing}；拒绝常驻" >&2
+          echo "[dsh-runtime] 排查：闭包源 $${src} 是否就位；/plugins-src 只读挂载是否挂上、其内 llm-echo.mjs 是否存在" >&2
           exit 1
         fi
         exec sleep infinity
     volumes:
       - runtime-bundle:/app/runtime/dsh
+      # B30-I32：回声插件只读源（仓库 packages/engine-bridge/driver），由启动脚本幂等拷进卷内 plugins/
+      - ../../packages/engine-bridge/driver:/plugins-src:ro
 
   # ── MCP 演示占位服务（B30-I20）───────────────────────────────────────────────
   # ⚠ 演示占位，不是 MCP 本体：不做鉴权 / 审计 / 工具授权，仅用于 e2e 06 步与手工演示
