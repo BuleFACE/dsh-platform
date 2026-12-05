@@ -193,4 +193,15 @@ describe('引擎主通道开关（DSH_SDK_HOST_ENABLED / DSH_LEGACY_HEADLESS）'
     expect(channel.sdkHostRequested).toBe(false);
     expect(channel.legacyHeadlessRequested).toBe(false);
   });
+
+  it('进程级装配决策（main.ts 闸门口径）：默认 env 装配 SDK 常驻宿主；DSH_LEGACY_HEADLESS=1 回退 legacy 不装配', () => {
+    // 与 main.ts 闸门同一谓词：parseEngineChannel(process.env).mode === 'sdk-host' 才装配 SdkHost。
+    const defaultChannel = parseEngineChannel({});
+    expect(defaultChannel.mode === 'sdk-host').toBe(true);
+    expect(defaultChannel.mode).toBe('sdk-host');
+
+    const legacyChannel = parseEngineChannel({ DSH_LEGACY_HEADLESS: '1' });
+    expect(legacyChannel.mode === 'sdk-host').toBe(false);
+    expect(legacyChannel.mode).toBe('legacy-headless');
+  });
 });

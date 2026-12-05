@@ -1,4 +1,4 @@
-import { assertSecureBridgeConfig, loadConfig } from './config.js';
+import { assertSecureBridgeConfig, loadConfig, parseEngineChannel } from './config.js';
 import { EngineRunner } from './runner.js';
 import { createServer } from './http-server.js';
 import { BridgeArchivist } from './archive/bridge-archivist.js';
@@ -24,9 +24,11 @@ async function main(): Promise<void> {
       }),
     );
   }
-  // I13：SDK 常驻进程池。DSH_SDK_HOST_ENABLED=1 时装配；未装配时 turn 走 legacy one-shot 通道
-  //（headless 撤出主路径与默认开关翻转归 I14）。stdout 行与状态变化回注 runner 做协议解析/事件归键。
-  if (process.env.DSH_SDK_HOST_ENABLED === '1') {
+  // I13/I14：SDK 常驻进程池。主通道由 parseEngineChannel 解析——默认 sdk-host 装配常驻宿主；
+  // DSH_LEGACY_HEADLESS=1 显式回退时不装配，turn 走 legacy one-shot 通道
+  //（runner.startTurn 在 sdkHost===null 时按 presetChannel 决策分叉，见 runner.ts:1278）。
+  // stdout 行与状态变化回注 runner 做协议解析/事件归键。
+  if (parseEngineChannel(process.env).mode === 'sdk-host') {
     const sdkHost = new SdkHost({
       dshCommand: config.dshCommand,
       onStdoutLine: (entry, line) => runner.feedSdkLine(entry, line),
