@@ -41,6 +41,8 @@ spec:
             # 24b：dsh profile home（cordis.patch.yml 指向 deepseek-official + ARK 模型名，经垫片转 OpenAI 协议）；
             # 桥侧 buildChildEnv 将 DSH_PRESET_HOME 注入子进程 DSH_HOME，缺省回落 /opt/dsh 默认 profile 会丢模型配置
             - { name: DSH_PRESET_HOME, value: "/app-dsh-home" }
+            # B30-I25：SDK 常驻宿主闭包 profile；DSH_PRESET_PROFILE 只留给 legacy 薄驱动通道。
+            - { name: DSH_SDK_PROFILE, value: "sdk" }
             - { name: DSH_PRESET_PROFILE, value: "headless" }
             - { name: DSH_PRESET_ENABLED, value: "true" }
             # 垫片在同 Pod sidecar，loopback 直达；DEEPSEEK_* 为闭包 provider 读取键
