@@ -1,9 +1,13 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   SdkHost,
   SdkHostError,
+  ensureSdkProfileDir,
   type SdkChild,
   type SdkHostOptions,
   type SdkLaunchSpec,
@@ -93,6 +97,8 @@ function setup(options: Partial<SdkHostOptions> = {}): Harness {
     now: () => now.value,
     onStdoutLine: (_entry, line) => stdoutLines.push(line),
     onStderr: (_entry, line) => stderrLines.push(line),
+    sdkProfile: 'sdk',
+    ensureProfileDir: () => undefined,
     ...options,
   });
 
@@ -115,7 +121,7 @@ describe('SdkHost', () => {
     expect(file).toBe('dsh');
     expect(argv).toEqual([
       '--profile',
-      'preset-a',
+      'sdk',
       '--patch',
       '/home/a/patch-1.yml',
       '--patch',
@@ -264,5 +270,23 @@ describe('SdkHost', () => {
       }),
     ).rejects.toBeInstanceOf(SdkHostError);
     await h.host.shutdown();
+  });
+});
+
+describe('ensureSdkProfileDir · 幂等创建 SDK profile 目录', () => {
+  it('写 bundle manifest / cordis.yml / cordis.patch.yml / pnpm-workspace.yaml；二次调用不覆盖既有文件', () => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-sdk-profile-'));
+    const dir = ensureSdkProfileDir(home, 'sdk');
+
+    const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+      dsh: { profile: { bundles: string[] } };
+    };
+    expect(manifest.dsh.profile.bundles).toEqual(['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app']);
+    expect(readFileSync(join(dir, 'cordis.yml'), 'utf8')).toBe('[]\n');
+    expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).toBe('[]\n');
+    expect(existsSync(join(dir, 'pnpm-workspace.yaml'))).toBe(true);
+
+    ensureSdkProfileDir(home, 'sdk');
+    expect(readFileSync(join(dir, 'cordis.yml'), 'utf8')).toBe('[]\n');
   });
 });
