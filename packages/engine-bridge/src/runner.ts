@@ -27,6 +27,7 @@ import {
   type CanonicalEventStore,
 } from './events/store.js';
 import { RunSupervisor, RunSupervisorError, type RunState } from './run-supervisor.js';
+import { PresetSourceError } from './preset-resolver-http.js';
 import { compactCanonicalPayload } from './canonical-payload.js';
 import {
   SdkHostError,
@@ -289,8 +290,12 @@ export interface PresetRenderBundle {
 /**
  * 预设 manifest 解析器：按预设 id 取渲染输入；查不到返回 `undefined`（这是"预设不存在"，
  * 与"渲染失败"区分开）。解析器由装配侧（平台合成链路）注入；本桥不查库、不自带注册表。
+ * 允许同步或异步返回（HTTP 源为异步）；源侧鉴权/不可用错误以 `PresetSourceError` 抛出，
+ * 由装配边界按独立错误码上报，不并入渲染失败。
  */
-export type PresetManifestResolver = (presetId: string) => PresetRenderBundle | undefined;
+export type PresetManifestResolver = (
+  presetId: string,
+) => PresetRenderBundle | undefined | Promise<PresetRenderBundle | undefined>;
 
 /** 注入 SdkHost 时的进程级路由/握手参数（profile 与会话绑定，路由与 provider/model 进程级固定）。 */
 export interface SdkHostAttachOptions {
@@ -972,12 +977,12 @@ export class EngineRunner {
    * - 目录不可建 / 文件不可写 → `PRESET_PATCH_WRITE_FAILED`。
    * 任一失败都不静默按"无预设"继续起进程。
    */
-  private resolvePresetPatch(preset: string, modelRoute: string): string {
+  private async resolvePresetPatch(preset: string, modelRoute: string): Promise<string> {
     const resolver = this.presetResolver;
     if (resolver === null) {
       throw new PresetBridgeError('PRESET_NOT_FOUND', `预设 manifest 解析器未装配，无法装载预设: ${preset}`);
     }
-    const bundle = resolver(preset);
+    const bundle = await resolver(preset);
     if (bundle === undefined) {
       throw new PresetBridgeError('PRESET_NOT_FOUND', `预设不存在: ${preset}`);
     }
@@ -1279,9 +1284,10 @@ export class EngineRunner {
     if (preset !== '') {
       let patchFile: string;
       try {
-        patchFile = this.resolvePresetPatch(preset, modelRoute);
+        patchFile = await this.resolvePresetPatch(preset, modelRoute);
       } catch (err) {
-        const code = err instanceof PresetBridgeError ? err.code : 'PRESET_RENDER_FAILED';
+        const code =
+          err instanceof PresetBridgeError || err instanceof PresetSourceError ? err.code : 'PRESET_RENDER_FAILED';
         console.error(`[bridge] 预设装载失败 ${record.sessionId}/${preset}: ${errorMessage(err)}`);
         this.failSdkTurn(turn, code, errorMessage(err));
         return;
