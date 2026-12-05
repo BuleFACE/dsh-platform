@@ -8,6 +8,7 @@ import type {
   BridgeMcpConfig,
   BridgeNatsConfig,
   BridgePresetConfig,
+  BridgePresetSourceConfig,
 } from './types.js';
 
 /**
@@ -58,6 +59,7 @@ const DEFAULT_NATS_DUPLICATE_WINDOW_MS = 120_000;
 const DEFAULT_NATS_MAX_REPLAY_EVENTS = 100_000;
 const DEFAULT_NATS_LEASE_TTL_MS = 60_000;
 const DEFAULT_PRESET_TIMEOUT_MS = 60_000;
+const DEFAULT_PRESET_SOURCE_TIMEOUT_MS = 5_000;
 
 /**
  * 引擎主通道（B30-I14：headless 撤出主路径）：
@@ -318,6 +320,36 @@ function parseArchive(env: NodeJS.ProcessEnv): BridgeArchiveConfig {
   };
 }
 
+/**
+ * 解析预设源配置（B30-I22）：
+ * - 平台地址优先 `DSH_PRESET_SOURCE_URL`，缺省回落 `DSH_ARCHIVE_PLATFORM_URL`（与归档钩子同一平台底座）；
+ * - 令牌 `DSH_INTERNAL_TOKEN`，头名 `x-internal-token`；
+ * - 地址非法或缺令牌均判未接线（不静默降级），超时 `DSH_PRESET_SOURCE_TIMEOUT_MS`，缺省 5s。
+ */
+function parsePresetSource(env: NodeJS.ProcessEnv): BridgePresetSourceConfig {
+  const rawUrl = (env.DSH_PRESET_SOURCE_URL ?? env.DSH_ARCHIVE_PLATFORM_URL ?? '').trim().replace(/\/+$/, '');
+  const token = (env.DSH_INTERNAL_TOKEN ?? '').trim();
+  const reasons: string[] = [];
+  let urlValid = false;
+  if (rawUrl === '') {
+    reasons.push('platform-url');
+  } else if (!/^https?:\/\//i.test(rawUrl)) {
+    reasons.push('url-scheme');
+  } else {
+    urlValid = true;
+  }
+  if (token === '') reasons.push('internal-token');
+
+  const wired = urlValid && token !== '';
+  return {
+    wired,
+    unwiredReason: reasons.length > 0 ? reasons.join(',') : undefined,
+    platformUrl: rawUrl,
+    internalToken: token,
+    timeoutMs: readNonNegativeInt(env.DSH_PRESET_SOURCE_TIMEOUT_MS, DEFAULT_PRESET_SOURCE_TIMEOUT_MS),
+  };
+}
+
 function readPositiveInt(raw: string | undefined, fallback: number, name: string): number {
   const parsed = Number(raw ?? fallback);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
@@ -473,5 +505,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     archive: parseArchive(env),
     eventStore: parseEventStore(env),
     preset: parsePreset(env),
+    presetSource: parsePresetSource(env),
   };
 }

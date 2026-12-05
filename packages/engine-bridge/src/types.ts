@@ -121,6 +121,23 @@ export interface BridgeArchiveConfig {
   excludes: string[];
 }
 
+/**
+ * 桥出站到平台内部预设读口的配置（B30-I22；全部来自环境变量）。
+ * 数据源 `GET {platformUrl}/internal/presets/:presetId`，令牌头 `x-internal-token`（与归档钩子同款）。
+ */
+export interface BridgePresetSourceConfig {
+  /** 是否已接线：平台地址合法且内部令牌非空；false 时不注入 resolver，带预设会话 fail-loud 收尾。 */
+  wired: boolean;
+  /** 未接线原因（仅缺项/协议非法类别，不含令牌明文）；wired=false 时用于启动 warn。 */
+  unwiredReason?: string;
+  /** 平台基址（去尾斜杠，仅 http/https）；空串表示未接线。 */
+  platformUrl: string;
+  /** 出站 X-Internal-Token；空串表示未接线。 */
+  internalToken: string;
+  /** 单次请求超时（ms，AbortController）。 */
+  timeoutMs: number;
+}
+
 /** NATS JetStream 事件存储配置（DSH_EVENT_STORE=nats 时生效）。 */
 export interface BridgeNatsConfig {
   /** NATS 服务地址，例如 `nats://dsh-nats:4222`。 */
@@ -204,6 +221,8 @@ export interface BridgeConfig {
   mcp?: BridgeMcpConfig;
   /** 出站平台归档配置；缺省/未接线时桥内回落 NOOP 钩子。 */
   archive?: BridgeArchiveConfig;
+  /** 出站平台内部预设读口配置；缺省/未接线时不注入 presetResolver。 */
+  presetSource?: BridgePresetSourceConfig;
   /** canonical 事件存储；缺省/undefined 时使用进程内 memory store（legacy 行为）。 */
   eventStore?: BridgeEventStoreConfig;
   /** 薄驱动预设装载通道；缺省/undefined 与 enabled=false 同为休眠。 */

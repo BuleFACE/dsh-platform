@@ -5,6 +5,7 @@ import { BridgeArchivist } from './archive/bridge-archivist.js';
 import { createArchiveHook } from './archive/http-archive-hook.js';
 import { createBridgeMcpRuntime } from './mcp/mcp-runtime.js';
 import { createEventStore } from './events/factory.js';
+import { createPresetResolver } from './preset-resolver-http.js';
 import { SdkHost } from './sdk-host.js';
 
 async function main(): Promise<void> {
@@ -24,6 +25,9 @@ async function main(): Promise<void> {
       }),
     );
   }
+  // B30-I22：预设源 resolver 按配置接线；未接线返回 null 且不阻断启动（对齐归档 NOOP 范式），
+  // 带预设会话在首个 turn 由 runner 以 PRESET_NOT_FOUND fail-loud 收尾。
+  const presetResolver = createPresetResolver(config.presetSource);
   // I13/I14：SDK 常驻进程池。主通道由 parseEngineChannel 解析——默认 sdk-host 装配常驻宿主；
   // DSH_LEGACY_HEADLESS=1 显式回退时不装配，turn 走 legacy one-shot 通道
   //（runner.startTurn 在 sdkHost===null 时按 presetChannel 决策分叉，见 runner.ts:1278）。
@@ -34,7 +38,7 @@ async function main(): Promise<void> {
       onStdoutLine: (entry, line) => runner.feedSdkLine(entry, line),
       onStateChange: (entry, from, to) => runner.feedSdkStateChange(entry, from, to),
     });
-    runner.attachSdkHost(sdkHost);
+    runner.attachSdkHost(sdkHost, presetResolver ? { presetResolver } : {});
     sdkHost.start();
   }
   try {
