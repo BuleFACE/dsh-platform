@@ -30,6 +30,7 @@ EXIT_AUTH = 4
 """认证失败：令牌无效 / 不在任何组织 / 未登录。与"命令未落地"的 3、"参数错"的 2 区分。"""
 
 EXCHANGE_PATH = "/v1/auth/exchange"
+TOKEN_PATH = "/v1/auth/token"
 
 
 def add_arguments(parser: argparse.ArgumentParser, command: str) -> None:
@@ -39,6 +40,24 @@ def add_arguments(parser: argparse.ArgumentParser, command: str) -> None:
             "--portal-token",
             default=os.environ.get("DSH_PORTAL_TOKEN"),
             help="门户 accessToken（默认取 $DSH_PORTAL_TOKEN；都没有就交互式输入，不回显）",
+        )
+        parser.add_argument(
+            "--client-id",
+            default=os.environ.get("DSH_CLIENT_ID"),
+            help=(
+                "服务凭据登录：clientId（默认取 $DSH_CLIENT_ID）。给了它就走 `POST /v1/auth/token`，"
+                "不需要门户令牌——联调/服务账号场景的最小通路"
+            ),
+        )
+        parser.add_argument(
+            "--client-secret",
+            default=os.environ.get("DSH_CLIENT_SECRET"),
+            help="服务凭据登录：clientSecret（默认取 $DSH_CLIENT_SECRET；都不给就交互式输入，不回显）",
+        )
+        parser.add_argument(
+            "--scope",
+            default=os.environ.get("DSH_SCOPE"),
+            help="服务凭据登录：申请的 scope（逗号或空格分隔；必须落在该 client 的白名单内）",
         )
         parser.add_argument(
             "--org",
@@ -72,6 +91,77 @@ def _client(
         verify_tls=not getattr(args, "insecure", False),
         timeout=float(getattr(args, "timeout", 30.0)),
     )
+
+
+def _parse_scope(raw: str | None) -> list[str]:
+    """`--scope agent:rw,preset:rw` / 空格分隔 → 词表；空 = 不要 scope（令牌不带 scope claim）。"""
+    text = (raw or "").replace(",", " ").strip()
+    return [word for word in text.split() if word]
+
+
+def _service_login(args: argparse.Namespace, base_url: str) -> int:
+    """服务凭据直登：`POST /v1/auth/token` → 平台令牌（B30-I17 最小通路）。
+
+    与门户登录的差别：不拿门户 accessToken，**凭 clientId/clientSecret 换服务令牌**；
+    令牌 `act=service`、`roles=[]`，能过的端点只由 scope 决定，所以 scope 必须显式给。
+    """
+    client_id = (getattr(args, "client_id", None) or "").strip()
+    client_secret = getattr(args, "client_secret", None) or ""
+    if client_secret.strip() == "" and sys.stdin.isatty():
+        try:
+            client_secret = getpass.getpass("clientSecret（输入不回显）：")
+        except (EOFError, KeyboardInterrupt):  # pragma: no cover - 人按了 Ctrl-C
+            client_secret = ""
+    if client_id == "" or client_secret.strip() == "":
+        return _fail("服务凭据登录需要 clientId 与 clientSecret（--client-id/--client-secret 或 $DSH_CLIENT_ID/$DSH_CLIENT_SECRET）。", EXIT_USAGE)
+
+    scope = _parse_scope(getattr(args, "scope", None))
+    body: dict[str, Any] = {"clientId": client_id, "clientSecret": client_secret.strip()}
+    if scope:
+        body["scope"] = scope
+
+    client = _client(args, base_url)
+    try:
+        response = client.request("POST", TOKEN_PATH, json_body=body, auth="none")
+        payload = response.json() or {}
+    except DshHttpError as exc:
+        return _fail(_explain_token_error(exc), EXIT_AUTH)
+    except DshNetworkError as exc:
+        return _fail(f"连不上平台（{base_url}）：{exc}", EXIT_AUTH)
+    except DshConfigError as exc:
+        return _fail(f"配置有误：{exc}", EXIT_USAGE)
+    finally:
+        client.close()
+
+    if not isinstance(payload.get("accessToken"), str):
+        return _fail("换令牌响应缺少 accessToken（契约 §3.1-A2）", EXIT_AUTH)
+
+    now = time.time()
+    creds = Credentials(
+        base_url=client.base_url,
+        portal_token=None,
+        access_token=str(payload["accessToken"]),
+        org_id=payload.get("orgId"),
+        roles=[str(r) for r in (payload.get("roles") or [])],
+        scope=[str(s) for s in (payload.get("scope") or [])],
+        expires_at=now + float(payload.get("expiresIn") or 1800),
+        saved_at=now,
+    )
+    path = credentials.save(creds)
+
+    print(f"已登录（服务凭据）：client={client_id}  org={creds.org_id or '-'}")
+    print(f"scope：{' '.join(creds.scope) or '-'}")
+    print(f"令牌过期：{_fmt_time(creds.expires_at)}（{_fmt_remaining(creds.expires_at)}）")
+    print(f"凭据文件：{path}")
+    return EXIT_OK
+
+
+def _explain_token_error(exc: DshHttpError) -> str:
+    if exc.status == 401:
+        return "服务凭据无效：clientId 不存在或 clientSecret 不对（服务端不区分两者）。"
+    if exc.status == 403 and exc.code == "TOKEN_SCOPE_MISMATCH":
+        return f"请求的 scope 超出该 client 的白名单：{exc.message}（检查 DSH__IDENTITY__CLIENTSCOPES 装配）"
+    return f"换令牌失败：{exc}"
 
 
 def _read_portal_token(given: str | None) -> str | None:
@@ -176,6 +266,12 @@ def run_login(args: argparse.Namespace) -> int:
         base_url = (existing.base_url if existing else "") or ""
     if base_url == "":
         return _fail("缺少平台地址：给 --base-url https://dsh.example.com 或设 $DSH_BASE_URL。", EXIT_USAGE)
+
+    # 服务凭据登录优先：给了 clientId 就完全不碰门户令牌（B30-I17 最小通路）。
+    if (getattr(args, "client_id", None) or "").strip() != "" or (
+        getattr(args, "client_secret", None) or ""
+    ).strip() != "" or os.environ.get("DSH_CLIENT_ID", "").strip() != "":
+        return _service_login(args, base_url)
 
     portal_token = _read_portal_token(getattr(args, "portal_token", None))
     if portal_token is None:

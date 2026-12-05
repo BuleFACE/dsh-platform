@@ -53,6 +53,30 @@ async function readBody(req: IncomingMessage, limit: number): Promise<string | n
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/**
+ * 取请求体（B30-I17 真机修复）。
+ *
+ * Nest 在模块中间件之前就挂了 `express.json()`；对 `application/json` 请求，**原始流已被它消费完**，
+ * 这里再 `for await (const chunk of req)` 读到的是空串——于是 `/v1/auth/token` 一律 400
+ * "clientId 必填"（I17 首轮真机实测：`curl -H 'content-type: application/json'` 复现；
+ * 改 `text/plain` 就正常，说明是 body 解析冲突而不是序列化问题）。
+ *
+ * 口径：**已经解析过就直接用解析结果**（重新序列化成字符串，控制器那边仍只认 `string`），
+ * 没解析过（非 json content-type）才读流。不改 `main.ts` 的 bodyParser 装配（那是 I60 白名单），
+ * 也不引入第二套解析器。
+ *
+ * 已知偏差（记账）：畸形 JSON / 超过 express 默认 100KB 时，body-parser 会先于本中间件回
+ * 它自己的 4xx 信封，而不是 §1.3 信封；本层只兜「未解析」与「本层 512KB 上限」两条路。
+ */
+export async function readMountBody(req: IncomingMessage, limit: number): Promise<string | null> {
+  const parsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (parsed !== undefined && parsed !== null && !Buffer.isBuffer(parsed)) {
+    const text = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+    return Buffer.byteLength(text, 'utf8') > limit ? null : text;
+  }
+  return readBody(req, limit);
+}
+
 function writeResult(res: ServerResponse, result: MountHttpResult): void {
   res.statusCode = result.status;
   for (const [key, value] of Object.entries(result.headers)) res.setHeader(key, value);
@@ -82,7 +106,7 @@ export class MountHttpMiddleware implements NestMiddleware {
 
     let body: string | undefined;
     if (method !== 'GET' && method !== 'HEAD') {
-      const read = await readBody(req, MOUNT_MAX_BODY_BYTES);
+      const read = await readMountBody(req, MOUNT_MAX_BODY_BYTES);
       if (read === null) {
         writeResult(res, mountError(413, 'PAYLOAD_TOO_LARGE', `body 超过 ${String(MOUNT_MAX_BODY_BYTES)} 字节`, { path }));
         return;
