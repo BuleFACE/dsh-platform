@@ -15,6 +15,12 @@ import type { SessionBindRecord } from './mcp/bind.js';
 import { synthesizePatch } from './mcp/patch-synth.js';
 import type { PresetChannel } from './preset.js';
 import {
+  renderProfilePatch,
+  type ProviderRoute,
+  type RenderOrgConfig,
+  type RenderPreset,
+} from './profile-render.js';
+import {
   InMemoryEventStore,
   type CanonicalEventInput,
   type CanonicalEventLike,
@@ -273,6 +279,19 @@ interface SdkTurnState {
   subscriber?: SdkSubscriber;
 }
 
+/** 预设渲染输入包：I09 渲染器所需的合成预设 + 组织配置 + 全局 provider 路由表。 */
+export interface PresetRenderBundle {
+  readonly preset: RenderPreset;
+  readonly org: RenderOrgConfig;
+  readonly routes: readonly ProviderRoute[];
+}
+
+/**
+ * 预设 manifest 解析器：按预设 id 取渲染输入；查不到返回 `undefined`（这是"预设不存在"，
+ * 与"渲染失败"区分开）。解析器由装配侧（平台合成链路）注入；本桥不查库、不自带注册表。
+ */
+export type PresetManifestResolver = (presetId: string) => PresetRenderBundle | undefined;
+
 /** 注入 SdkHost 时的进程级路由/握手参数（profile 与会话绑定，路由与 provider/model 进程级固定）。 */
 export interface SdkHostAttachOptions {
   /** 模型路由标识；进池键 `@<route>` 段。缺省取 `DSH_SDK_MODEL_ROUTE`，再缺省 `default`。 */
@@ -288,9 +307,16 @@ export interface SdkHostAttachOptions {
   /**
    * 内置 profile 名（B30-I18）：进池键的 `profile` 段、装配 `--profile`。
    * 缺省取 `config.preset.profile` / `DSH_PRESET_PROFILE` / `headless`。
-   * **与预设 id 严格分开**——预设 id 走 `SdkLaunchSpec.preset`（`--preset`）。
+   * **与预设 id 严格分开**——预设 id 只进池键分组，由 bridge 侧渲染成 patch 经 `--patch` 下传。
    */
   profile?: string;
+  /**
+   * 预设 manifest 解析器（B30-I18-rework）：带预设的会话先解析 manifest → I09 渲染器产 patch
+   * → 落盘后经 `--patch` 下传常驻进程。未注入时带预设会话按 `PRESET_NOT_FOUND` 拒绝，不静默跑无预设。
+   */
+  presetResolver?: PresetManifestResolver;
+  /** 预设 patch 产物落盘目录；缺省取 `DSH_PATCH_DIR` 环境变量，再缺省 `<workspaceRoot>/preset-patches`。测试可注入。 */
+  presetPatchDir?: string;
 }
 
 /** 常驻进程内一条 JSON-RPC 待决请求。 */
@@ -325,6 +351,17 @@ class SdkRpcError extends Error {
   }
 }
 
+/**
+ * 预设渲染链路错误（B30-I18-rework）：携带桥内错误码，由 runSdkTurn 映射成 turn 错误终态。
+ * 三条失败路径（不存在 / 渲染失败 / 落盘失败）都走它，fail-loud 不静默回退无预设。
+ */
+class PresetBridgeError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = 'PresetBridgeError';
+  }
+}
+
 export class EngineRunner {
   private readonly config: BridgeConfig;
   private readonly sessions = new Map<string, SessionRecord>();
@@ -346,6 +383,8 @@ export class EngineRunner {
     Pick<SdkHostAttachOptions, 'modelRoute' | 'provider' | 'model' | 'home' | 'profile'>
   > | null = null;
   private sdkRouteResolver: ((record: SessionRecord) => string) | null = null;
+  private presetResolver: PresetManifestResolver | null = null;
+  private presetPatchDir: string | null = null;
   private readonly sdkBridges = new Map<string, SdkEntryBridge>();
   version = 'unknown';
 
@@ -420,6 +459,8 @@ export class EngineRunner {
         'headless',
     };
     this.sdkRouteResolver = options.resolveModelRoute ?? null;
+    this.presetResolver = options.presetResolver ?? null;
+    this.presetPatchDir = (options.presetPatchDir ?? '').trim() || null;
   }
 
   /** 常驻进程 stdout 行回调（由装配侧经 SdkHost 构造参数接入）；只做 JSON-RPC 帧解析与事件归键。 */
@@ -923,6 +964,52 @@ export class EngineRunner {
     return file;
   }
 
+  /**
+   * 把预设单向渲染成 patch 文件（B30-I18-rework；预设 → profile patch，宿主只传 `--patch`）。
+   * 复用 I09 纯函数渲染器 `renderProfilePatch`，不另写一套渲染器。三条失败路径 fail-loud：
+   * - 解析器未注入 / 查不到 manifest → `PRESET_NOT_FOUND`；
+   * - 渲染器抛错（缺名 / 缺模型 / 模型不在路由 / 路由歧义）→ `PRESET_RENDER_FAILED`；
+   * - 目录不可建 / 文件不可写 → `PRESET_PATCH_WRITE_FAILED`。
+   * 任一失败都不静默按"无预设"继续起进程。
+   */
+  private resolvePresetPatch(preset: string, modelRoute: string): string {
+    const resolver = this.presetResolver;
+    if (resolver === null) {
+      throw new PresetBridgeError('PRESET_NOT_FOUND', `预设 manifest 解析器未装配，无法装载预设: ${preset}`);
+    }
+    const bundle = resolver(preset);
+    if (bundle === undefined) {
+      throw new PresetBridgeError('PRESET_NOT_FOUND', `预设不存在: ${preset}`);
+    }
+    let rendered;
+    try {
+      rendered = renderProfilePatch(bundle.preset, bundle.org, bundle.routes);
+    } catch (err) {
+      throw new PresetBridgeError('PRESET_RENDER_FAILED', `预设渲染失败: ${errorMessage(err)}`);
+    }
+    try {
+      return this.writePresetPatch(preset, modelRoute, rendered.patchYamlText);
+    } catch (err) {
+      throw new PresetBridgeError('PRESET_PATCH_WRITE_FAILED', `预设 patch 落盘失败: ${errorMessage(err)}`);
+    }
+  }
+
+  /**
+   * 渲染产物落盘（0600，覆盖写、不追加）。目录优先级：装配注入 `presetPatchDir` > 环境变量
+   * `DSH_PATCH_DIR` > `<workspaceRoot>/preset-patches`（workspaceRoot 是 Pod 内 emptyDir，启动期已校验可写）。
+   * 文件名按（预设 × 路由）归一，同一组合重渲染覆盖同一文件；不同路由互不串写。
+   */
+  private writePresetPatch(preset: string, modelRoute: string, yaml: string): string {
+    const envDir = (process.env.DSH_PATCH_DIR ?? '').trim();
+    const dir = this.presetPatchDir ?? (envDir !== '' ? envDir : path.join(this.config.workspaceRoot, 'preset-patches'));
+    mkdirSync(dir, { recursive: true });
+    const safePreset = preset.replace(/[^A-Za-z0-9._-]+/g, '-');
+    const safeRoute = modelRoute.replace(/[^A-Za-z0-9._-]+/g, '-');
+    const file = path.join(dir, `preset-${safePreset}-${safeRoute}.yml`);
+    writeFileSync(file, yaml, { mode: 0o600 });
+    return file;
+  }
+
   /** 关闭会话时清理绑定记录与会话级 patch 目录。 */
   private cleanupBind(sessionId: string): void {
     if (!this.mcpRuntime) return;
@@ -1185,10 +1272,22 @@ export class EngineRunner {
       return;
     }
     const modelRoute = this.sdkRouteResolver?.(record) ?? opts.modelRoute;
-    // B30-I18：`--profile` 只放内置 profile 名（进程级固定），会话请求的预设 id 走 `--preset`。
-    // 老实现把 `record.agentPreset`（调用方常塞 agentId）填进 profile 槽，闭包报
-    // `profile "agt_..." does not exist`。这里两者严格分开，且预设为空就不传。
+    // B30-I18-rework：`--profile` 只放内置 profile 名（进程级固定）。闭包 CLI 没有 `--preset`
+    // 开关——预设由桥侧单向渲染成 patch 文件，经 `--patch <产物>` 下传；预设 id 只进池键分组。
     const preset = (record.agentPreset ?? '').trim();
+    let patches: string[] = [];
+    if (preset !== '') {
+      let patchFile: string;
+      try {
+        patchFile = this.resolvePresetPatch(preset, modelRoute);
+      } catch (err) {
+        const code = err instanceof PresetBridgeError ? err.code : 'PRESET_RENDER_FAILED';
+        console.error(`[bridge] 预设装载失败 ${record.sessionId}/${preset}: ${errorMessage(err)}`);
+        this.failSdkTurn(turn, code, errorMessage(err));
+        return;
+      }
+      patches = [patchFile];
+    }
     const spec: SdkLaunchSpec = {
       key: {
         profile: opts.profile,
@@ -1196,7 +1295,7 @@ export class EngineRunner {
         // 预设进池键：一个常驻进程只挂一个预设，不同预设不能共用进程。
         ...(preset === '' ? {} : { preset }),
       },
-      patches: [],
+      patches,
       home: opts.home,
       cwd: record.cwd,
       env: childEnvRecord(record, opts.home),
