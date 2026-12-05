@@ -612,8 +612,10 @@ export class PresetController {
       if (subject.orgId !== undefined && preset.orgId !== null && preset.orgId !== subject.orgId) {
         return presetError(403, 'ORG_MISMATCH', '跨组织访问被拒绝', { orgId: preset.orgId });
       }
-      // draft 不对外（只给 owner 看自己的草稿；跨组织已在上一步挡住）
-      if (preset.status === 'draft' && subject.typ === 'service') {
+      // draft 可见性：仅「同组织」service 主体可读本组织草稿；跨组织已在上一步挡住，
+      // subject 未绑 orgId（undefined）或预设为平台通用（orgId=null）一律 fail-closed 仍拒。
+      const sameOrgDraft = subject.orgId !== undefined && preset.orgId === subject.orgId;
+      if (preset.status === 'draft' && subject.typ === 'service' && !sameOrgDraft) {
         return presetError(404, 'PRESET_NOT_FOUND', `预设不存在（${presetId}）`);
       }
       return jsonResponse(200, toPresetView(preset, { includeManifest: true }));
