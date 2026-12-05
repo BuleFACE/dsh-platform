@@ -5,6 +5,7 @@
  * 串起最小集全链路（草案 §4.3 I15、§8 风险 10/11）：
  *   01 健康探测（platform-core / engine-bridge `/healthz`）
  *   02 compose 起栈（或对已起栈跳过编排）
+ *   02b `dsh login`：服务凭据换平台令牌落本地（03/03b/04 走 v1 面，只认 Bearer）
  *   03 `dsh agent create` 建服务账号 / 预设
  *   04 `dsh plugin set` 给预设装 / 改插件配置（含一个 MCP 服务条目）
  *   05 restart-required 重启池键进程（I10 口径：禁 HMR，不是热生效）
@@ -226,7 +227,7 @@ step('02-compose-up', 'compose 起栈（`docker compose up -d`）', async () => 
   return { status: 'PASS', detail: `compose up -d 成功；\n${ps.stdout.trim()}` };
 });
 
-// 02b 登录：服务凭据换平台令牌落本地凭据目录（B30-I23 主路；缺凭据则走内部令牌兜底）
+// 02b 登录：服务凭据换平台令牌落本地凭据目录（B30-I23；v1 业务面只认 Bearer，内部令牌不覆盖）
 step('02b-login', '`dsh login`：服务凭据换平台令牌落本地', async () => {
   if (dryRun) {
     printPlan(cfg.cliBin, [...cfg.cliArgs, 'login', '--client-id', cfg.clientId || '<client-id>',
@@ -234,7 +235,7 @@ step('02b-login', '`dsh login`：服务凭据换平台令牌落本地', async ()
     return { status: 'PLANNED', detail: 'dry-run：不换令牌' };
   }
   if (!cfg.clientId || !cfg.clientSecret) {
-    return { status: 'SKIP', detail: '未给 BOOTSTRAP_CLIENT_ID/BOOTSTRAP_CLIENT_SECRET（或 DSH_CLIENT_ID/DSH_CLIENT_SECRET）：03/03b/04 走内部令牌兜底' };
+    return { status: 'SKIP', detail: '未给 BOOTSTRAP_CLIENT_ID/BOOTSTRAP_CLIENT_SECRET（或 DSH_CLIENT_ID/DSH_CLIENT_SECRET）：03/03b/04 无平台令牌，将在 v1 面 401/403 收口；内部令牌只认 /internal/*，不能替代 login' };
   }
   const loginArgs = [...cfg.cliArgs, 'login', '--client-id', cfg.clientId,
     '--client-secret', cfg.clientSecret, '--scope', cfg.scope, '--base-url', cfg.baseUrl];

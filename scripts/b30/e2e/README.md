@@ -40,7 +40,7 @@ restart-required 重启池键进程 → MCP probe → SDK 第一轮事件流 →
 | `DSH_MCP_URL` | `http://127.0.0.1:8300/mcp` | http transport 的 MCP 端点 URL；缺省指向 compose 内 `mcp-demo` 演示占位服务（B30-I20，不是 MCP 本体） | 否 |
 | `DSH_MCP_COMMAND` / `DSH_MCP_ARGS` | （空） | stdio transport 的命令与逗号分隔参数 | 否 |
 | `DSH_ECHO_PROVIDER` | `1` | 回声 provider 开关；取值 `1/0/true/false` | 否 |
-| `DSH_INTERNAL_TOKEN` | （空） | 内部令牌（turn 回流只认 `X-Internal-Token`；也是 03/03b/04 无平台令牌时的兜底） | **是**，不入日志 / 回执 |
+| `DSH_INTERNAL_TOKEN` | （空） | 内部令牌：仅 `/internal/*` 内部面认 `X-Internal-Token`（turn 回流等）；**v1 业务面（`/v1/agents`、`/v1/presets` 等）只认 Bearer**，内部令牌不能替代 login 跑通 03/03b/04 | **是**，不入日志 / 回执 |
 | `BOOTSTRAP_CLIENT_ID` / `DSH_CLIENT_ID` | （空） | 服务凭据登录 clientId；给了就由 `02b-login` 先 `dsh login` 落平台令牌 | 否 |
 | `BOOTSTRAP_CLIENT_SECRET` / `DSH_CLIENT_SECRET` | （空） | 服务凭据登录 clientSecret；只经子进程环境 / 命令行传，回执日志不回显 | **是**，不入日志 / 回执 |
 | `DSH_SCOPE` | `agent:rw,preset:rw` | 服务凭据登录申请的 scope（必须落在该 client 的白名单内） | 否 |
@@ -83,11 +83,21 @@ node scripts/b30/e2e/mcp-probe.mjs --service demo-mcp --transport http --url htt
    mongo `27017`、nats `4222`、postgres `5432`。
 4. **凭据注入**：参照 `deploy/compose/compose.env.example` 备好 `.env`；e2e 进程另需
    `DSH_INTERNAL_TOKEN`（与桥 `DSH_INTERNAL_TOKEN` 同一值）。
-5. **CLI 登录**：编排 `02b-login` 步骤在 03 之前用 `BOOTSTRAP_CLIENT_ID/SECRET`（或 `DSH_CLIENT_ID/SECRET`）跑
-   `dsh login` 把平台令牌落到本地凭据目录；没给服务凭据时该步 SKIP，03/03b/04 退回内部令牌兜底。
-   未装 Python wheel 时把 `clients/python/dsh-sdk`、`clients/python/dsh-cli` 加进 `PYTHONPATH`，或用
+5. **CLI 登录（03/03b/04 的唯一通路）**：编排 `02b-login` 步骤在 03 之前用
+   `BOOTSTRAP_CLIENT_ID/SECRET`（或 `DSH_CLIENT_ID/SECRET`）跑 `dsh login`，把平台令牌落到本地凭据目录。
+   03 / 03b / 04 打的是 v1 业务面，只认 Bearer 平台令牌；**内部令牌兜底只对 `/internal/*` 内部面有效，
+   不能替代 login 跑通这三步**。未给服务凭据时 `02b-login` 记 SKIP，后续 v1 步骤仍会因 401/403 收口为鉴权失败，
+   不要把它误读成"没凭据也能建 agent / 写插件"。未装 Python wheel 时把
+   `clients/python/dsh-sdk`、`clients/python/dsh-cli` 加进 `PYTHONPATH`，或用
    `DSH_CLI_BIN=python` + `DSH_CLI_ARGS=-m,dsh_cli.__main__`。
 6. **SDK 路径**：driver 用 `DSH_SDK_PATH=clients/python/dsh-sdk` 指向仓内包即可，不必安装。
+
+> **鉴权口径（复跑前必读）**：两套令牌各管一面，不互通。
+>
+> - **平台令牌（Bearer）**：`02b-login` 用服务凭据换得、落本地凭据目录；`/v1/agents`、`/v1/presets`
+>   等 v1 业务面只认它。03 建 agent、03b 读明细、04 写插件 **只能**走这条路。
+> - **内部令牌（`X-Internal-Token`）**：只被 `/internal/*` 内部面接受（turn 回流、内部读预设等）；
+>   CLI 在本地无平台凭据时会拿它兜底发请求，但 v1 业务面收到内部头仍回 401/403，**不能**替代 login 跑通 04。
 
 ### 4.2 起栈与执行
 
@@ -118,7 +128,7 @@ node scripts/b30/e2e/e2e-run.mjs --run
 | `00-config` | 地址可解析、transport 合法、回声开关取值合法、run 模式有内部令牌 | 任一配置非法 | — |
 | `01-health` | platform-core 与 bridge `/healthz` 均 200 | 任一健康端点非 200 / 不可达 | — |
 | `02-compose-up` | `compose up -d` 退出码 0，`ps` 六服务在列 | 起栈非零退出 | `DSH_COMPOSE_SKIP=1` |
-| `02b-login` | `dsh login` 退出码 0，本地凭据目录落平台令牌 | login 非零退出 | 未给服务凭据 clientId/secret（走内部令牌兜底） |
+| `02b-login` | `dsh login` 退出码 0，本地凭据目录落平台令牌 | login 非零退出 | 未给服务凭据 clientId/secret（此后 v1 步骤只能 401/403 收口；内部令牌不覆盖 v1 面） |
 | `03-agent-create` | 响应带回 `agentId`（`--from` 落 draft 预设并绑定 presetId） | CLI 非零退出 / 无 agentId | — |
 | `03b-agent-show` | 详情回带 `presetId`，且回读 `agentId` 与创建一致 | show 非零 / 响应非 JSON / agentId 不一致 / 未带 presetId | — |
 | `04-plugin-set` | 用 03b 回读的 presetId 回写插件条目成功 | CLI 非零退出 / 03b 未回读到 presetId | — |
