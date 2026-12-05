@@ -12,12 +12,15 @@ import {
   Res,
   UnauthorizedException,
 } from '@nestjs/common';
-import { buildModelList, EngineError, pipeChatCompletion, type ChatCompletionRequest, type EngineAdapter, type SseSink } from '@dsh/shared';
+import { buildModelList, EngineError, pipeChatCompletion, type ChatCompletionRequest, type EngineAdapter, type JsonObject, type SseSink } from '@dsh/shared';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { ENGINE_ADAPTER } from '../engine/engine.module.js';
 import { SessionService } from '../session/session.service.js';
 import { WorkspaceArchiveService } from '../archive/workspace-archive.service.js';
+import { composePreset, type ComposedPreset } from '../org/preset-composer.js';
+import type { OrgConfig } from '../org/org-config.repository.js';
+import type { Preset } from '../org/preset.repository.js';
 import { FACADE_AUTH_RESULT_HEADER, type FacadeAuthOutcome, type FacadeAuthGuard } from './facade-auth.guard.js';
 
 interface SseResponse {
@@ -65,6 +68,26 @@ function parseBearer(authorization: string | undefined): string | undefined {
   return token;
 }
 
+function errText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * I05 预设只读端口：门面只按 `metadata.agentPreset` 取合成结果，不直连 PG 仓储；
+ * 仓储适配由装配侧实现并注入（端口形状在本类内固定，避免门面依赖具体仓储实现）。
+ */
+export interface FacadePresetQuery {
+  get(presetId: string): Promise<Preset | null>;
+}
+
+/** I05 组织配置只读端口：合成预设时取当前部署组织的职责/成员上下文。 */
+export interface FacadeOrgQuery {
+  get(orgId: string): Promise<OrgConfig | null>;
+}
+
+export const FACADE_PRESET_QUERY = 'FACADE_PRESET_QUERY';
+export const FACADE_ORG_QUERY = 'FACADE_ORG_QUERY';
+
 /**
  * OpenAI 兼容入口，供 LibreChat custom endpoint 使用。
  * 路径前缀 /v1 来自配置（facade.basePath），不在此硬编码。
@@ -102,6 +125,8 @@ export class FacadeController {
     @Inject(SessionService) private readonly sessions: SessionService,
     @Optional() @Inject(WorkspaceArchiveService) private readonly archive?: WorkspaceArchiveService,
     @Optional() private readonly authGuard?: FacadeAuthGuard,
+    @Optional() @Inject(FACADE_PRESET_QUERY) private readonly presetQuery?: FacadePresetQuery,
+    @Optional() @Inject(FACADE_ORG_QUERY) private readonly orgQuery?: FacadeOrgQuery,
   ) {}
 
   private assertBearer(authorization: string | undefined): void {
@@ -177,6 +202,48 @@ export class FacadeController {
     return `key:${digest}`;
   }
 
+  /**
+   * I05：按 `metadata.agentPreset` 取预设合成结果（systemPrompt / model / mcp(plugins)）。
+   * 降级口径：未注入仓储端口 / 预设不存在 / 仓储或合成失败 → 返回 null；
+   * 门面按无预设处理，会话打开请求与未传 agentPreset 时逐字一致，失败只记 WARN 不打断对话。
+   */
+  private async resolveComposedPreset(agentPreset: string): Promise<ComposedPreset | null> {
+    if (!this.presetQuery) return null;
+
+    let preset: Preset | null;
+    try {
+      preset = await this.presetQuery.get(agentPreset);
+    } catch (error) {
+      this.logger.warn(`预设读取失败 preset=${agentPreset} error=${errText(error)}`);
+      return null;
+    }
+    if (preset === null) return null;
+
+    const orgId = (this.config.c7?.orgId ?? '').trim();
+    const org = orgId !== '' ? await this.orgQuery?.get(orgId).catch(() => null) : null;
+    const fallbackOrg: OrgConfig = {
+      orgId,
+      name: '',
+      parentOrgId: null,
+      responsibilities: '',
+      members: [],
+      subscriptions: [],
+      schedules: [],
+      createdAt: '',
+      updatedAt: '',
+    };
+
+    try {
+      return composePreset(
+        { preset, org: org ?? fallbackOrg },
+        { defaultModel: this.config.facade.models[0]?.id },
+      );
+    } catch (error) {
+      this.logger.warn(`预设合成失败 preset=${agentPreset} error=${errText(error)}`);
+      return null;
+    }
+  }
+
   @Get('models')
   listModels(
     @Headers('authorization') authorization: string | undefined,
@@ -220,12 +287,31 @@ export class FacadeController {
     req.on('aborted', onAbort);
 
     const requestId = req.headers['x-request-id'];
+    // I05：`metadata.agentPreset` 有值时取预设合成结果随会话打开请求下发；
+    // 无值 / 预设不存在 / 合成失败一律回退现状，打开请求与未传 agentPreset 时逐字一致。
+    const rawMetadata = (body as unknown as { metadata?: unknown }).metadata;
+    const rawPresetId =
+      rawMetadata !== null && typeof rawMetadata === 'object'
+        ? (rawMetadata as Record<string, unknown>).agentPreset
+        : undefined;
+    const agentPreset = typeof rawPresetId === 'string' ? rawPresetId.trim() : '';
+    const composed = agentPreset !== '' ? await this.resolveComposedPreset(agentPreset) : null;
+
+    const openMetadata: JsonObject = {};
+    if (requestId) openMetadata.requestId = requestId;
+    if (composed) {
+      openMetadata.agentPreset = agentPreset;
+      openMetadata.plugins = composed.mcp as unknown as JsonObject[];
+      openMetadata.presetMeta = composed.meta as unknown as JsonObject;
+    }
+
     // BLK-2：principal 服务端派生；请求体 user 字段被忽略，不进入句柄/审计。
     const handle = await this.sessions.open({
       userId: principal,
-      model: body.model,
+      model: composed?.model ?? body.model,
       ...(typeof body.sessionId === 'string' && body.sessionId ? { sessionId: body.sessionId } : {}),
-      ...(requestId ? { metadata: { requestId } } : {}),
+      ...(composed && composed.systemPrompt ? { systemPrompt: composed.systemPrompt } : {}),
+      ...(requestId || composed ? { metadata: openMetadata } : {}),
     });
 
     // 会话已回传的 out/ 产物清单：随收尾帧挂到助手消息；存档读取失败不阻断对话。
