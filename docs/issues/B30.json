@@ -321,14 +321,14 @@
         "I17"
       ],
       "wave": 8,
-      "status": "in_review",
+      "status": "merged",
       "branch": "issue/30-I18",
-      "pr": null,
+      "pr": 122,
       "whitelist": [
         "packages/engine-bridge/**"
       ],
       "receipt": "docs/reviews/B30-I18-回执.md",
-      "merge_sha": null
+      "merge_sha": "31786a2"
     }
   ],
   "progress": [
@@ -347,5 +347,5 @@
     "2026-12-05 21:20 · I15 merged f92e3dc (#117)；batch/30=f92e3dc（16/16 全部合入）",
     "2026-12-05 21:20 · I15 merged f92e3dc (#117)；batch/30=f92e3dc（16/16 全部合入）"
   ],
-  "status": "in_review"
+  "status": "merged"
 }
