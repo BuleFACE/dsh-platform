@@ -58,6 +58,8 @@ import { DueScanner } from '../org/ticker/scanner.js';
 import { TICKER_INTERVAL_MS, TickerScheduler } from '../org/ticker/ticker.scheduler.js';
 import { TICKER_FIRE_PATH, TickerController, createTickerNodeHandler, staticTickerTokenAuth } from '../org/ticker/ticker.controller.js';
 import type { PgPoolLike } from '../session/session-binding.js';
+import { assembleButlerRunner } from './ports/runner-assembly.js';
+import type { FacadeChatPort, WakeSessionPort } from './wake-runner.js';
 import { WakeLogRepository } from './wake-log.repository.js';
 
 /* ───────────────────────────── 配置 ───────────────────────────── */
@@ -81,6 +83,19 @@ export interface ButlerConfig {
   pgPoolMax: number;
   /** 关掉定时轮（只留手动 fire）——演示排障时用。 */
   tickerEnabled: boolean;
+  /* ── I28a：session / facade 两端口出站配置 ── */
+  /** 平台源站（无尾斜杠），内部会话面与 facade 面都在它下面。 */
+  platformUrl: string;
+  /** facade 全局前缀（OpenAI 兼容面挂在它下面），缺省 `/v1`。 */
+  facadeBasePath: string;
+  /** 内部会话面令牌（`X-Internal-Token`，复用 archive.internalToken 口径）；空 = session 端口未接线。 */
+  internalToken: string;
+  /** facade 服务令牌（`act=service`，scope ⊇ `session:read`）；空 = facade 端口未接线。 */
+  facadeServiceToken: string;
+  /** 出站模型 id；留空由 facade/引擎侧兜底。 */
+  facadeModel: string;
+  /** 端口单次请求超时（毫秒）。 */
+  portTimeoutMs: number;
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
@@ -129,6 +144,12 @@ export function parseButlerConfig(env: Record<string, string | undefined> = proc
     pgUrl: (env.DSH__SESSION__PG__URL ?? '').trim(),
     pgPoolMax: posInt(env.DSH__SESSION__PG__POOLMAX, 5, 'DSH__SESSION__PG__POOLMAX'),
     tickerEnabled: bool(env.BUTLER_TICKER_ENABLED, true),
+    platformUrl: (env.BUTLER_PLATFORM_URL ?? env.DSH_ARCHIVE_PLATFORM_URL ?? 'http://127.0.0.1:3100').trim(),
+    facadeBasePath: (env.BUTLER_FACADE_BASEPATH ?? '/v1').trim(),
+    internalToken: (env.DSH__ARCHIVE__INTERNALTOKEN ?? env.DSH_INTERNAL_TOKEN ?? '').trim(),
+    facadeServiceToken: (env.BUTLER_FACADE_SERVICE_TOKEN ?? env.DSH__FACADE__APIKEY ?? '').trim(),
+    facadeModel: (env.BUTLER_FACADE_MODEL ?? '').trim(),
+    portTimeoutMs: posInt(env.BUTLER_PORT_TIMEOUT_MS, 30_000, 'BUTLER_PORT_TIMEOUT_MS'),
   };
 }
 
@@ -156,8 +177,13 @@ export interface ButlerRuntimeDeps {
   pool?: PgPoolLike;
   /**
    * I44 的唤醒执行。**没给就明确不启动 `org-wake`**（宁可不醒，也不要挂一个只烧投递次数的空 runner）。
+   * 显式给定时优先；未给则由 I28a 的装配工厂按配置造生产 adapter。
    */
   wakeRunner?: WakeRunner;
+  /** I28a：会话端口替身（测试用）；给了就不造 HTTP session adapter。 */
+  sessionPort?: WakeSessionPort;
+  /** I28a：模型面端口替身（测试用）；给了就不造 HTTP facade adapter。 */
+  facadePort?: FacadeChatPort;
   /** 唤醒循环启动器（默认 `startWakeLoop`；测试注入替身用）。**全文件只许一处调用**。 */
   wakeLoopStarter?: typeof startWakeLoop;
   deadLetterSink?: DeadLetterSink;
@@ -327,12 +353,24 @@ export class ButlerRuntime {
       onError: (error) => this.logger.warn(`[butler] 死信记账失败：${error.message}`),
     });
 
+    /* ⑥.5 I28a：装配生产 runner——session / facade 两端口的 HTTP adapter 接既有 wake_log 仓储。
+       显式 `deps.wakeRunner` 优先；未给则按配置组装，缺料（内部令牌 / facade 服务令牌为空）
+       返回 `null`，走下面的「未装配」守卫：不挂空 runner、不静默起第二个 org-wake 消费者。 */
+    const assembly = assembleButlerRunner({
+      config: this.config,
+      wakeLog,
+      pool,
+      ...(this.deps.sessionPort === undefined ? {} : { sessionPort: this.deps.sessionPort }),
+      ...(this.deps.facadePort === undefined ? {} : { facadePort: this.deps.facadePort }),
+    });
+    const wakeRunner: WakeRunner | undefined = this.deps.wakeRunner ?? assembly?.runner;
+
     /* ⑦ 唤醒循环（I43）——**唯一一处** `startWakeLoop`，`org-wake` 只挂这一个消费者 */
-    if (this.deps.wakeRunner === undefined) {
+    if (wakeRunner === undefined) {
       this.reason = 'wake-runner-not-assembled';
       this.logger.warn(
-        '[butler] 唤醒循环未启动：I44 的 WakeRunner 还没装配（I44 落地后在本工厂注入即可，' +
-          '但**不得**再起第二个 org-wake 消费者）。ticker 与 /mcp 已可用。',
+        '[butler] 唤醒循环未启动：WakeRunner 还没装配（缺 session 内部令牌或 facade 服务令牌；' +
+          '**不得**再起第二个 org-wake 消费者）。ticker 与 /mcp 已可用。',
       );
     } else {
       const starter = this.deps.wakeLoopStarter ?? startWakeLoop;
@@ -350,7 +388,7 @@ export class ButlerRuntime {
           connection: connection as unknown as Pick<NatsConnection, 'jetstream' | 'jetstreamManager'>,
           dedupe,
           wakeLog,
-          runner: this.deps.wakeRunner,
+          runner: wakeRunner,
         },
       );
       this.logger.log(

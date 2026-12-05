@@ -1,0 +1,127 @@
+/**
+ * B30-I28a · runner 装配收口单测。
+ *
+ * 两条守卫（issue 验收判据 1）：
+ *   - 「runner 已装配 → org-wake 起」：session 内部令牌 + facade 服务令牌齐备时，装配工厂造出生产
+ *     runner，唤醒循环启动器被调用一次，`reason` 不再是 `wake-runner-not-assembled`；
+ *   - 「未装配 → 保持原 reason、不静默起消费者」：缺料时不挂空 runner，启动器 0 次调用，
+ *     `reason` 保持 `wake-runner-not-assembled`。
+ *
+ * 另钉 I28a 新增 env 配置的归一与优先级。
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  ButlerRuntime,
+  parseButlerConfig,
+  type ButlerConfig,
+  type ButlerConnection,
+  type ButlerLogger,
+  type ButlerRuntimeDeps,
+} from '../butler.module.js';
+
+function baseConfig(over: Partial<ButlerConfig> = {}): ButlerConfig {
+  return {
+    enabled: true,
+    natsUrl: 'nats://nats:4222',
+    mcpServiceToken: 'svc-token',
+    tickerToken: 'tick-token',
+    tickerIntervalMs: 15_000,
+    maxConcurrentOrgs: 4,
+    maxWakesPerHour: 20,
+    maxWakeAttempts: 5,
+    orgAllowList: undefined,
+    selfPrincipals: [],
+    pgUrl: 'postgres://dsh@pg:5432/dsh',
+    pgPoolMax: 5,
+    tickerEnabled: true,
+    platformUrl: 'http://127.0.0.1:3100',
+    facadeBasePath: '/v1',
+    internalToken: '',
+    facadeServiceToken: '',
+    facadeModel: '',
+    portTimeoutMs: 30_000,
+    ...over,
+  };
+}
+
+function runtimeHarness(withTokens: boolean) {
+  const state = { started: 0 };
+  const warns: string[] = [];
+  const logger: ButlerLogger = {
+    log: () => undefined,
+    warn: (message) => warns.push(message),
+    error: () => undefined,
+  };
+  const connection: ButlerConnection = {
+    jetstream: () => ({ async publish() { return { seq: 1, duplicate: false }; } }),
+    jetstreamManager: async () => ({ streams: {} }),
+    async drain() {},
+    async close() {},
+  };
+  const deps: ButlerRuntimeDeps = {
+    connectNats: async () => connection,
+    ensureStream: async () => ({ action: 'unchanged', name: 'ORG_EVENTS' }),
+    pool: { query: async () => ({ rows: [] }) } as never,
+    logger,
+    wakeLoopStarter: async () => {
+      state.started += 1;
+      return { durableName: 'org-wake', stop: () => undefined, done: async () => undefined, stats: () => ({}) };
+    },
+  };
+  const runtime = new ButlerRuntime(
+    baseConfig(withTokens ? { internalToken: 'int-secret', facadeServiceToken: 'svc-secret' } : {}),
+    deps,
+  );
+  return { runtime, state, warns };
+}
+
+describe('assembleButlerRunner · 守卫用例', () => {
+  it('runner 已装配 → org-wake 起', async () => {
+    const { runtime, state } = runtimeHarness(true);
+    await runtime.start();
+
+    expect(state.started).toBe(1);
+    expect(runtime.status()).toMatchObject({ wakeLoop: 'running', durableName: 'org-wake' });
+    expect(runtime.status().reason).not.toBe('wake-runner-not-assembled');
+  });
+
+  it('未装配 → 保持原 reason、不静默起消费者', async () => {
+    const { runtime, state, warns } = runtimeHarness(false);
+    await runtime.start();
+
+    expect(state.started).toBe(0);
+    expect(runtime.status()).toMatchObject({ wakeLoop: 'not-assembled', durableName: null });
+    expect(runtime.status().reason).toBe('wake-runner-not-assembled');
+    expect(warns.join('\n')).toContain('不得**再起第二个');
+  });
+});
+
+describe('parseButlerConfig · I28a 端口配置', () => {
+  it('内部令牌 / facade 服务令牌 / 平台源站 / 模型 env 归一', () => {
+    const config = parseButlerConfig({
+      DSH__ARCHIVE__INTERNALTOKEN: ' int ',
+      DSH__FACADE__APIKEY: 'facade-key',
+      BUTLER_PLATFORM_URL: 'http://platform-core:3100',
+      BUTLER_FACADE_MODEL: 'qwen-flash',
+    });
+    expect(config).toMatchObject({
+      internalToken: 'int',
+      facadeServiceToken: 'facade-key',
+      platformUrl: 'http://platform-core:3100',
+      facadeBasePath: '/v1',
+      facadeModel: 'qwen-flash',
+    });
+  });
+
+  it('优先级：BUTLER_FACADE_SERVICE_TOKEN 覆盖 DSH__FACADE__APIKEY；DSH_INTERNAL_TOKEN 兜底内部令牌', () => {
+    expect(
+      parseButlerConfig({
+        BUTLER_FACADE_SERVICE_TOKEN: 'svc-a',
+        DSH__FACADE__APIKEY: 'svc-b',
+        DSH_INTERNAL_TOKEN: 'int-b',
+      }).facadeServiceToken,
+    ).toBe('svc-a');
+    expect(parseButlerConfig({ DSH_INTERNAL_TOKEN: 'int-b' }).internalToken).toBe('int-b');
+  });
+});
