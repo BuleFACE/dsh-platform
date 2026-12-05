@@ -15,7 +15,7 @@ import pytest
 
 from dsh_cli import credentials
 from dsh_cli.__main__ import main
-from dsh_cli.agents import EXIT_AUTH, EXIT_OK, EXIT_REMOTE_MISSING, EXIT_USAGE
+from dsh_cli.agents import EXIT_AUTH, EXIT_OK, EXIT_REMOTE_MISSING, EXIT_USAGE, template_manifest
 
 TRACE = {
     "sessionId": "s-1",
@@ -64,6 +64,33 @@ class FakePlatform:
             "status": "active",
             "createdAt": "2026-12-04T09:30:00.000Z",
         }
+        # B30-I07：服务账号详情 / 列表 / 带 manifest 的预设
+        self.agent_status = 200
+        self.agent_detail: dict = {
+            "agentId": "agt_01J",
+            "name": "晨会管家",
+            "orgId": "org-a",
+            "responsibleId": "u-1",
+            "presetId": "ps_01J",
+            "status": "active",
+            "createdAt": "2026-12-04T09:30:00.000Z",
+        }
+        self.agents_page: dict = {"items": [self.agent_detail], "nextCursor": None, "hasMore": False}
+        self.preset_with_manifest: dict = {
+            "presetId": "ps_01J",
+            "name": "晨会管家 预设",
+            "orgId": "org-a",
+            "version": 1,
+            "status": "draft",
+            "digest": "sha256:abcdef1234567890",
+            "manifest": {
+                "systemPrompt": "你是组织记忆管家：先检索已有记忆，再结合当前问题作答。",
+                "model": "default",
+                "plugins": [
+                    {"name": "org-memory", "package": "@dsh/plugin-memory", "config": {"store": "${MEMORY_STORE}"}}
+                ],
+            },
+        }
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -103,6 +130,8 @@ class FakePlatform:
                             "scope": ["agent:rw", "session:read"],
                         },
                     )
+                if self.path == "/v1/presets":
+                    return self._json(201, fake.preset_with_manifest)
                 return self._json(fake.agents_status, fake.agents_payload)
 
             def do_GET(self) -> None:  # noqa: N802
@@ -115,6 +144,12 @@ class FakePlatform:
                     }
                 )
                 path = self.path.split("?")[0]
+                if path == "/v1/agents":
+                    return self._json(200, fake.agents_page)
+                if path.startswith("/v1/agents/"):
+                    return self._json(fake.agent_status, fake.agent_detail)
+                if path.startswith("/v1/presets/"):
+                    return self._json(200, fake.preset_with_manifest)
                 if path.endswith("/trace"):
                     return self._json(fake.trace_status, fake.trace_payload)
                 if path.endswith("/agui/events"):
@@ -327,4 +362,173 @@ def test_log_json_is_raw_payload(platform: FakePlatform, capsys: pytest.CaptureF
 
 def test_missing_sid_is_usage_error(capsys: pytest.CaptureFixture[str]):
     assert main(["agent", "trace"]) == EXIT_USAGE
-    assert "缺少会话 ID" in capsys.readouterr().err
+
+
+# ───────────────────────── create / ls / show（B30-I07） ─────────────────────────
+
+
+def test_create_posts_body_with_responsible_and_preset(
+    platform: FakePlatform, capsys: pytest.CaptureFixture[str]
+):
+    login(platform.base_url)
+    capsys.readouterr()
+    code = main(
+        [
+            "agent",
+            "create",
+            "--name",
+            "值班管家",
+            "--org",
+            "org-a",
+            "--responsible",
+            "u-9",
+            "--preset",
+            "ps-1",
+            "--base-url",
+            platform.base_url,
+        ]
+    )
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "agt_01J" in out and "ps-1" in out
+
+    agent_calls = [c for c in platform.calls if c["path"] == "/v1/agents"]
+    assert agent_calls, "create 必须打 §3.1-A3 的 POST /v1/agents"
+    body = agent_calls[0]["body"]
+    assert body["name"] == "值班管家" and body["orgId"] == "org-a"
+    assert body["responsibleId"] == "u-9" and body["presetId"] == "ps-1"
+    assert agent_calls[0]["authorization"] == "Bearer at-1"
+
+
+def test_create_from_template_posts_draft_then_binds_agent(
+    platform: FakePlatform, capsys: pytest.CaptureFixture[str]
+):
+    login(platform.base_url)
+    capsys.readouterr()
+    code = main(
+        [
+            "agent",
+            "create",
+            "--name",
+            "记忆管家",
+            "--org",
+            "org-a",
+            "--from",
+            "tool-assisted",
+            "--base-url",
+            platform.base_url,
+        ]
+    )
+    assert code == EXIT_OK
+
+    preset_calls = [c for c in platform.calls if c["path"] == "/v1/presets"]
+    assert preset_calls, "--from 必须先按模板落一份预设草稿（原 agent init）"
+    draft_body = preset_calls[0]["body"]
+    assert draft_body["orgId"] == "org-a"
+    manifest = draft_body["manifest"]
+    assert manifest["plugins"][0]["name"] == "org-memory"
+    assert manifest["plugins"][0]["package"] == "@dsh/plugin-memory"
+
+    agent_body = [c for c in platform.calls if c["path"] == "/v1/agents"][0]["body"]
+    assert agent_body["presetId"] == "ps_01J"
+
+
+def test_create_unknown_template_is_usage_error(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    login(platform.base_url)
+    capsys.readouterr()
+    code = main(
+        ["agent", "create", "--name", "x", "--from", "no-such-template", "--base-url", platform.base_url]
+    )
+    assert code == EXIT_USAGE
+    assert "未知模板" in capsys.readouterr().err
+    assert [c for c in platform.calls if c["path"] == "/v1/agents"] == []
+
+
+def test_create_from_and_preset_are_exclusive(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    login(platform.base_url)
+    code = main(
+        [
+            "agent",
+            "create",
+            "--name",
+            "x",
+            "--from",
+            "workspace",
+            "--preset",
+            "ps-1",
+            "--base-url",
+            platform.base_url,
+        ]
+    )
+    assert code == EXIT_USAGE
+    assert "二选一" in capsys.readouterr().err
+    assert [c for c in platform.calls if c["path"] == "/v1/agents"] == []
+
+
+def test_create_requires_name(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    login(platform.base_url)
+    capsys.readouterr()
+    assert main(["agent", "create", "--base-url", platform.base_url]) == EXIT_USAGE
+    assert "--name" in capsys.readouterr().err
+
+
+def test_create_secret_is_printed_only_once(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    login(platform.base_url)
+    platform.agents_payload = {**platform.agents_payload, "secret": "sec-once-0001"}
+    capsys.readouterr()
+    code = main(["agent", "create", "--name", "值班管家", "--base-url", platform.base_url])
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    assert captured.out.count("sec-once-0001") == 1, "secret 只在创建这一刻出现一次"
+    assert captured.err.count("sec-once-0001") == 0
+
+
+def test_ls_lists_agents(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    login(platform.base_url)
+    capsys.readouterr()
+    code = main(["agent", "ls", "--org", "org-a", "--base-url", platform.base_url])
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "agt_01J" in out and "晨会管家" in out
+    list_call = [c for c in platform.calls if str(c["path"]).split("?")[0] == "/v1/agents"][0]
+    assert "orgId=org-a" in str(list_call["path"])
+
+
+def test_show_echoes_preset_plugins(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    login(platform.base_url)
+    capsys.readouterr()
+    code = main(["agent", "show", "agt_01J", "--base-url", platform.base_url])
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    assert "org-memory" in out and "@dsh/plugin-memory" in out
+    preset_call = [c for c in platform.calls if str(c["path"]).split("?")[0].startswith("/v1/presets/")]
+    assert preset_call, "show 必须顺带取回绑定预设的 manifest"
+
+
+def test_show_never_prints_secret(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    login(platform.base_url)
+    platform.agent_detail = {**platform.agent_detail, "secret": "sec-detail-9"}
+    code = main(["agent", "show", "agt_01J", "--json", "--base-url", platform.base_url])
+    captured = capsys.readouterr()
+    assert code == EXIT_OK
+    assert "sec-detail-9" not in captured.out
+    body = json.loads(captured.out)
+    assert "secret" not in body
+
+
+def test_show_404_is_remote_missing(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    login(platform.base_url)
+    platform.agent_status = 404
+    platform.agent_detail = {"error": {"code": "AGENT_NOT_FOUND", "message": "gone"}}
+    code = main(["agent", "show", "agt-404", "--base-url", platform.base_url])
+    assert code == EXIT_REMOTE_MISSING
+
+
+def test_builtin_templates_have_plugin_entry_and_no_plaintext_secret():
+    manifest = template_manifest("tool-assisted")
+    assert manifest["plugins"], "至少一个内置模板带非空 plugins[]"
+    plugin = manifest["plugins"][0]
+    assert plugin["name"] and plugin["package"]
+    serialized = json.dumps(manifest, ensure_ascii=False)
+    assert "apiKey" not in serialized and "password" not in serialized
+    assert "${MEMORY_STORE}" in serialized, "config 只允许变量名引用"

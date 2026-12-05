@@ -1,6 +1,6 @@
-"""`dsh agent register / trace / log`（B29-I56）。
+"""`dsh agent register / create / ls / show / trace / log`。
 
-三条命令对应三个既有端点，**不新造语义**：
+B29-I56 的三条命令先落地：`register` / `trace` / `log`，对应三个既有端点，**不新造语义**：
 
 - `register` → 契约 §3.1-A3 `POST /v1/agents`（`agent:rw`；平台令牌）
 - `trace`    → 契约 §3.3-C5 `GET /v1/sessions/:sid/trace`（I48/I49 的聚合视图：触发源 / 步骤 / 耗时 / 汇总）
@@ -9,14 +9,24 @@
 两者的分工写死在这里，免得后面各写一套：
 **`trace` 给人看（一屏能读完这次跑得怎么样），`log` 给机器看（一条事件一行 / `--json` 原文）。**
 
+B30-I07 增量补三条服务账号命令（原 J10 `agent init` 并入本条）：
+
+- `create` → `POST /v1/agents` 建服务账号；`--from <模板名>` 先按内置模板在平台侧生成
+  预设草稿（`POST /v1/presets`，draft），再把 `presetId` 绑到账号上；`--preset` 则直接绑定
+  既有预设。**服务账号 secret 只在创建响应里出现一次**，`ls` / `show` 永不回显。
+- `ls`    → `GET /v1/agents?orgId=&status=`（§1.5 分页）。
+- `show`  → `GET /v1/agents/:agentId`；账号带 `presetId` 时再取 `GET /v1/presets/:presetId`，
+  把 manifest 连同 `plugins[]` 一起回显。
+
 鉴权两条路（契约 C5 明写"内部令牌优先，平台令牌并存"）：
 `--internal-token` / `$DSH_INTERNAL_TOKEN` 走 `X-Internal-Token`；否则用登录后存的平台令牌
-（`session:read`）。`register` 只能走平台令牌（`agent:rw`）。
+（`session:read`）。`register` / `create` / `ls` / `show` 只能走平台令牌（`agent:rw`）。
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import sys
@@ -30,23 +40,88 @@ EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_AUTH = 4
 EXIT_REMOTE_MISSING = 6
+EXIT_CONFLICT = 7
 
-COMMANDS = {"agent": ("run_agent", "agent：register / trace / log")}
+COMMANDS = {"agent": ("run_agent", "agent：register / create / ls / show / trace / log")}
 
 AGENTS_PATH = "/v1/agents"
+PRESETS_PATH = "/v1/presets"
 SESSIONS_PREFIX = "/v1/sessions"
+
+AGENT_STATUSES = ("active", "suspended", "retired")
+
+# 服务账号凭据可能落在创建响应的哪几个键上；show/ls 一律剔除，永不回显。
+_SECRET_KEYS = ("secret", "servicetoken", "serviceaccounttoken", "apikey", "token")
+
+# ───────────────────────── 内置模板（原 agent init） ─────────────────────────
+#
+# 模板只产出**预设草稿 manifest**：人设 / 模型 / `plugins[]`。至少一个模板带非空
+# `plugins[]`（I06 契约：元素 `{name, package, config}`；config 的值只允许 `${VAR}`
+# 变量引用，不许明文密钥）。模板在客户端本地生成，不打网络；草稿发布仍走 `preset push`。
+
+BUILTIN_TEMPLATES: dict[str, dict[str, Any]] = {
+    "workspace": {
+        "label": "通用工作台管家（不带插件）",
+        "manifest": {
+            "systemPrompt": "你是组织内的工作台助手：准确回答内部问题，需要工具时再调用已授权的插件。",
+            "model": "default",
+            "plugins": [],
+        },
+    },
+    "tool-assisted": {
+        "label": "带插件的管家（示例：组织记忆插件）",
+        "manifest": {
+            "systemPrompt": "你是组织记忆管家：先检索已有记忆，再结合当前问题作答；记忆写入走授权插件。",
+            "model": "default",
+            "plugins": [
+                {
+                    "name": "org-memory",
+                    "package": "@dsh/plugin-memory",
+                    "config": {"store": "${MEMORY_STORE}", "agentId": "${DSH_AGENT_ID}"},
+                }
+            ],
+        },
+    },
+}
+
+
+def template_names() -> list[str]:
+    return sorted(BUILTIN_TEMPLATES)
+
+
+def template_manifest(name: str) -> dict[str, Any] | None:
+    """按模板名深拷贝一份 manifest；未知模板返回 `None`（调用方转成退 2）。"""
+    entry = BUILTIN_TEMPLATES.get(name)
+    if entry is None:
+        return None
+    return copy.deepcopy(entry["manifest"])
 
 
 def add_arguments(parser: argparse.ArgumentParser, command: str) -> None:
     if command != "agent":
         return
-    parser.add_argument("action", choices=("register", "trace", "log"), help="register=建 agent；trace=聚合视图；log=原始事件")
-    parser.add_argument("sid", nargs="?", help="trace / log 用的会话 ID")
-    parser.add_argument("--name", help="register：agent 名（≤64 字）")
-    parser.add_argument("--org", default=os.environ.get("DSH_ORG"), help="register：组织 ID（默认取登录时记住的）")
-    parser.add_argument("--description", default="", help="register：描述")
+    parser.add_argument(
+        "action",
+        choices=("register", "create", "ls", "show", "trace", "log"),
+        help="register=旧版注册；create=建服务账号（可带模板草稿）；ls=列表；show=详情；trace=聚合视图；log=原始事件",
+    )
+    parser.add_argument("sid", nargs="?", help="trace / log 用的会话 ID；show 用的 agent ID")
+    parser.add_argument("--name", help="register / create：agent 名（≤64 字）")
+    parser.add_argument("--org", default=os.environ.get("DSH_ORG"), help="组织 ID（默认取登录时记住的）")
+    parser.add_argument("--description", default="", help="register / create：描述")
+    parser.add_argument("--responsible", default=None, help="create：负责人 ID（缺省取令牌主体；契约外字段，先透传）")
+    parser.add_argument("--preset", default=None, help="create：绑定既有预设 ID；与 --from 二选一")
+    parser.add_argument(
+        "--from",
+        dest="from_template",
+        metavar="模板名",
+        help=f"create：从内置模板生成预设草稿（内置：{', '.join(template_names())}）",
+    )
+    parser.add_argument("--status", choices=AGENT_STATUSES, help="ls：按状态过滤")
+    parser.add_argument("--limit", type=int, default=None, help="ls：每页条数；trace：最多几步；log：最多几条事件")
+    parser.add_argument("--cursor", default=None, help="ls：翻页游标（用上一页的 nextCursor）")
+    parser.add_argument("--all", action="store_true", help="ls：顺着 nextCursor 翻完（最多 20 页）")
     parser.add_argument("--internal-token", default=os.environ.get("DSH_INTERNAL_TOKEN"), help="内部令牌（C5 优先）")
-    parser.add_argument("--limit", type=int, default=None, help="trace：最多几步；log：最多几条事件")
     parser.add_argument("--after", type=int, default=None, help="log：从哪个 canonical 序号之后开始")
     parser.add_argument("--json", action="store_true", help="把原始响应打出来（不排版）")
 
@@ -124,6 +199,67 @@ def _explain(exc: DshHttpError) -> str:
 
 def _fmt_ms(value: Any) -> str:
     return f"{int(value)}ms" if isinstance(value, (int, float)) else "-"
+
+
+# ───────────────────────── 平台令牌请求（create / ls / show） ─────────────────────────
+
+
+def _platform_session(args: argparse.Namespace) -> tuple[str, credentials.Credentials] | int:
+    base_url = _base_url(args)
+    if base_url == "":
+        return _fail("缺少平台地址：先 `dsh login`，或给 --base-url / $DSH_BASE_URL。", EXIT_USAGE)
+    saved = credentials.load()
+    if saved is None:
+        return _fail(f"未登录（{credentials.credentials_path()}）：这些命令要平台令牌（agent:rw）。", EXIT_AUTH)
+    return base_url, saved
+
+
+def _platform_request(
+    args: argparse.Namespace,
+    method: str,
+    path: str,
+    *,
+    json_body: Any = None,
+    params: Mapping[str, str] | None = None,
+) -> tuple[Any, int]:
+    """一次平台令牌请求。返回 (payload, exit_code)，exit_code=0 表示成功。"""
+    resolved = _platform_session(args)
+    if isinstance(resolved, int):
+        return None, resolved
+    base_url, _saved = resolved
+    client = _client(args, base_url)
+    try:
+        response = client.request(method, path, json_body=json_body, params=params)
+        return response.json(), EXIT_OK
+    except DshHttpError as exc:
+        print(_explain(exc), file=sys.stderr)
+        if exc.status in (409, 428):
+            code = EXIT_CONFLICT
+        elif exc.status == 404:
+            code = EXIT_REMOTE_MISSING
+        elif exc.status in (401, 403):
+            code = EXIT_AUTH
+        else:
+            code = EXIT_USAGE
+        return None, code
+    except (DshNetworkError, DshConfigError) as exc:
+        print(f"连不上平台（{base_url}）：{exc}", file=sys.stderr)
+        return None, EXIT_AUTH
+    finally:
+        client.close()
+
+
+def _secret_items(payload: Mapping[str, Any]) -> list[tuple[str, str]]:
+    items: list[tuple[str, str]] = []
+    for key, value in payload.items():
+        if key.lower() in _SECRET_KEYS and isinstance(value, str) and value != "":
+            items.append((key, value))
+    return items
+
+
+def _redacted(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """show 的 `--json` 视图：凭据键一律剔除，详情接口即便带回也不外显。"""
+    return {key: value for key, value in payload.items() if key.lower() not in _SECRET_KEYS}
 
 
 # ───────────────────────── register ─────────────────────────
@@ -265,13 +401,235 @@ def _log(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# ───────────────────────── create（B30-I07） ─────────────────────────
+
+
+def _create(args: argparse.Namespace) -> int:
+    resolved = _platform_session(args)
+    if isinstance(resolved, int):
+        return resolved
+    _base_url_value, saved = resolved
+
+    name = (getattr(args, "name", None) or "").strip()
+    if name == "":
+        return _fail("缺少 --name：`dsh agent create --name 晨会管家 --org org-a`。", EXIT_USAGE)
+    if len(name) > 64:
+        return _fail("--name 最多 64 字（服务端也这样判，先挡在本地）。", EXIT_USAGE)
+    org_id = (getattr(args, "org", None) or saved.org_id or "").strip()
+    if org_id == "":
+        return _fail("缺少 --org（本地凭据里也没有组织）：`--org org-a`。", EXIT_USAGE)
+
+    from_template = (getattr(args, "from_template", None) or "").strip()
+    preset_flag = (getattr(args, "preset", None) or "").strip()
+    if from_template and preset_flag:
+        return _fail("--from 与 --preset 二选一：前者从模板生成草稿，后者绑定既有预设。", EXIT_USAGE)
+
+    preset_id: str | None = preset_flag or None
+
+    # --from：先按内置模板在平台侧落一份 draft 预设，再把 presetId 绑到账号上。
+    if from_template:
+        manifest = template_manifest(from_template)
+        if manifest is None:
+            return _fail(
+                f"未知模板 `{from_template}`；内置模板：{', '.join(template_names())}。",
+                EXIT_USAGE,
+            )
+        preset_body = {"name": f"{name} 预设", "orgId": org_id, "manifest": manifest}
+        draft, code = _platform_request(args, "POST", PRESETS_PATH, json_body=preset_body)
+        if code != EXIT_OK:
+            return code
+        draft = draft if isinstance(draft, Mapping) else {}
+        preset_id = str(draft.get("presetId") or "")
+        if preset_id == "":
+            return _fail("预设草稿创建响应里没有 presetId，无法绑定。", EXIT_USAGE)
+
+    body: dict[str, Any] = {"name": name, "orgId": org_id}
+    responsible = (getattr(args, "responsible", None) or "").strip()
+    if responsible:
+        body["responsibleId"] = responsible
+    if preset_id:
+        body["presetId"] = preset_id
+    description = getattr(args, "description", "") or ""
+    if description:
+        body["description"] = description
+
+    payload, code = _platform_request(args, "POST", AGENTS_PATH, json_body=body)
+    if code != EXIT_OK:
+        return code
+    payload = payload if isinstance(payload, Mapping) else {}
+
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return EXIT_OK
+
+    print(f"已建服务账号：{payload.get('agentId')}")
+    print(f"名称：{payload.get('name')}  组织：{payload.get('orgId')}  状态：{payload.get('status')}")
+    if preset_id:
+        print(f"绑定预设：{preset_id}")
+    print(f"创建时间：{payload.get('createdAt')}")
+    _print_secret_once(payload)
+    return EXIT_OK
+
+
+def _print_secret_once(payload: Mapping[str, Any]) -> None:
+    """服务账号 secret 只在创建这一刻展示；ls / show 路径根本不调这里。"""
+    items = _secret_items(payload)
+    if not items:
+        return
+    print("")
+    print("⚠ 服务账号凭据（仅此一次展示，请立即妥善保存；后续 ls / show 都不再返回）：")
+    for key, value in items:
+        print(f"  {key}={value}")
+
+
+# ───────────────────────── ls（B30-I07） ─────────────────────────
+
+
+def _ls(args: argparse.Namespace) -> int:
+    resolved = _platform_session(args)
+    if isinstance(resolved, int):
+        return resolved
+    _base_url_value, saved = resolved
+    org_id = (getattr(args, "org", None) or saved.org_id or "").strip()
+
+    params: dict[str, str] = {}
+    if org_id:
+        params["orgId"] = org_id
+    if getattr(args, "status", None):
+        params["status"] = args.status
+    if getattr(args, "limit", None) is not None:
+        params["limit"] = str(args.limit)
+    cursor = (getattr(args, "cursor", None) or "").strip()
+    if cursor:
+        params["cursor"] = cursor
+
+    if not getattr(args, "all", False):
+        payload, code = _platform_request(args, "GET", AGENTS_PATH, params=params or None)
+        if code != EXIT_OK:
+            return code
+        return _print_agents(args, payload)
+
+    items: list[Any] = []
+    pages = 0
+    while pages < 20:
+        payload, code = _platform_request(args, "GET", AGENTS_PATH, params=params or None)
+        if code != EXIT_OK:
+            return code
+        payload = payload if isinstance(payload, Mapping) else {}
+        items.extend(payload.get("items") or [])
+        pages += 1
+        nxt = payload.get("nextCursor")
+        if not payload.get("hasMore") or not isinstance(nxt, str) or nxt == "":
+            break
+        params["cursor"] = nxt
+    return _print_agents(args, {"items": items, "nextCursor": None, "hasMore": False, "pages": pages})
+
+
+def _print_agents(args: argparse.Namespace, payload: Any) -> int:
+    if getattr(args, "json", False):
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    if not isinstance(payload, Mapping):
+        return _fail("agents 响应不是对象（契约 §1.5 分页）", EXIT_USAGE)
+    items = [item for item in (payload.get("items") or []) if isinstance(item, Mapping)]
+    if not items:
+        print("没有匹配的 agent。")
+        return EXIT_OK
+    print(f"{'Agent ID':20}{'名称':22}{'组织':14}{'负责人':18}{'状态':8}{'创建时间'}")
+    for agent in items:
+        agent_id = str(agent.get("agentId") or "")
+        name = str(agent.get("name") or "")
+        if len(name) > 20:
+            name = name[:19] + "…"
+        responsible = str(agent.get("responsibleId") or "-")
+        print(
+            f"{agent_id:20}{name:22}{str(agent.get('orgId') or '-'):14}{responsible:18}"
+            f"{str(agent.get('status') or '-'):8}{agent.get('createdAt') or '-'}"
+        )
+    print(f"\n共 {len(items)} 条；hasMore={payload.get('hasMore')} nextCursor={payload.get('nextCursor')}")
+    if payload.get("pages"):
+        print(f"（翻了 {payload['pages']} 页）")
+    return EXIT_OK
+
+
+# ───────────────────────── show（B30-I07） ─────────────────────────
+
+
+def _show(args: argparse.Namespace) -> int:
+    agent_id = (getattr(args, "sid", None) or "").strip()
+    if agent_id == "":
+        return _fail("缺少 agent ID：`dsh agent show <agentId>`。", EXIT_USAGE)
+
+    payload, code = _platform_request(args, "GET", f"{AGENTS_PATH}/{agent_id}")
+    if code != EXIT_OK:
+        return code
+    agent = payload if isinstance(payload, Mapping) else {}
+
+    if getattr(args, "json", False):
+        print(json.dumps(_redacted(agent), ensure_ascii=False, indent=2))
+        return EXIT_OK
+
+    print(f"Agent：{agent.get('agentId')}")
+    print(f"名称：{agent.get('name')}  组织：{agent.get('orgId')}  状态：{agent.get('status')}")
+    responsible = agent.get("responsibleId")
+    if responsible:
+        print(f"负责人：{responsible}")
+    preset_id = str(agent.get("presetId") or "")
+    if preset_id:
+        print(f"绑定预设：{preset_id}")
+        preset, preset_code = _platform_request(args, "GET", f"{PRESETS_PATH}/{preset_id}")
+        if preset_code != EXIT_OK:
+            return preset_code
+        _print_preset_manifest(preset if isinstance(preset, Mapping) else {})
+    print(f"创建时间：{agent.get('createdAt')}")
+    return EXIT_OK
+
+
+def _print_preset_manifest(preset: Mapping[str, Any]) -> None:
+    manifest = preset.get("manifest")
+    if not isinstance(manifest, Mapping):
+        print("（预设没有 manifest 原文）")
+        return
+    system_prompt = str(manifest.get("systemPrompt") or "")
+    if system_prompt:
+        print(f"模型：{manifest.get('model') or '-'}")
+        print(f"人设：{system_prompt}")
+    plugins = manifest.get("plugins") or []
+    print(f"插件（{len(plugins)}）：")
+    if not plugins:
+        print("  -（无）")
+        return
+    for plugin in plugins:
+        if not isinstance(plugin, Mapping):
+            continue
+        name = str(plugin.get("name") or "?")
+        package = str(plugin.get("package") or "-")
+        print(f"  - {name}（{package}）")
+        config = plugin.get("config")
+        if isinstance(config, Mapping) and config:
+            for key, value in config.items():
+                print(f"      {key}={value}")
+
+
 def run_agent(args: argparse.Namespace) -> int:
     action = getattr(args, "action", None)
     if action == "register":
         return _register(args)
+    if action == "create":
+        return _create(args)
+    if action == "ls":
+        return _ls(args)
+    if action == "show":
+        return _show(args)
     if action == "trace":
         return _trace(args)
     if action == "log":
         return _log(args)
-    print("用法：dsh agent register --name <名字> [--org] | dsh agent trace <sid> | dsh agent log <sid>", file=sys.stderr)
+    print(
+        "用法：dsh agent create --name <名字> --org <组织> [--responsible <id>] [--preset <id> | --from <模板>]\n"
+        "      dsh agent ls [--org] [--status] [--all]\n"
+        "      dsh agent show <agentId>\n"
+        "      dsh agent register --name <名字> [--org] | dsh agent trace <sid> | dsh agent log <sid>",
+        file=sys.stderr,
+    )
     return EXIT_USAGE
