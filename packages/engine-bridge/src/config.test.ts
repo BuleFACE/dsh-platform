@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { loadConfig } from './config.js';
+import { loadConfig, parseEngineChannel } from './config.js';
 
 /**
  * 引擎命令 env 契约单测：
@@ -133,5 +133,64 @@ describe('引擎命令配置（DSH_BIN / DSH_BIN_ARGS）', () => {
     const baseline = loadConfig({});
     const explicit = loadConfig({ DSH_BIN: 'dsh' });
     expect(explicit).toEqual(baseline);
+  });
+});
+
+/**
+ * 引擎主通道开关（B30-I14：headless 撤出主路径）。
+ * 默认主通道 = SDK 常驻 base 进程；DSH_LEGACY_HEADLESS=1 为显式回退，优先级高于 SDK 开关。
+ */
+describe('引擎主通道开关（DSH_SDK_HOST_ENABLED / DSH_LEGACY_HEADLESS）', () => {
+  it.each([
+    ['两开关都不给', {}, 'sdk-host', false, false],
+    ['仅给 SDK 开关', { DSH_SDK_HOST_ENABLED: '1' }, 'sdk-host', true, false],
+    ['仅给 legacy 回退开关', { DSH_LEGACY_HEADLESS: '1' }, 'legacy-headless', false, true],
+    ['两个开关同时给', { DSH_SDK_HOST_ENABLED: '1', DSH_LEGACY_HEADLESS: '1' }, 'legacy-headless', true, true],
+  ])('组合 %s → mode=%s（sdkRequested=%s，legacyRequested=%s）', (_label, env, mode, sdk, legacy) => {
+    const channel = parseEngineChannel(env as NodeJS.ProcessEnv);
+    expect(channel.mode).toBe(mode);
+    expect(channel.sdkHostRequested).toBe(sdk);
+    expect(channel.legacyHeadlessRequested).toBe(legacy);
+  });
+
+  it.each(['1', 'true', 'on', 'TRUE', 'On'])('SDK 开关真值取值 %s → sdkHostRequested=true', (raw) => {
+    expect(parseEngineChannel({ DSH_SDK_HOST_ENABLED: raw }).sdkHostRequested).toBe(true);
+  });
+
+  it.each(['0', 'false', 'off', 'OFF'])('SDK 开关假值取值 %s → sdkHostRequested=false', (raw) => {
+    expect(parseEngineChannel({ DSH_SDK_HOST_ENABLED: raw }).sdkHostRequested).toBe(false);
+  });
+
+  it.each(['1', 'true', 'on'])('legacy 开关真值取值 %s → legacyHeadlessRequested=true', (raw) => {
+    expect(parseEngineChannel({ DSH_LEGACY_HEADLESS: raw }).legacyHeadlessRequested).toBe(true);
+  });
+
+  it.each(['0', 'false', 'off'])('legacy 开关假值取值 %s → legacyHeadlessRequested=false', (raw) => {
+    expect(parseEngineChannel({ DSH_LEGACY_HEADLESS: raw }).legacyHeadlessRequested).toBe(false);
+  });
+
+  it('未设置 / 空串 / 纯空白 → 两个开关均按 false 解析', () => {
+    for (const env of [{}, { DSH_SDK_HOST_ENABLED: '' }, { DSH_LEGACY_HEADLESS: '   ' }]) {
+      const channel = parseEngineChannel(env as NodeJS.ProcessEnv);
+      expect(channel.sdkHostRequested).toBe(false);
+      expect(channel.legacyHeadlessRequested).toBe(false);
+      expect(channel.mode).toBe('sdk-host');
+    }
+  });
+
+  it.each(['yes', '2', 'enable', 'disabled'])('非法开关取值 %s → fail-closed 抛错，不静默降级', (raw) => {
+    expect(() => parseEngineChannel({ DSH_SDK_HOST_ENABLED: raw })).toThrow(/DSH_SDK_HOST_ENABLED 非法/);
+    expect(() => parseEngineChannel({ DSH_LEGACY_HEADLESS: raw })).toThrow(/DSH_LEGACY_HEADLESS 非法/);
+  });
+
+  it('纯函数：不修改入参环境快照，结果与真实 process.env 无关', () => {
+    const env: NodeJS.ProcessEnv = {};
+    const before = { ...env };
+    const channel = parseEngineChannel(env);
+    expect(env).toEqual(before);
+    expect(channel.mode).toBe('sdk-host');
+    // 入参未携带的键不得从真实环境兜底读取：显式传空快照即缺省口径。
+    expect(channel.sdkHostRequested).toBe(false);
+    expect(channel.legacyHeadlessRequested).toBe(false);
   });
 });

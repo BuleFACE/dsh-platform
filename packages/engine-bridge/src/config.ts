@@ -59,6 +59,23 @@ const DEFAULT_NATS_MAX_REPLAY_EVENTS = 100_000;
 const DEFAULT_NATS_LEASE_TTL_MS = 60_000;
 const DEFAULT_PRESET_TIMEOUT_MS = 60_000;
 
+/**
+ * 引擎主通道（B30-I14：headless 撤出主路径）：
+ * - `sdk-host`：经 `SdkHost` 驱动常驻 base 进程（I12/I13，SDK JSON-RPC over stdio，进程内多会话复用）；
+ * - `legacy-headless`：legacy 一次性 one-shot 子进程（`--profile headless --json`），仅作为显式回退保留。
+ */
+export type EngineChannelMode = 'sdk-host' | 'legacy-headless';
+
+/** 引擎主通道解析结果：两个原始开关取值 + 按互斥/优先级规则归一后的主通道。 */
+export interface EngineChannelConfig {
+  /** `DSH_SDK_HOST_ENABLED` 原始解析：是否显式要求 SDK 常驻通道。 */
+  readonly sdkHostRequested: boolean;
+  /** `DSH_LEGACY_HEADLESS` 原始解析：是否显式要求回退 legacy headless 通道。 */
+  readonly legacyHeadlessRequested: boolean;
+  /** 归一后的主通道（规则见 `parseEngineChannel`）。 */
+  readonly mode: EngineChannelMode;
+}
+
 function splitList(raw: string | undefined, fallback: string[]): string[] {
   if (raw === undefined || raw.trim() === '') return fallback;
   const items = raw
@@ -185,6 +202,38 @@ function readAllowInsecureLocal(raw: string | undefined): boolean {
   if (value === '1' || value === 'true') return true;
   if (value === '0' || value === 'false' || value === 'off') return false;
   throw new Error(`DSH_BRIDGE_ALLOW_INSECURE_LOCAL 非法: ${raw}`);
+}
+
+/**
+ * 解析通道布尔开关：`1/true/on`（大小写不敏感）→ true；`0/false/off` → false；
+ * 空串 / 未设置 → false；其它取值 fail-closed 抛错（与 `readAllowInsecureLocal` 同一口径，
+ * 避免拼写错误被静默当成 false 或 true）。
+ */
+function readChannelFlag(raw: string | undefined, name: string): boolean {
+  const value = (raw ?? '').trim().toLowerCase();
+  if (value === '') return false;
+  if (value === '1' || value === 'true' || value === 'on') return true;
+  if (value === '0' || value === 'false' || value === 'off') return false;
+  throw new Error(`${name} 非法: ${raw}`);
+}
+
+/**
+ * 解析引擎主通道开关（B30-I14）。**纯函数**：只读取入参 `env` 快照，不触碰 `process.env`、
+ * 磁盘、时钟等任何隐式状态；调用方可注入隔离环境对象做可断言测试。
+ *
+ * 互斥 / 优先级规则：
+ * - `DSH_LEGACY_HEADLESS=1` 是显式回退逃逸舱：一旦置位，恒走 legacy one-shot headless 通道，
+ *   优先级高于 `DSH_SDK_HOST_ENABLED`（两个开关同时给时，显式 legacy 覆盖 SDK 请求）；
+ * - 其余情形（两开关都不给、仅给 `DSH_SDK_HOST_ENABLED=1`）→ 主通道为 SDK 常驻 base 进程（新默认）。
+ *
+ * `DSH_SDK_HOST_ENABLED=0/false/off` 只表示「未显式要求 SDK」，不单独降级到 legacy；
+ * 是否走 legacy 完全由 `DSH_LEGACY_HEADLESS` 决定。
+ */
+export function parseEngineChannel(env: NodeJS.ProcessEnv): EngineChannelConfig {
+  const sdkHostRequested = readChannelFlag(env.DSH_SDK_HOST_ENABLED, 'DSH_SDK_HOST_ENABLED');
+  const legacyHeadlessRequested = readChannelFlag(env.DSH_LEGACY_HEADLESS, 'DSH_LEGACY_HEADLESS');
+  const mode: EngineChannelMode = legacyHeadlessRequested ? 'legacy-headless' : 'sdk-host';
+  return { sdkHostRequested, legacyHeadlessRequested, mode };
 }
 
 /** 判断监听地址是否 loopback（用于禁止无令牌时对外暴露）。 */
