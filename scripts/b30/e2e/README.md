@@ -36,6 +36,8 @@ restart-required 重启池键进程 → MCP probe → SDK 第一轮事件流 →
 | `DSH_AGENT_FROM` | `tool-assisted` | 内置模板（`workspace` / `tool-assisted`） | 否 |
 | `DSH_PLUGIN_NAME` | `mcp-kb` | 插件条目名 | 否 |
 | `DSH_PLUGIN_PACKAGE` | `@deepseek-ai/dsh-mcp-client` | 插件包名 | 否 |
+| `DSH_ECHO_PLUGIN_NAME` | `local-echo` | 预设声明的回声 provider 插件条目名；模板预设不带，必须由预设显式声明 | 否 |
+| `DSH_ECHO_PLUGIN_PATH` | `/app/runtime/dsh/plugins/llm-echo.mjs` | 回声插件闭包内**绝对路径**；相对路径会被渲染器打进 `unrendered[]`，不进 `- insert:` | 否 |
 | `DSH_MCP_NAME` | `demo-mcp` | probe 展示用服务名 | 否 |
 | `DSH_MCP_TRANSPORT` | `http` | probe 连接方式：`http` / `stdio` | 否 |
 | `DSH_MCP_URL` | `http://127.0.0.1:8300/mcp` | http transport 的 MCP 端点 URL；缺省指向 compose 内 `mcp-demo` 演示占位服务（B30-I20，不是 MCP 本体） | 否 |
@@ -140,6 +142,7 @@ node scripts/b30/e2e/e2e-run.mjs --run
 | `03-agent-create` | 响应带回 `agentId`（`--from` 落 draft 预设并绑定 presetId） | CLI 非零退出 / 无 agentId | — |
 | `03b-agent-show` | 详情回带 `presetId`，且回读 `agentId` 与创建一致 | show 非零 / 响应非 JSON / agentId 不一致 / 未带 presetId | — |
 | `04-plugin-set` | 用 03b 回读的 presetId 回写 MCP 条目成功：`@deepseek-ai/dsh-mcp-client`，`serverName=mcp-kb`，`url=http://127.0.0.1:8300/mcp` | CLI 非零退出 / 03b 未回读到 presetId | — |
+| `04b-plugin-echo` | 用同一 presetId 回写回声插件条目：`local-echo`，package=闭包内绝对路径 `/app/runtime/dsh/plugins/llm-echo.mjs`，`config.mode=echo`；模板预设不带回声脚本，**必须由预设显式声明**，否则渲染产物无 `llm-echo.mjs` 行 | CLI 非零退出 / 03b 未回读到 presetId / 包名写成相对路径 | — |
 | `05-restart-pool` | bridge 重启后健康探测 200 | 重启非零 / 重启后不健康 | compose 跳过形态 |
 | `06-mcp-probe` | probe 退出码 0，工具数 > 0 | 退出码 1（连不上）/ 2（0 工具）/ 3（配置错） | 不允许 SKIP：probe 未拿到工具整体判 FAIL |
 | `07-round-1` | 事件数 > 0；类型全在白名单；存在 `final` / `stream.done` | 无事件 / 未知事件类型 / 缺收尾事件 | — |
@@ -214,7 +217,7 @@ e2e 主脚本把 probe 作为**必经步骤**：probe 未拿到工具（①②�
 |---|---|
 | `dsh-sdk-jsonrpc-server` | SDK JSON-RPC 宿主 bundle |
 | `dsh-mcp-client` | MCP 客户端插件包 `@deepseek-ai/dsh-mcp-client`（`serverName=mcp-kb`） |
-| `llm-echo.mjs` | 回声本地脚本 `/app/runtime/dsh/plugins/llm-echo.mjs` |
+| `llm-echo.mjs` | 回声本地脚本 `/app/runtime/dsh/plugins/llm-echo.mjs`；**由预设显式声明的 `local-echo` 条目渲染**（04b）。`tool-assisted` 模板只带 `@dsh/plugin-memory`（普通 npm → `unrendered[]`），不显式声明就不会有这行 |
 | `agent-preset-registry` | 预设注册表启用覆盖行（`disabled: false`） |
 
 产物来源顺序：`DSH_E2E_PATCH_FILE` 指定文件 → 桥容器 `/tmp/dsh-patches` 最新一份 →
