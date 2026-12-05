@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { BridgePresetConfig, PresetMountOutcome, PresetRequest } from './types.js';
+import type { EngineChannelMode } from './config.js';
 
 /**
  * 预设装载通道（薄驱动，19 批主线一）。
@@ -54,14 +55,26 @@ export interface PresetTurnCommand {
 }
 
 /**
- * turn 分叉判定三态：
- * - `headless`：会话不带预设 → 走既有 `--profile headless --json` 路径（契约逐字不变）；
+ * legacy one-shot headless 通道的固定运行时参数（改造前逐字口径，runner.buildArgv 既有段）。
+ * 运行期 `--session-id`（续接会话）与 `-`（stdin 输入）由 runner 在其后追加；
+ * 本常量只固化 profile / `--json` 段，作为配置层与单测对齐的契约，不在此重复拼装完整 argv。
+ */
+export const LEGACY_HEADLESS_RUNTIME_ARGV: readonly string[] = ['--profile', 'headless', '--json'];
+
+/**
+ * turn 分叉判定四态：
+ * - `sdk-host`：会话不带预设 → 改走常驻 SDK 宿主（SdkHost 进程池，I12/I13），不经 one-shot 子进程；
+ * - `headless`：会话不带预设 → legacy `--profile headless --json` one-shot 路径（仅回退开关下使用，契约逐字不变）；
  * - `preset`：走薄驱动 turn 通道（每 turn 重启驱动 + `agents.resume` 冷读续跑）；
  * - `unavailable`：会话带预设但通道不可用 → **如实报错，不静默回退 headless**。
  *   回退＝撒谎：rc.3 `dsh-headless/lib/index.js:223` 拒绝预设会话，回退只会跑出「没有预设的会话」
  *   或直接引擎报错，两种都比明确失败更难诊断。
+ *
+ * `sdk-host` 决策由装配了 SdkHost 的启动链路消费（main.ts 装配 → runner.startTurn 的 SDK 分支）；
+ * legacy one-shot 分支不得把它当作 headless 命令执行。
  */
 export type PresetTurnDecision =
+  | { readonly kind: 'sdk-host' }
   | { readonly kind: 'headless' }
   | { readonly kind: 'preset'; readonly command: PresetTurnCommand }
   | { readonly kind: 'unavailable'; readonly code: string; readonly message: string };
@@ -89,6 +102,12 @@ export interface PresetChannelDeps {
   /** 日志出口；缺省 console。 */
   log?: (line: string) => void;
   warn?: (line: string) => void;
+  /**
+   * 主通道模式（由 `config.parseEngineChannel` 解析，B30-I14）。
+   * 缺省 `legacy-headless`：保持改造前「无预设会话走 headless one-shot」的逐字行为；
+   * 生产装配侧应把解析出的 `mode` 注入这里（与 SdkHost 装配口径一致）。
+   */
+  channelMode?: EngineChannelMode;
 }
 
 const defaultSpawn: SpawnLike = (command, args, options) =>
@@ -264,6 +283,7 @@ export function parseDriverResult(stdout: string): Record<string, unknown> | und
 export class PresetChannel {
   private readonly config: BridgePresetConfig | undefined;
   private readonly deps: PresetChannelDeps;
+  private readonly channelMode: EngineChannelMode;
   private cachedClient: PresetClient | undefined;
   private dormantLogged = false;
   private unwiredLogged = false;
@@ -271,6 +291,7 @@ export class PresetChannel {
   constructor(config: BridgePresetConfig | undefined, deps: PresetChannelDeps = {}) {
     this.config = config;
     this.deps = deps;
+    this.channelMode = deps.channelMode === 'sdk-host' ? 'sdk-host' : 'legacy-headless';
   }
 
   get enabled(): boolean {
@@ -362,7 +383,12 @@ export class PresetChannel {
    */
   turnCommand(request: PresetTurnRequest): PresetTurnDecision {
     const presetId = (request.presetId ?? '').trim();
-    if (presetId === '') return { kind: 'headless' };
+    if (presetId === '') {
+      // 无预设会话：SDK 常驻 base 进程为主路径；legacy 回退开关下保持改造前的 headless one-shot。
+      return this.channelMode === 'legacy-headless'
+        ? { kind: 'headless' }
+        : { kind: 'sdk-host' };
+    }
     if (!this.enabled) {
       return {
         kind: 'unavailable',
