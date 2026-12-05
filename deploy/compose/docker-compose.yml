@@ -1,0 +1,192 @@
+# B30-I03 · compose 单机编排（最小集：platform-core + engine-bridge + dsh-runtime + mongo / nats / postgres）
+#
+# 口径（草案 §4.3.0）：
+#   - 本仓自建三镜像全部取自 `-test` 仓库名：<IMAGE_REGISTRY>/dsh-agent/<image>-test:b30-<基线 sha 前 7 位>
+#   - 本文件本地不构建镜像；镜像由 GitHub Actions 构建并推送（归 I02 / build.yml）。
+#   - 任何凭据只写 `${VAR}` 引用，真实值一律不进本文件；变量在 `.env`（不入库）或部署环境注入。
+#   - mongo / nats / postgres 为上游基础镜像，tag 经变量覆盖；本仓不构建。
+#
+# 起栈：  docker compose up -d
+# 停栈：  docker compose down
+# 变量清单与起停说明见同目录 README.md。
+
+name: dsh-b30
+
+services:
+  # ── 依赖：MongoDB（平台库 / 会话库）──────────────────────────────────────────
+  mongo:
+    image: ${MONGO_IMAGE:-mongo:7}
+    container_name: dsh-mongo
+    restart: unless-stopped
+    networks: [dsh-net]
+    ports:
+      - "27017:27017"
+    environment:
+      # 留空则 Mongo 以无认证形态起（单机联调）；启用认证时由 .env 注入，URI 同步覆盖。
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-}
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  # ── 依赖：NATS JetStream（会话事件 / 组织事件唯一真相源）─────────────────────
+  nats:
+    image: ${NATS_IMAGE:-nats:2.10-alpine}
+    container_name: dsh-nats
+    restart: unless-stopped
+    networks: [dsh-net]
+    command: ["-js", "-sd", "/data", "-p", "4222"]
+    ports:
+      - "4222:4222"
+    volumes:
+      - nats-data:/data
+
+  # ── 依赖：PostgreSQL（四库 / 审计 / 会话绑定 / identity / org 共用实例）───────
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:16-alpine}
+    container_name: dsh-postgres
+    restart: unless-stopped
+    networks: [dsh-net]
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-dsh}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-dsh}"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+  # ── base 运行时（alpha.3 dsh 闭包；镜像归 I02 产出）──────────────────────────
+  # B30 D-7：engine-bridge 是 base 进程的父进程，dsh 以 SDK 子进程方式被拉起；
+  # 本服务承载运行时镜像，运行时闭包经共享卷对 engine-bridge 可见（只读挂载）。
+  # 常驻形态 / 入口命令随 I02 的 dsh-runtime.Dockerfile 定稿后对齐；本文件不写死启动命令。
+  dsh-runtime:
+    image: ${IMAGE_REGISTRY}/dsh-agent/dsh-runtime-test:${IMAGE_TAG:-b30-76ea941}
+    container_name: dsh-runtime
+    restart: unless-stopped
+    networks: [dsh-net]
+    volumes:
+      - runtime-bundle:/app/runtime/dsh
+
+  # ── engine-bridge（薄网关 = base 的 SDK 宿主）────────────────────────────────
+  engine-bridge:
+    image: ${IMAGE_REGISTRY}/dsh-agent/engine-bridge-test:${IMAGE_TAG:-b30-76ea941}
+    container_name: dsh-engine-bridge
+    restart: unless-stopped
+    networks: [dsh-net]
+    ports:
+      - "8100:8100"
+    depends_on:
+      nats:
+        condition: service_started
+      dsh-runtime:
+        condition: service_started
+    environment:
+      # 监听
+      DSH_BRIDGE_HOST: "0.0.0.0"
+      DSH_BRIDGE_PORT: "8100"
+      # 事件存储：nats（与平台侧同一条 JetStream）
+      DSH_EVENT_STORE: "nats"
+      NATS_URL: "nats://nats:4222"
+      # 控制面内部令牌（X-Internal-Token）；nats 模式下必填
+      DSH_INTERNAL_TOKEN: ${DSH_INTERNAL_TOKEN}
+      # 运行时闭包目录（共享卷，只读消费）
+      DSH_RUNTIME_DIR: "/app/runtime/dsh"
+      # 引擎可执行命令与固定前缀参数（命令名 / argv 由桥配置契约解析）
+      DSH_BIN: ${DSH_BIN:-dsh}
+      DSH_BIN_ARGS: ${DSH_BIN_ARGS:-}
+      # 预设 / profile home
+      DSH_PRESET_ENABLED: "true"
+      DSH_PRESET_PROFILE: ${DSH_PRESET_PROFILE:-headless}
+      DSH_PRESET_HOME: "/app-dsh-home"
+      DSH_WORKSPACE_ROOT: "/workspace"
+      # 子进程出站模型凭据透传名单；凭据值本身不在此出现
+      DSH_BRIDGE_PASSTHROUGH_ENV: "DEEPSEEK_API_KEY,DEEPSEEK_BASE_URL"
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL}
+      # 出站归档（接回平台内部面）
+      DSH_ARCHIVE_PLATFORM_URL: ${DSH_ARCHIVE_PLATFORM_URL}
+      DSH_ARCHIVE_INTERNAL_TOKEN: ${DSH_ARCHIVE_INTERNAL_TOKEN}
+    volumes:
+      - runtime-bundle:/app/runtime/dsh:ro
+      - bridge-workspace:/workspace
+      - dsh-home:/app-dsh-home
+
+  # ── platform-core（前台：身份 / 服务账号 / 预设 / 全局 provider / 组织）─────────
+  platform-core:
+    image: ${IMAGE_REGISTRY}/dsh-agent/platform-core-test:${IMAGE_TAG:-b30-76ea941}
+    container_name: dsh-platform-core
+    restart: unless-stopped
+    networks: [dsh-net]
+    ports:
+      - "3100:3100"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_started
+      engine-bridge:
+        condition: service_started
+    environment:
+      # 运行环境 / 服务监听
+      DSH__APP__ENV: ${DSH_APP_ENV:-test}
+      DSH__SERVER__HOST: "0.0.0.0"
+      DSH__SERVER__PORT: "3100"
+      DSH__LOGGING__LEVEL: ${DSH_LOGGING_LEVEL:-info}
+      # 引擎接入：单机编排走 static 直连桥地址（不经调度器）
+      DSH__ENGINE__ADAPTER: "dsh-bridge"
+      DSH__ENGINE__RESOLVER: "static"
+      DSH__ENGINE__BASEURL: "http://engine-bridge:8100"
+      DSH__ENGINE__TIMEOUTMS: "30000"
+      # Mongo（无认证形态默认直连；启用认证时整体覆盖 DSH__STORAGE__MONGO__URI）
+      DSH__STORAGE__MONGO__URI: "mongodb://mongo:27017/dsh"
+      DSH__STORAGE__MONGO__DBNAME: "dsh"
+      # NATS（butler / events 同一条）
+      BUTLER_NATS_URL: "nats://nats:4222"
+      DSH__EVENTS__NATS__URL: "nats://nats:4222"
+
+      # ── 守卫类凭据（fail-fast，缺失即拒启动；值一律来自 .env / 部署环境）─────────
+      DSH__FACADE__APIKEY: ${DSH__FACADE__APIKEY}
+      DSH__MCP__FRAGMENT__HMACSECRET: ${DSH__MCP__FRAGMENT__HMACSECRET}
+      DSH__ARCHIVE__INTERNALTOKEN: ${DSH__ARCHIVE__INTERNALTOKEN}
+      DSH__AUDIT__INGESTTOKEN: ${DSH__AUDIT__INGESTTOKEN}
+      DSH__AUDIT__ADMINTOKEN: ${DSH__AUDIT__ADMINTOKEN}
+      DSH__ENGINE__SCHEDULERTOKEN: ${DSH__ENGINE__SCHEDULERTOKEN}
+      DSH__FOURLIB__PG__URL: ${DSH__FOURLIB__PG__URL}
+      DSH__AUDIT__PG__URL: ${DSH__AUDIT__PG__URL}
+      DSH__SESSION__PG__URL: ${DSH__SESSION__PG__URL}
+      DSH__IDENTITY__PG__URL: ${DSH__IDENTITY__PG__URL}
+      DSH__IDENTITY__ES256_PRIVATEKEY: ${DSH__IDENTITY__ES256_PRIVATEKEY}
+      DSH__IDENTITY__ES256_PUBLICKEY: ${DSH__IDENTITY__ES256_PUBLICKEY}
+      DSH__AUTH__PORTALJWTSECRET: ${DSH__AUTH__PORTALJWTSECRET}
+      DSH__ORG__PG__URL: ${DSH__ORG__PG__URL}
+      DSH__ORG__TOKEN: ${DSH__ORG__TOKEN}
+      DSH__EVENTS__TOKEN: ${DSH__EVENTS__TOKEN}
+      DSH_TICKER_TOKEN: ${DSH_TICKER_TOKEN}
+      DSH_MCP_SERVICE_TOKEN: ${DSH_MCP_SERVICE_TOKEN}
+
+volumes:
+  mongo-data:
+  nats-data:
+  pg-data:
+  runtime-bundle:
+  bridge-workspace:
+  dsh-home:
+
+networks:
+  dsh-net:
+    driver: bridge
