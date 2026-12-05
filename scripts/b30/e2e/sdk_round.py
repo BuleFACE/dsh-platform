@@ -92,6 +92,23 @@ def collect_final(events: list[dict[str, Any]]) -> tuple[str, str | None]:
     return final_text, finish_reason
 
 
+def parse_history_count(events: list[dict[str, Any]], final_text: str) -> int | None:
+    """从回声帧 / 收尾正文解析 `history=<n>` 计数；取不到返回 None。
+
+    口径对齐 `packages/engine-bridge/driver/llm-echo.mjs`：history 取当前请求消息总数，
+    写在回声文本里（`[dsh-echo] history=<n> echo: ...`）。
+    """
+    import re
+
+    blob = final_text or ""
+    for event in events:
+        text = event.get("text")
+        if isinstance(text, str):
+            blob = f"{blob}\n{text}"
+    match = re.search(r"history=(\d+)", blob)
+    return int(match.group(1)) if match else None
+
+
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
 
@@ -167,6 +184,7 @@ def main(argv: list[str]) -> int:
             unknown_types.append(kind)
 
     final_text, finish_reason = collect_final(events)
+    history_count = parse_history_count(events, final_text)
     summary: dict[str, Any] = {
         "sessionId": session_id,
         "eventCount": len(events),
@@ -174,6 +192,7 @@ def main(argv: list[str]) -> int:
         "unknownTypes": sorted(set(unknown_types)),
         "finalText": final_text,
         "finishReason": finish_reason,
+        "historyCount": history_count,
         "events": events,
     }
 

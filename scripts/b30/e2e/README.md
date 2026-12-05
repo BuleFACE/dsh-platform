@@ -14,9 +14,10 @@ restart-required 重启池键进程 → MCP probe → SDK 第一轮事件流 →
 
 | 文件 | 职责 | 依赖 |
 |---|---|---|
-| `e2e-run.mjs` | 主编排：步骤登记、参数校验、调用 CLI / probe / SDK driver、汇总与机读结论 | Node 内置模块，零三方包 |
+| `e2e-run.mjs` | 主编排：步骤登记、参数校验、调用 CLI / probe / SDK driver、dump / 事件流 / 回放自检、汇总与机读结论 | Node 内置模块，零三方包 |
+| `selfcheck-lib.mjs` | 自检纯函数库：四标记核对、`history=<n>` 解析、回放 sessionId / seq 连续性 / 收尾标记断言；不读写盘、不发网络请求 | Node 内置模块，零三方包 |
 | `mcp-probe.mjs` | 独立 MCP 探针：`initialize` 握手 → `tools/list`，打印服务名 / transport / 连接态 / 工具总数 / 全部工具名；三态分别退出码 | Node 内置模块，零三方包 |
-| `sdk_round.py` | SDK 单轮 / 续接驱动：打开会话 → 提交 turn → 收 NDJSON 事件 → 输出汇总 JSON | 标准库 + 仓内 `dsh_sdk`（可不装 wheel，用 `DSH_SDK_PATH` 指过去） |
+| `sdk_round.py` | SDK 单轮 / 续接驱动：打开会话 → 提交 turn → 收 NDJSON 事件 → 输出汇总 JSON（含 `historyCount`） | 标准库 + 仓内 `dsh_sdk`（可不装 wheel，用 `DSH_SDK_PATH` 指过去） |
 | `README.md` | 本说明 | — |
 
 ## 2. 参数与环境变量
@@ -44,6 +45,13 @@ restart-required 重启池键进程 → MCP probe → SDK 第一轮事件流 →
 | `DSH_TIMEOUT` | `30000` | 单次 HTTP 超时毫秒 | 否 |
 | `DSH_CLI_BIN` / `DSH_CLI_ARGS` | `dsh` / 空 | CLI 入口覆盖；未装 wheel 时可设 `DSH_CLI_BIN=python`、`DSH_CLI_ARGS=-m,dsh_cli.__main__` | 否 |
 | `DSH_E2E_WORKDIR` | 系统临时目录 `dsh-b30-e2e` | 两轮事件汇总 JSON 落盘目录（默认在 OS 临时目录，不在仓内落产物） | 否 |
+| `DSH_E2E_PATCH_FILE` | — | dump 自检显式指定的渲染产物 YAML（宿主路径）；缺省先取桥 `/tmp/dsh-patches` 最新产物，再兜底合成夹具 | 否 |
+| `DSH_E2E_SESSION_ID` | — | 事件流 / 回放自检显式指定会话 ID（破坏验证时指向不存在会话）；缺省用 07 拿到的 sessionId | 否 |
+| `DSH_NATS_URL` | `nats://127.0.0.1:4222` | NATS 地址（CLI 路径探活 / stream 信息用） | 否 |
+| `DSH_EVENT_STREAM` | `DSH_SESSIONS` | 会话事件 JetStream 流名（组织事件流 `ORG_EVENTS` 归 I28b） | 否 |
+| `DSH_BRIDGE_CONTAINER` | `dsh-engine-bridge` | dump 自检 `docker exec` 目标容器 | 否 |
+| `DSH_NATS_CONTAINER` | `dsh-nats` | NATS CLI 探测容器（容器内无 `nats` CLI 时自动回退桥 events 接口） | 否 |
+| `DSH_E2E_DUMP_HOME` | `/tmp/dsh-i26-home` | dump 自检给闭包的临时 `DSH_HOME`（不碰真机 `DSH_HOME`） | 否 |
 
 > 凭据纪律：`DSH_INTERNAL_TOKEN`、门户令牌只从环境 / 本地凭据目录读取；脚本回显命令行时
 > 不拼接任何令牌值，回执与日志里只写变量名。
@@ -116,11 +124,14 @@ node scripts/b30/e2e/e2e-run.mjs --run
 | `02-compose-up` | `compose up -d` 退出码 0，`ps` 六服务在列 | 起栈非零退出 | `DSH_COMPOSE_SKIP=1` |
 | `03-agent-create` | 响应带回 `agentId`（`--from` 落 draft 预设并绑定 presetId） | CLI 非零退出 / 无 agentId | — |
 | `03b-agent-show` | 详情回带 `presetId`，且回读 `agentId` 与创建一致 | show 非零 / 响应非 JSON / agentId 不一致 / 未带 presetId | — |
-| `04-plugin-set` | 用 03b 回读的 presetId 回写插件条目成功 | CLI 非零退出 / 03b 未回读到 presetId | — |
+| `04-plugin-set` | 用 03b 回读的 presetId 回写 MCP 条目成功：`@deepseek-ai/dsh-mcp-client`，`serverName=mcp-kb`，`url=http://127.0.0.1:8300/mcp` | CLI 非零退出 / 03b 未回读到 presetId | — |
 | `05-restart-pool` | bridge 重启后健康探测 200 | 重启非零 / 重启后不健康 | compose 跳过形态 |
 | `06-mcp-probe` | probe 退出码 0，工具数 > 0 | 退出码 1（连不上）/ 2（0 工具）/ 3（配置错） | 不允许 SKIP：probe 未拿到工具整体判 FAIL |
 | `07-round-1` | 事件数 > 0；类型全在白名单；存在 `final` / `stream.done` | 无事件 / 未知事件类型 / 缺收尾事件 | — |
-| `08-round-2-resume` | 第二轮回复回带第一轮标记词，上下文延续 | 无事件 / 未回带标记词 | 第一轮无 sessionId |
+| `event-stream`（I26′） | `DSH_SESSIONS` 流内可取到本会话事件（回放事件数 > 0，且至少一条 `sessionId` 与 07 一致） | 流内取不到本会话事件 / 404 / 空流 → `EVENT_STREAM_EMPTY`；无会话 ID 同样判 FAIL，不降级 SKIP | — |
+| `replay-assert`（I26′） | 末条 `sessionId` 一致；业务 `sequence` 从 0 连续无洞；回放含本轮收尾标记（`run.finished` / `turn/end` / `status.phase=turn_end` / `step.finished:phase=final` / legacy `final`） | `SESSION_MISMATCH` 归属不一致；`SESSION_SEQ_GAP` seq 断洞；`TURN_END_MISSING` 看不到收尾；`EVENT_STREAM_EMPTY` 回放为空 | — |
+| `08-round-2-resume` | 打印两轮 `history` 计数且后者 > 前者；第二轮回带第一轮标记词 | `HISTORY_MISSING` 某轮取不到 `history=<n>`；`HISTORY_NOT_INCREMENTED` 未递增；`MARKER_MISSING` 未回带标记词 | 第一轮无 sessionId |
+| `dump-selfcheck`（I26） | 渲染产物喂闭包 `--dump-config`，四标记全部命中并逐条打印命中行 | 任一标记缺失 → `DUMP_MARK_MISSING:<标记名>`（不是 SKIP、不是 warn）；无 docker / 闭包路径 → `DUMP_CHECK_UNAVAILABLE` | — |
 
 ### 4.4 退出码
 
@@ -134,6 +145,32 @@ node scripts/b30/e2e/e2e-run.mjs --run
 
 - dry-run：`E2E_DRYRUN=OK` 或 `E2E_DRYRUN=CONFIG_FAIL`
 - run：`E2E_RESULT=PASS passed=<n> failed=<n> skipped=<n>` 或 `E2E_RESULT=FAIL ...`
+
+### 4.5 错误码判读表
+
+**产品侧终态码**（桥 / 平台 NDJSON 或 HTTP 响应；e2e 读到即如实记录，不顺手改产品代码）：
+
+| 错误码 / 字样 | 含义 | 出处口径 |
+|---|---|---|
+| `PRESET_NOT_FOUND` | 预设不存在：解析器未装配 / 查不到 manifest；带预设会话 fail-loud 收尾，不静默跑无预设；平台侧绑定预设不存在回 404 | `runner.ts` / `preset.controller.ts` |
+| `PRESET_SOURCE_UNAUTHORIZED` | 预设源鉴权失败：401 / 403，内部令牌未被平台接受 | `preset-resolver-http.ts` |
+| `PRESET_SOURCE_UNAVAILABLE` | 预设源不可用：5xx、网络错、超时、200 非 JSON；不静默降级成无预设 | `preset-resolver-http.ts` |
+| `NO_ADAPTER` | 闭包以 headless 形态喂 SDK `initialize`：一次性任务 app 无适配器，宿主应改用 `dsh-sdk-app` 形态 profile | 闭包侧适配器缺失终态 |
+| `session "…" already exists` | 重复建同名会话（会话冲突）；会话直 query 原样回传该字样 | `preset.ts` 冲突识别正则 |
+
+**e2e 自检内部码**（本条脚本自己的断言失败码，打印在 FAIL 步骤 `code=` 行）：
+
+| 错误码 | 含义 | 对应步骤 |
+|---|---|---|
+| `DUMP_MARK_MISSING` | dump-config 输出缺四标记之一；detail 列出缺失标记名 | `dump-selfcheck` |
+| `EVENT_STREAM_EMPTY` | 流内取不到本会话事件（404 / 空流 / 无会话 ID） | `event-stream` / `replay-assert` |
+| `SESSION_MISMATCH` | 回放事件会话归属与 07 会话不一致，或末条 sessionId 不符 | `replay-assert` |
+| `SESSION_SEQ_GAP` | 业务 `sequence` 断洞（非从 0 连续） | `replay-assert` |
+| `TURN_END_MISSING` | 回放事件中看不到本轮收尾标记 | `replay-assert` |
+| `HISTORY_MISSING` | 某一轮回声帧取不到 `history=<n>` 计数 | `08-round-2-resume` |
+| `HISTORY_NOT_INCREMENTED` | `history` 计数未递增（后者必须 > 前者） | `08-round-2-resume` |
+| `MARKER_MISSING` | 第二轮回复未回带第一轮标记词，上下文未延续 | `08-round-2-resume` |
+| `DUMP_CHECK_UNAVAILABLE` | 本机无 docker 且未配置本地闭包路径，dump 自检不可执行 | `dump-selfcheck` |
 
 ## 5. MCP probe 三态判据（风险 10 照妖镜）
 
@@ -149,6 +186,51 @@ node scripts/b30/e2e/e2e-run.mjs --run
 
 e2e 主脚本把 probe 作为**必经步骤**：probe 未拿到工具（①②③ 之外或 ①②）整体判 FAIL，
 不是 SKIP。
+
+## 5.1 B30-I26 自检口径
+
+### 5.1.1 dump-config 四标记
+
+`dump-selfcheck` 把当前轮渲染产物喂给闭包 `--dump-config`（桥容器内
+`node /app/runtime/dsh/lib/bin.js --profile sdk --patch <产物> --dump-config`，
+`DSH_HOME` 指向临时目录，不碰真机 `DSH_HOME`），在 dump 输出里核对四个标记，**缺一即 FAIL**：
+
+| 标记 | 对应产物行（I25 渲染形状） |
+|---|---|
+| `dsh-sdk-jsonrpc-server` | SDK JSON-RPC 宿主 bundle |
+| `dsh-mcp-client` | MCP 客户端插件包 `@deepseek-ai/dsh-mcp-client`（`serverName=mcp-kb`） |
+| `llm-echo.mjs` | 回声本地脚本 `/app/runtime/dsh/plugins/llm-echo.mjs` |
+| `agent-preset-registry` | 预设注册表启用覆盖行（`disabled: false`） |
+
+产物来源顺序：`DSH_E2E_PATCH_FILE` 指定文件 → 桥容器 `/tmp/dsh-patches` 最新一份 →
+按 I25 形状合成的兜底夹具（**仅用于验证 dump 自检机制，不冒充真机渲染结果**）。
+
+### 5.1.2 事件流落盘断言（`event-stream`）
+
+断的是 **NATS JetStream 流里真落了事件**，不是桥对外吐给 driver 的 NDJSON 行数。读取路径：
+
+1. 若宿主 / `DSH_NATS_CONTAINER` 内存在 `nats` CLI：`nats stream info DSH_SESSIONS` 读流级消息数；
+2. 否则回退桥既有 events 接口 `GET /v1/sessions/:sid/events`（带 `X-Internal-Token`）。
+   `DSH_EVENT_STORE=nats` 时该接口经 JetStream 消费者从流里回放，不是桥进程内 NDJSON 缓存。
+
+断言：回放事件数 > 0，且至少一条 `sessionId` 与 07 会话一致；取不到即 FAIL，码 `EVENT_STREAM_EMPTY`。
+
+### 5.1.3 回放断言（`replay-assert`）
+
+- **归属**：回放事件不得落到别的会话；末条 `sessionId` 必须与 07 会话一致，否则 `SESSION_MISMATCH`。
+- **连续性**：业务 `sequence` 从 0 起连续，跳号 / 重复即 `SESSION_SEQ_GAP`。
+- **收尾标记**：回放内容里必须能看到本轮收尾（`turn/end` 语义），命中任一即算：
+  `run.finished`（`outcome=finished`）、`turn/end`、`status.phase=turn_end`、
+  `step.finished:phase=final`、legacy `final`、`reason.kind=completed`；都看不到即 `TURN_END_MISSING`。
+
+### 5.1.4 破坏验证（防假绿）
+
+- **dump 缺标记**：把产物里 `dsh-mcp-client` 段注释掉再喂 dump → 自检必须退出码 ≠ 0，
+  且 stdout 报出缺失标记名 `dsh-mcp-client`（`DUMP_MARK_MISSING`）。
+- **空流**：`--session-id <不存在会话>` 跑 `event-stream` / `replay-assert` → 退出码 ≠ 0，
+  stdout 含 `EVENT_STREAM_EMPTY`。
+- **纯函数干跑**：`node e2e-run.mjs --self-test` 不连真机，复核四标记核对、history 解析、
+  回放连续 / 断洞 / 空流三组断言口径，末行 `SELFTEST=OK`。
 
 ## 6. 回声 provider → 真模型切换
 
@@ -166,7 +248,7 @@ e2e 主脚本把 probe 作为**必经步骤**：probe 未拿到工具（①②�
 
 - B30-I19 后，`GET /v1/agents/:id` 详情回带 `presetId`、`PUT /v1/presets/:id` 回写均已落地；
   03b 回读断言与 04 回写不再因拿不到 presetId 而 SKIP。组织 / 权限 / 多预设绑定语义归 B31。
-- 白名单：本条只新增 `scripts/b30/e2e/**` 与 `docs/reviews/B30-I15-回执.md`；不改
+- 白名单：本条只新增 / 改 `scripts/b30/e2e/**`，回执入 `docs/reviews/B30-I26-回执.md`；不改
   `packages/**`、`clients/**`、`deploy/**` 任何产品代码。
 - 不构建镜像、不碰 `main` / tag / 生产 `192.168.11.50` / `.47`；PR 阶段不触发镜像构建。
 - 进程内 restarter 回执（`restarted` / `not-in-pool`）是桥内部观测面，外部脚本不可见；
@@ -175,3 +257,6 @@ e2e 主脚本把 probe 作为**必经步骤**：probe 未拿到工具（①②�
 - **B30-I20 追加**：缺省 `DSH_MCP_URL` 指向 compose 内 `mcp-demo` 演示占位服务（`deploy/compose/mcp-demo/`），
   该服务**不是 MCP 本体**，不做鉴权 / 审计；k3s 形态无此容器时须经 `DSH_MCP_URL` 显式覆盖。
   另修 `sdk_round.py` resume 分支漏传 `user_id`（照 run 分支取同一 principal）。
+- **B30-I26 边界**：旧镜像（桥侧未含 I24/I25 渲染改动）上，桥 `/tmp/dsh-patches` 产物形状
+  仍为 I09/I18 旧版，四标记必然不全；此时 `dump-selfcheck` 如实 FAIL，不用合成夹具顶替真机结果。
+  真机 07 跑通后的事件流落盘 / 回放 / history 递增断言，须待含 I24/I25/I27 改动的新镜像复验。
