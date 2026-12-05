@@ -85,8 +85,17 @@ export interface FacadeOrgQuery {
   get(orgId: string): Promise<OrgConfig | null>;
 }
 
+/**
+ * B30-I24：agent 绑定只读端口——按 agentId 回查其绑定的 presetId。
+ * 未绑定 / agent 不存在时由装配侧返回 `null` 或 `{ presetId: null }`。
+ */
+export interface FacadeAgentQuery {
+  getAgentPreset(agentId: string): Promise<{ presetId: string | null } | null>;
+}
+
 export const FACADE_PRESET_QUERY = 'FACADE_PRESET_QUERY';
 export const FACADE_ORG_QUERY = 'FACADE_ORG_QUERY';
+export const FACADE_AGENT_QUERY = 'FACADE_AGENT_QUERY';
 
 /**
  * OpenAI 兼容入口，供 LibreChat custom endpoint 使用。
@@ -127,6 +136,7 @@ export class FacadeController {
     @Optional() private readonly authGuard?: FacadeAuthGuard,
     @Optional() @Inject(FACADE_PRESET_QUERY) private readonly presetQuery?: FacadePresetQuery,
     @Optional() @Inject(FACADE_ORG_QUERY) private readonly orgQuery?: FacadeOrgQuery,
+    @Optional() @Inject(FACADE_AGENT_QUERY) private readonly agentQuery?: FacadeAgentQuery,
   ) {}
 
   private assertBearer(authorization: string | undefined): void {
@@ -207,6 +217,31 @@ export class FacadeController {
    * 降级口径：未注入仓储端口 / 预设不存在 / 仓储或合成失败 → 返回 null；
    * 门面按无预设处理，会话打开请求与未传 agentPreset 时逐字一致，失败只记 WARN 不打断对话。
    */
+  /** agentId 前缀（与 `IdentityRepository` 生成口径 `agt_`+ULID 一致）。 */
+  private static readonly AGENT_ID_PREFIX = 'agt_';
+
+  /**
+   * B30-I24：把 `metadata.agentPreset` 入参归一为 **presetId**。
+   * - `agt_` 开头视为 agentId：门面在打开会话前查绑定取其 presetId；agent 不存在 / 未绑定 / 查询失败 →
+   *   空串（按无预设降级，与"预设不存在"同口径，只记 WARN 不打断对话）；
+   * - 其余值沿用既有口径，原样视为 presetId 透传。
+   *
+   * 解析只在门面这一层做一次：下游合成与下传桥的都已是 presetId；桥与进程池键不识别 agentId。
+   */
+  private async resolvePresetRef(raw: string): Promise<string> {
+    const ref = raw.trim();
+    if (ref === '') return '';
+    if (!ref.startsWith(FacadeController.AGENT_ID_PREFIX)) return ref;
+    if (!this.agentQuery) return '';
+    try {
+      const agent = await this.agentQuery.getAgentPreset(ref);
+      return agent?.presetId?.trim() ?? '';
+    } catch (error) {
+      this.logger.warn(`agent 绑定解析失败 agent=${ref} error=${errText(error)}`);
+      return '';
+    }
+  }
+
   private async resolveComposedPreset(agentPreset: string): Promise<ComposedPreset | null> {
     if (!this.presetQuery) return null;
 
@@ -294,7 +329,9 @@ export class FacadeController {
       rawMetadata !== null && typeof rawMetadata === 'object'
         ? (rawMetadata as Record<string, unknown>).agentPreset
         : undefined;
-    const agentPreset = typeof rawPresetId === 'string' ? rawPresetId.trim() : '';
+    const agentPresetRaw = typeof rawPresetId === 'string' ? rawPresetId.trim() : '';
+    // B30-I24：agentId → presetId 在门面层解析一次；下游合成与下传桥的均为 presetId。
+    const agentPreset = agentPresetRaw !== '' ? await this.resolvePresetRef(agentPresetRaw) : '';
     const composed = agentPreset !== '' ? await this.resolveComposedPreset(agentPreset) : null;
 
     const openMetadata: JsonObject = {};

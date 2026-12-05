@@ -69,7 +69,7 @@
 | 方法 / 路径 | `POST /v1/agents` |
 | 鉴权 | `Bearer` 平台令牌；scope `agent:rw` |
 | 请求体 | `{ "name": string(≤64), "orgId"?: string \| null, "description"?: string(≤500), "presetId"?: string \| null }`；`orgId` 缺省落到令牌绑定组织；`description` 校验后不落库。`presetId` 可选：`null` / 省略 = 不绑定；给定时先校验预设存在性，不存在回 `404 PRESET_NOT_FOUND`。客户端附带的 `responsibleId` 入口不采信（差异登记附录 B） |
-| 成功响应 | `201`：`{ "agentId": string, "name": string, "orgId": string, "status": "active", "createdAt": string }`（列表视图不回带 `presetId`，绑定关系以 `GET /v1/agents/:id` 详情为准） |
+| 成功响应 | `201`：`{ "agentId": string, "name": string, "orgId": string, "status": "active", "presetId": string \| null, "createdAt": string }`。`presetId` 回带创建值（未绑定 `null`），与 `GET /v1/agents/:id` 详情同字段口径；列表项视图仍不带 `presetId` |
 | 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（body / `name` / `orgId` / `description` / `presetId` 形状，或令牌未绑组织且未传 `orgId`）；`404 PRESET_NOT_FOUND`（`presetId` 指向的预设不存在）；`409 CONFLICT`（同组织同名已存在）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
 
 ### 2.2 `GET /v1/agents`
@@ -194,7 +194,7 @@ OpenAI 兼容门面入口（SSE 流式）。
 | --- | --- |
 | 方法 / 路径 | `POST /v1/chat/completions`（前缀 `facade.basePath`，缺省 `/v1`） |
 | 鉴权 | legacy：`Authorization: Bearer <facade.apiKey>`；enforce：平台令牌经门面守卫判定，scope `session:read` |
-| 请求体 | `{ "model": string, "messages": ChatMessage[], "stream"?: boolean, "user"?: string, "max_tokens"?: number, "temperature"?: number, "sessionId"?: string, "metadata"?: { "agentPreset"?: string } }`。`user` 字段不采信（principal 服务端派生）；`metadata.agentPreset` 有值时按预设合成 `systemPrompt` / `model` / 插件清单下发，预设不存在或合成失败静默降级为无预设，不打断对话 |
+| 请求体 | `{ "model": string, "messages": ChatMessage[], "stream"?: boolean, "user"?: string, "max_tokens"?: number, "temperature"?: number, "sessionId"?: string, "metadata"?: { "agentPreset"?: string } }`。`user` 字段不采信（principal 服务端派生）；`metadata.agentPreset` 有值时按预设合成 `systemPrompt` / `model` / 插件清单下发，预设不存在或合成失败静默降级为无预设，不打断对话。**B30-I24**：`agentPreset` 可为 `agt_` 开头的 agentId；门面在打开会话前解析其绑定的 presetId（agent 不存在 / 未绑定 / 查询失败 → 按无预设降级），下游合成与下传桥的均为解析后的 presetId；桥与进程池键只认 presetId，不识别 agentId |
 | 成功响应 | `200`，`content-type: text/event-stream; charset=utf-8`；逐帧 `data: {chat.completion.chunk}`，收尾 `data: [DONE]`；chunk 形状 `{ id, object:"chat.completion.chunk", created, model, choices:[{ index, delta:{ role?, content?, tool_calls? }, finish_reason }], usage? }` |
 | 错误码 | 鉴权拒绝：`401 UNAUTHORIZED`（含 `EPOCH_STALE` 令牌已吊销）；`403 FORBIDDEN_POLICY`（缺端点要求 scope，`details.missing=string[]`）。会话 / 引擎期错误不回 HTTP 错误体，写入 SSE error 帧 `{ error:{ message, type, code, retry_after? } }` 后收尾 `[DONE]`；客户端断连不补发 error 帧 |
 
@@ -270,6 +270,6 @@ OpenAI 兼容门面入口（SSE 流式）。
 | # | 差异点 | 现状 | 处置口径 |
 | --- | --- | --- | --- |
 | B-1 | 预设端点 scope 用词 | 既有代码写期判定 `preset:write`、读期判定 `preset:read`；8 词定稿词表为 `preset:rw` | 本条按代码真值记录；词表归一归后续 issue，本批不改判定 |
-| B-2 | agent ↔ preset 绑定 | B30-I19 已落地：`agent_identity.preset_id` 可空列；`POST /v1/agents` 采信可选 `presetId`（不存在 → `404 PRESET_NOT_FOUND`）；`GET /v1/agents/:id` 回带 `presetId`（未绑定 `null`） | 本条为最小绑定（1 agent : 0..1 preset，存在性校验不区分组织）；组织 / 权限 / 多预设绑定语义归 B31 |
+| B-2 | agent ↔ preset 绑定 | B30-I19 已落地：`agent_identity.preset_id` 可空列；`POST /v1/agents` 采信可选 `presetId`（不存在 → `404 PRESET_NOT_FOUND`）；`GET /v1/agents/:id` 回带 `presetId`（未绑定 `null`）。B30-I24：`POST` 201 响应同样回带 `presetId`；门面把 `agt_` agentId 解析成绑定 presetId 后再下传桥 | 本条为最小绑定（1 agent : 0..1 preset，存在性校验不区分组织）；组织 / 权限 / 多预设绑定语义归 B31 |
 | B-3 | 会话 v1 公开面 | §4 三条未在平台 v1 面挂出；打开 / turn 流走 `/internal/sessions`（内部令牌） | 本批不补实现；是否对外暴露由负责人裁决 |
 | B-4 | 预设 ID 前缀 / 版本号 | 仓储 `preset_id` 前缀为 `ps_`；新建 version=1，首次发布 version=2 | 出参原样回存储值；前缀与版本语义与 B29 契约示例的偏差沿用既有记账 |

@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { UnauthorizedException } from '@nestjs/common';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { MockEngineAdapter, EngineError, type ChatCompletionRequest, type EngineAdapter, type SessionOpenRequest } from '@dsh/shared';
-import { FacadeController, type FacadeOrgQuery, type FacadePresetQuery } from './facade.controller.js';
+import {
+  FacadeController,
+  type FacadeAgentQuery,
+  type FacadeOrgQuery,
+  type FacadePresetQuery,
+} from './facade.controller.js';
 import { SessionService } from '../session/session.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { OrgConfig } from '../org/org-config.repository.js';
@@ -313,6 +318,7 @@ describe('FacadeController I05 预设随会话打开下发', () => {
     adapter: OpenCapturingAdapter,
     presetQuery?: FacadePresetQuery,
     orgQuery?: FacadeOrgQuery,
+    agentQuery?: FacadeAgentQuery,
   ): FacadeController {
     return new FacadeController(
       makeConfig(),
@@ -322,6 +328,7 @@ describe('FacadeController I05 预设随会话打开下发', () => {
       undefined,
       presetQuery,
       orgQuery,
+      agentQuery,
     );
   }
 
@@ -401,5 +408,81 @@ describe('FacadeController I05 预设随会话打开下发', () => {
     expect(open.model).toBe(BODY.model);
     expect(open.systemPrompt).toBeUndefined();
     expect(open.metadata).toBeUndefined();
+  });
+
+  it('B30-I24：agentId 绑定预设 → 门面解析成 presetId，open 下传解析后的 presetId', async () => {
+    const adapter = new OpenCapturingAdapter({ tokens: ['好'] });
+    const preset = makePreset();
+    const agentCalls: string[] = [];
+    const agentQuery: FacadeAgentQuery = {
+      getAgentPreset: async (agentId) => {
+        agentCalls.push(agentId);
+        return { presetId: preset.presetId };
+      },
+    };
+    const controller = makeSubject(
+      adapter,
+      { get: async () => preset },
+      { get: async () => makeOrg() },
+      agentQuery,
+    );
+    const body = { ...BODY, metadata: { agentPreset: 'agt_01J9DEMO' } } as ChatCompletionRequest;
+    const req = makeReq(body, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    await controller.chatCompletions(req, res);
+
+    expect(agentCalls).toEqual(['agt_01J9DEMO']);
+    const open = adapter.opened[0]!;
+    expect(open.metadata?.agentPreset).toBe(preset.presetId);
+    expect(open.systemPrompt).toContain('你是演示助手');
+    expect(res.ended).toBe(true);
+  });
+
+  it('B30-I24：agentId 不存在 / 未绑定 → 按无预设降级，open 不挂合成元信息', async () => {
+    const adapter = new OpenCapturingAdapter({ tokens: ['好'] });
+    const agentQuery: FacadeAgentQuery = {
+      getAgentPreset: async () => null,
+    };
+    const controller = makeSubject(adapter, undefined, undefined, agentQuery);
+    const body = { ...BODY, metadata: { agentPreset: 'agt_missing' } } as ChatCompletionRequest;
+    const req = makeReq(body, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    await controller.chatCompletions(req, res);
+
+    const open = adapter.opened[0]!;
+    expect(open.model).toBe(BODY.model);
+    expect(open.systemPrompt).toBeUndefined();
+    expect(open.metadata).toBeUndefined();
+    expect(res.ended).toBe(true);
+  });
+
+  it('B30-I24：非 agt_ 前缀的值按 presetId 原样透传，不查 agent 绑定', async () => {
+    const adapter = new OpenCapturingAdapter({ tokens: ['好'] });
+    const preset = makePreset();
+    const agentCalls: string[] = [];
+    const agentQuery: FacadeAgentQuery = {
+      getAgentPreset: async (agentId) => {
+        agentCalls.push(agentId);
+        return null;
+      },
+    };
+    const controller = makeSubject(
+      adapter,
+      { get: async () => preset },
+      { get: async () => makeOrg() },
+      agentQuery,
+    );
+    const body = { ...BODY, metadata: { agentPreset: 'ps_direct' } } as ChatCompletionRequest;
+    const req = makeReq(body, { authorization: `Bearer ${API_KEY}` });
+    const res = makeRes();
+
+    await controller.chatCompletions(req, res);
+
+    expect(agentCalls).toHaveLength(0);
+    const open = adapter.opened[0]!;
+    expect(open.metadata?.agentPreset).toBe('ps_direct');
+    expect(res.ended).toBe(true);
   });
 });

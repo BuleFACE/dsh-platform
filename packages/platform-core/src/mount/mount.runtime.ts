@@ -77,6 +77,11 @@ export interface MountRuntime {
    * 休眠（无 PG）时 `undefined`，控制器回 503。
    */
   presetRepository?: PresetRepository;
+  /**
+   * B30-I24：agent 绑定只读仓储（门面把 `agt_` agentId 解析成 presetId 用）；
+   * 休眠（无 PG）时 `undefined`，门面按无预设降级。
+   */
+  agentRepository?: IdentityRepository;
 }
 
 export interface MountRuntimeDeps {
@@ -155,10 +160,12 @@ export function createMountRuntime(
 
   /* ── /v1/agents：要仓储（PG）但不该被"缺 ES256 私钥"连坐 ── */
   let agentsEndpoint: IdentityHttpEndpoint;
+  let agentRepository: IdentityRepository | undefined;
   if (pool === undefined) {
     agentsEndpoint = dormantEndpoint('/v1/agents', orgDormantReason);
   } else {
-    agentsEndpoint = new AgentController({ auth: alsSubjectAuth(), repository: new IdentityRepository(pool) });
+    agentRepository = identityRuntime.repository ?? new IdentityRepository(pool);
+    agentsEndpoint = new AgentController({ auth: alsSubjectAuth(), repository: agentRepository });
   }
 
   /* ── 平台令牌：验签 + epoch（identity 的 TokenService / RevocationService） ── */
@@ -224,5 +231,5 @@ export function createMountRuntime(
     return runWithSubject(outcome.subject, () => endpoint.handleHttp(httpRequest));
   }
 
-  return { status, handle, presetRepository };
+  return { status, handle, presetRepository, agentRepository };
 }
