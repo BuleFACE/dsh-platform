@@ -88,9 +88,11 @@ function readConfig(opts, env) {
     fromTemplate: opts.from || env.DSH_AGENT_FROM || 'tool-assisted',
     pluginName: opts['plugin-name'] || env.DSH_PLUGIN_NAME || 'mcp-kb',
     pluginPackage: opts['plugin-package'] || env.DSH_PLUGIN_PACKAGE || '@deepseek-ai/dsh-mcp-client',
-    mcpName: opts.service || env.DSH_MCP_NAME || 'kb-mcp',
+    mcpName: opts.service || env.DSH_MCP_NAME || 'demo-mcp',
     mcpTransport: (opts['mcp-transport'] || env.DSH_MCP_TRANSPORT || 'http').toLowerCase(),
-    mcpUrl: opts['mcp-url'] || env.DSH_MCP_URL || '',
+    // B30-I20：缺省指向 compose 内 mcp-demo 演示占位端点（回环映射 127.0.0.1:8300）；
+    // 该服务是演示占位不是 MCP 本体，鉴权 / 审计留后续。k3s 形态无此容器时经 DSH_MCP_URL 覆盖。
+    mcpUrl: opts['mcp-url'] || env.DSH_MCP_URL || 'http://127.0.0.1:8300/mcp',
     echoProvider: env.DSH_ECHO_PROVIDER ?? '1',
     internalToken: env.DSH_INTERNAL_TOKEN || '',
     timeoutMs: Number(env.DSH_TIMEOUT || 30000),

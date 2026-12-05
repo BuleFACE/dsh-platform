@@ -1,0 +1,38 @@
+# B30-I20 · mcp-manager.config.servers 示例夹具（e2e 与手工演示复用）
+#
+# ⚠⚠ 演示占位，不是 MCP 本体 ⚠⚠
+#   本夹具指向 `deploy/compose/mcp-demo/` 的演示端点；该端点不做鉴权 / 审计 / 工具授权，
+#   仅用于证明「预设指向的 MCP 服务真实存在、probe 能列出工具」。生产 MCP 接入归后续批次。
+#
+# 形状口径：与 engine-bridge `profile-render.ts` 渲染出的 profile patch 逐字段对齐
+# （`- id: mcp-manager` 行 → `config.servers.<name>`）；transport 只支持 `streamable-http`。
+
+# ── ① 渲染后的 profile patch 段（mcp-manager 行；manager 实际消费的形状）─────────
+- id: mcp-manager
+  name: '@deepseek-ai/dsh-mcp-manager'
+  config:
+    servers:
+      "demo-mcp":
+        transport: "streamable-http"
+        # compose 内部网络地址（容器间可达）；宿主侧手工探测用回环地址：
+        #   http://127.0.0.1:8300/mcp
+        url: "http://mcp-demo:8300/mcp"
+        headers: {}
+        toolCallTimeoutMs: 15000
+        failOnStartupError: false
+
+# ── ② 预设 manifest `plugins[]` 条目（平台侧存的形状；合成后按 D-8 落进上面的段）──
+#  {
+#    "name": "demo-mcp",
+#    "package": "@deepseek-ai/dsh-mcp-client",
+#    "config": {
+#      "transport": "streamable-http",
+#      "url": "http://mcp-demo:8300/mcp",
+#      "toolCallTimeoutMs": 15000,
+#      "failOnStartupError": false
+#    }
+#  }
+#
+# 手工探测（compose 已起）：
+#   node scripts/b30/e2e/mcp-probe.mjs --service demo-mcp --transport http --url http://127.0.0.1:8300/mcp
+# 期望：toolCount=2，tools=add, echo，退出码 0。
