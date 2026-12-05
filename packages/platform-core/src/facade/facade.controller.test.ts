@@ -278,9 +278,9 @@ describe('FacadeController I05 预设随会话打开下发', () => {
     }
   }
 
-  function makePreset(): Preset {
+  function makePreset(presetId = 'ps_demo'): Preset {
     return {
-      presetId: 'ps_demo',
+      presetId,
       name: '演示预设',
       orgId: null,
       version: 1,
@@ -434,9 +434,43 @@ describe('FacadeController I05 预设随会话打开下发', () => {
 
     expect(agentCalls).toEqual(['agt_01J9DEMO']);
     const open = adapter.opened[0]!;
+    // 下传桥的必须是解析后的 presetId，不能把 agt_ agentId 透下去
     expect(open.metadata?.agentPreset).toBe(preset.presetId);
+    expect(open.metadata?.agentPreset).not.toMatch(/^agt_/);
     expect(open.systemPrompt).toContain('你是演示助手');
     expect(res.ended).toBe(true);
+  });
+
+  it('B30-I24 判据 5：两个不同绑定的 agent 各开一轮 → 下传桥两个不同的 presetId', async () => {
+    const adapter = new OpenCapturingAdapter({ tokens: ['好'] });
+    const binding = new Map<string, string>([
+      ['agt_01J9AAAA', 'ps_A'],
+      ['agt_01J9BBBB', 'ps_B'],
+    ]);
+    const agentQuery: FacadeAgentQuery = {
+      getAgentPreset: async (agentId) => ({ presetId: binding.get(agentId) ?? null }),
+    };
+    const controller = makeSubject(
+      adapter,
+      { get: async (presetId) => makePreset(presetId) },
+      { get: async () => makeOrg() },
+      agentQuery,
+    );
+
+    const bodyA = { ...BODY, metadata: { agentPreset: 'agt_01J9AAAA' } } as ChatCompletionRequest;
+    await controller.chatCompletions(makeReq(bodyA, { authorization: `Bearer ${API_KEY}` }), makeRes());
+    const bodyB = { ...BODY, metadata: { agentPreset: 'agt_01J9BBBB' } } as ChatCompletionRequest;
+    await controller.chatCompletions(makeReq(bodyB, { authorization: `Bearer ${API_KEY}` }), makeRes());
+
+    expect(adapter.opened).toHaveLength(2);
+    const first = adapter.opened[0]!.metadata?.agentPreset;
+    const second = adapter.opened[1]!.metadata?.agentPreset;
+    // 两条都已是 presetId（ps_ 开头、不带 agt_），且两绑定得到两个不同值
+    expect(first).toBe('ps_A');
+    expect(second).toBe('ps_B');
+    expect(first).not.toBe(second);
+    expect(first).not.toMatch(/^agt_/);
+    expect(second).not.toMatch(/^agt_/);
   });
 
   it('B30-I24：agentId 不存在 / 未绑定 → 按无预设降级，open 不挂合成元信息', async () => {
