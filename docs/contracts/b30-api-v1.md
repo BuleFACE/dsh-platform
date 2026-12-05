@@ -121,7 +121,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 方法 / 路径 | `GET /v1/presets` |
-| 鉴权 | `Bearer` 平台令牌；scope `preset:read` |
+| 鉴权 | `Bearer` 平台令牌；scope `preset:read`；跨组织 `403 ORG_MISMATCH`；`status=draft` 仅返回本组织 draft（B30-I31：同组织 `service` 可取本 org draft，跨组织仍拒） |
 | 查询参数 | `orgId`（必填）；`status?` = `draft` \| `published`（缺省只看 `published`）；`limit?`（默认 50，上限 200）；`cursor?` |
 | 成功响应 | `200`：`{ "items": PresetSummary[], "nextCursor": string \| null, "hasMore": boolean }`；`PresetSummary = { "presetId": string, "name": string, "orgId": string \| null, "version": number, "status": "draft" \| "published", "digest": string, "publishedAt": string \| null, "createdAt": string }` |
 | 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`400 INVALID_ARGUMENT`（`orgId` / `status` / `cursor` 非法）；`400 INVALID_LIMIT`（`limit` 非正整数）；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
@@ -133,7 +133,7 @@
 | 项 | 内容 |
 | --- | --- |
 | 方法 / 路径 | `GET /v1/presets/:presetId` |
-| 鉴权 | `Bearer` 平台令牌；scope `preset:read`；跨组织 `403 ORG_MISMATCH`；`service` 令牌不可见 `draft`（按 `404 PRESET_NOT_FOUND` 回） |
+| 鉴权 | `Bearer` 平台令牌；scope `preset:read`；跨组织 `403 ORG_MISMATCH`；**draft 可见性（B30-I31）**：`draft` 仅对**本组织** `service` 主体可见（同组织 `200` 回 `manifest` 原文）；跨组织 `service`、未绑 `orgId` 的 `service`、平台通用（`orgId=null`）draft 一律按 `404 PRESET_NOT_FOUND` 回；`user` / `agent` 主体口径不变 |
 | 请求体 | 无 |
 | 成功响应 | `200`：`{ "presetId": string, "name": string, "orgId": string \| null, "version": number, "status": "draft" \| "published", "digest": string, "publishedAt": string \| null, "createdAt": string, "manifest": object }` |
 | 错误码 | `401 UNAUTHORIZED`；`403 TOKEN_SCOPE_MISMATCH`；`403 ORG_MISMATCH`；`404 PRESET_NOT_FOUND`；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |

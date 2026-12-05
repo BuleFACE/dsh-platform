@@ -333,6 +333,57 @@ describe('PresetController · get / list', () => {
     expect(res2.status).toBe(404);
   });
 
+  it('[I31] 同组织 service 读 draft → 200 回 manifest；跨组织 service 读 draft → 403 ORG_MISMATCH', async () => {
+    const sameOrg = makeController({ typ: 'service', preset: row() });
+    const res = await sameOrg.controller.handleHttp(req({ path: '/v1/presets/ps_01J9' }));
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body) as { status: string; manifest: unknown };
+    expect(body.status).toBe('draft');
+    expect(body.manifest).toEqual({ systemPrompt: '你是管家', mcp: [] });
+
+    const crossOrg = makeController({ typ: 'service', preset: row({ orgId: 'org-b' }) });
+    const res2 = await crossOrg.controller.handleHttp(req({ path: '/v1/presets/ps_01J9' }));
+    expect(res2.status).toBe(403);
+    expect(JSON.parse(res2.body).error.code).toBe('ORG_MISMATCH');
+  });
+
+  it('[I31] 无 preset:read scope 的 service → 403 TOKEN_SCOPE_MISMATCH；未绑 orgId / 平台通用 draft 仍 fail-closed 404', async () => {
+    const noScope = makeController({ typ: 'service', scopes: ['preset:write'], preset: row() });
+    const res = await noScope.controller.handleHttp(req({ path: '/v1/presets/ps_01J9' }));
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.body).error.code).toBe('TOKEN_SCOPE_MISMATCH');
+
+    // service 未绑 orgId（undefined）→ 不兜底放行
+    const unbound = makeController({ typ: 'service', subjectOrgId: null, preset: row() });
+    const res2 = await unbound.controller.handleHttp(req({ path: '/v1/presets/ps_01J9' }));
+    expect(res2.status).toBe(404);
+    expect(JSON.parse(res2.body).error.code).toBe('PRESET_NOT_FOUND');
+
+    // 平台通用 draft（orgId=null）对绑组织的 service 也不放行
+    const globalDraft = makeController({ typ: 'service', preset: row({ orgId: null }) });
+    const res3 = await globalDraft.controller.handleHttp(req({ path: '/v1/presets/ps_01J9' }));
+    expect(res3.status).toBe(404);
+    expect(JSON.parse(res3.body).error.code).toBe('PRESET_NOT_FOUND');
+  });
+
+  it('[I31] 同组织 service ?status=draft 列本 org draft；跨组织 service 列表 → 403 ORG_MISMATCH', async () => {
+    const presets = [
+      row({ presetId: 'ps_1', name: 'a', status: 'published', publishedAt: CREATED.toString() }),
+      row({ presetId: 'ps_2', name: 'b', status: 'draft' }),
+    ];
+    const sameOrg = makeController({ typ: 'service', presets });
+    const res = await sameOrg.controller.handleHttp(req({ path: '/v1/presets?orgId=org-a&status=draft' }));
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body) as { items: Array<{ presetId: string }> };
+    expect(body.items.map((item) => item.presetId)).toEqual(['ps_2']);
+    expect(sameOrg.calls).toContain('list:org-a:true');
+
+    const crossOrg = makeController({ typ: 'service', presets });
+    const res2 = await crossOrg.controller.handleHttp(req({ path: '/v1/presets?orgId=org-b&status=draft' }));
+    expect(res2.status).toBe(403);
+    expect(JSON.parse(res2.body).error.code).toBe('ORG_MISMATCH');
+  });
+
   it('列表：默认只看 published；status=draft 才 includeDraft', async () => {
     const presets = [
       row({ presetId: 'ps_1', name: 'a', status: 'published', publishedAt: CREATED.toString() }),
