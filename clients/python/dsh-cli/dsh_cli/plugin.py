@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from typing import Any, Mapping
 
-from dsh_sdk import DshClient, DshConfigError, DshHttpError, DshNetworkError
+from dsh_sdk import DshAuthError, DshConfigError, DshHttpError, DshNetworkError
 
-from . import credentials
+from . import _route
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -51,35 +52,12 @@ def _fail(message: str, code: int) -> int:
     return code
 
 
-def _base_url(args: argparse.Namespace) -> str:
-    saved = credentials.load()
-    return (args.base_url or (saved.base_url if saved else "") or "").strip()
-
-
-def _client(args: argparse.Namespace, base_url: str) -> DshClient:
-    saved = credentials.load()
-    return DshClient(
-        base_url,
-        portal_token=saved.portal_token if saved else None,
-        access_token=saved.access_token if saved else None,
-        access_token_expires_at=saved.expires_at if saved else None,
-        access_token_org_id=saved.org_id if saved else None,
-        cookie_jar_path=credentials.cookie_path(),
-        ca_bundle=args.ca_bundle,
-        verify_tls=not getattr(args, "insecure", False),
-        timeout=float(getattr(args, "timeout", 30.0)),
-    )
-
-
-def _session(args: argparse.Namespace) -> tuple[str, credentials.Credentials] | int:
-    """返回 (base_url, 凭据) 或退出码——本模块所有命令都要平台令牌。"""
-    base_url = _base_url(args)
-    if base_url == "":
-        return _fail("缺少平台地址：先 `dsh login`，或给 --base-url / $DSH_BASE_URL。", EXIT_USAGE)
-    saved = credentials.load()
-    if saved is None:
-        return _fail(f"未登录（{credentials.credentials_path()}）：这些命令要平台令牌。", EXIT_AUTH)
-    return base_url, saved
+def _session(args: argparse.Namespace) -> dict[str, Any] | int:
+    """选路：未过期平台凭据 → 平台路；否则内部令牌兜底；都没有 → 退出码。"""
+    resolved = _route.resolve(args)
+    if isinstance(resolved, tuple):
+        return _fail(resolved[1], resolved[0])
+    return resolved
 
 
 def _explain(exc: DshHttpError) -> str:
@@ -109,20 +87,28 @@ def _call(
     *,
     json_body: Any = None,
 ) -> tuple[Any, int]:
-    """一次平台令牌请求。返回 (payload, exit_code)，exit_code=0 表示成功。"""
+    """一次平台 / 内部请求。返回 (payload, exit_code)，exit_code=0 表示成功。"""
     resolved = _session(args)
     if isinstance(resolved, int):
         return None, resolved
-    base_url, _saved = resolved
-    client = _client(args, base_url)
+    client = _route.client_of(args, resolved["base_url"])
     try:
-        response = client.request(method, path, json_body=json_body)
+        response = client.request(
+            method,
+            path,
+            json_body=json_body,
+            auth="platform" if resolved["kind"] == "platform" else "none",
+            headers=resolved["headers"],
+        )
         return response.json(), EXIT_OK
+    except DshAuthError as exc:
+        print(f"鉴权没通过：{exc}", file=sys.stderr)
+        return None, EXIT_AUTH
     except DshHttpError as exc:
         print(_explain(exc), file=sys.stderr)
         return None, _code_for(exc)
     except (DshNetworkError, DshConfigError) as exc:
-        print(f"连不上平台（{base_url}）：{exc}", file=sys.stderr)
+        print(f"连不上平台（{resolved['base_url']}）：{exc}", file=sys.stderr)
         return None, EXIT_AUTH
     finally:
         client.close()
@@ -375,6 +361,11 @@ def add_arguments(parser: argparse.ArgumentParser, command: str) -> None:
     parser.add_argument("--package", help="set：插件包名（新增插件时必填；改既有条目可省略）")
     parser.add_argument("--dry-run", action="store_true", help="set：只打印将要回写的 manifest，不发 PUT")
     parser.add_argument("--json", action="store_true", help="打印原始响应 / 条目")
+    parser.add_argument(
+        "--internal-token",
+        default=os.environ.get("DSH_INTERNAL_TOKEN"),
+        help="内部令牌兜底：本地没有可用平台凭据时走 X-Internal-Token（B30-I23）",
+    )
 
 
 def run_plugin(args: argparse.Namespace) -> int:

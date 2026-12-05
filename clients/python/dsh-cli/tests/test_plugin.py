@@ -75,6 +75,7 @@ class FakePlatform:
                         "method": method,
                         "path": self.path,
                         "authorization": self.headers.get("authorization"),
+                        "internal": self.headers.get("x-internal-token"),
                         "body": json.loads(raw) if raw else None,
                     }
                 )
@@ -146,6 +147,7 @@ class FakePlatform:
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     home = tmp_path / "dsh-home"
     monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("DSH_INTERNAL_TOKEN", raising=False)
     monkeypatch.delenv("DSH_ORG", raising=False)
     monkeypatch.delenv("DSH_BASE_URL", raising=False)
     return home
@@ -455,3 +457,24 @@ def test_set_rejects_bad_plugin_name(platform: FakePlatform, capsys: pytest.Capt
     assert code == EXIT_USAGE
     assert "非法" in capsys.readouterr().err
     assert platform.put_payloads == []
+
+
+# ───────────────────────── 内部令牌兜底（B30-I23） ─────────────────────────
+
+
+def test_set_internal_token_when_no_credentials(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    """无本地凭据：plugin set 走内部路（先 GET 回读、再 PUT 回写都带 x-internal-token）。"""
+    capsys.readouterr()
+    code = main(
+        [
+            "plugin", "set", "ps_01J", "kb", "endpoint=https://x.local",
+            "--internal-token", "internal-1", "--base-url", platform.base_url,
+        ]
+    )
+    assert code == EXIT_OK
+    get_call = platform.calls_of("GET", "/v1/presets/ps_01J")
+    put_call = platform.calls_of("PUT", "/v1/presets/ps_01J")
+    assert get_call and put_call
+    assert get_call[0]["internal"] == "internal-1" and get_call[0]["authorization"] is None
+    assert put_call[0]["internal"] == "internal-1" and put_call[0]["authorization"] is None
+

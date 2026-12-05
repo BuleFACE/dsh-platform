@@ -115,6 +115,7 @@ class FakePlatform:
                         "method": "POST",
                         "path": self.path,
                         "authorization": self.headers.get("authorization"),
+                        "internal": self.headers.get("x-internal-token"),
                         "body": json.loads(raw) if raw else None,
                     }
                 )
@@ -561,3 +562,88 @@ def test_builtin_templates_have_plugin_entry_and_no_plaintext_secret():
     serialized = json.dumps(manifest, ensure_ascii=False)
     assert "apiKey" not in serialized and "password" not in serialized
     assert "${MEMORY_STORE}" in serialized, "config 只允许变量名引用"
+
+
+# ───────────────────────── 内部令牌兜底（B30-I23） ─────────────────────────
+
+
+def save_expired(base_url: str) -> None:
+    """落一枚已过期、且没有门户令牌的服务凭据（模拟平台令牌过期、无可换新的本地态）。"""
+    credentials.save(
+        credentials.Credentials(
+            base_url=base_url,
+            portal_token=None,
+            access_token="at-old",
+            org_id="org-a",
+            roles=[],
+            scope=["agent:rw"],
+            expires_at=1_000_000_000.0,
+            saved_at=900_000_000.0,
+        ),
+        force_plaintext=True,
+    )
+
+
+def test_create_internal_token_when_no_credentials(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    """无本地凭据：给内部令牌即走内部路（x-internal-token），不要求平台令牌、不换令牌。"""
+    capsys.readouterr()
+    code = main(
+        [
+            "agent", "create", "--name", "值班管家", "--org", "org-a", "--preset", "ps-1",
+            "--internal-token", "internal-1", "--base-url", platform.base_url,
+        ]
+    )
+    assert code == EXIT_OK
+    agent_calls = [c for c in platform.calls if c["path"] == "/v1/agents"]
+    assert agent_calls, "内部路也必须打出 POST /v1/agents"
+    call = agent_calls[0]
+    assert call["internal"] == "internal-1"
+    assert call["authorization"] is None, "内部路不带平台 Bearer"
+    assert not any(c["path"].startswith("/v1/auth/exchange") for c in platform.calls), "内部路不触发换令牌"
+
+
+def test_create_expired_credentials_fall_back_to_internal(
+    platform: FakePlatform, capsys: pytest.CaptureFixture[str]
+):
+    """凭据已过期 + 内部令牌：走内部兜底，不抛 DshAuthError。"""
+    save_expired(platform.base_url)
+    capsys.readouterr()
+    code = main(
+        [
+            "agent", "create", "--name", "值班管家", "--org", "org-a", "--preset", "ps-1",
+            "--internal-token", "internal-2", "--base-url", platform.base_url,
+        ]
+    )
+    assert code == EXIT_OK
+    agent_calls = [c for c in platform.calls if c["path"] == "/v1/agents"]
+    assert agent_calls
+    assert agent_calls[0]["internal"] == "internal-2"
+    assert agent_calls[0]["authorization"] is None
+
+
+def test_create_expired_without_internal_is_auth_error_not_traceback(
+    platform: FakePlatform, capsys: pytest.CaptureFixture[str]
+):
+    """凭据过期且无内部令牌兜底：转退出码 4（DshAuthError 被命令层收口），不炸栈。"""
+    save_expired(platform.base_url)
+    capsys.readouterr()
+    code = main(
+        ["agent", "create", "--name", "值班管家", "--org", "org-a", "--preset", "ps-1",
+         "--base-url", platform.base_url]
+    )
+    assert code == EXIT_AUTH
+    err = capsys.readouterr().err
+    assert "Traceback" not in err, "鉴权失败不得把栈抛给用户"
+    assert platform.calls == [], "无可换新凭据时不应把请求打出去"
+
+
+def test_show_internal_token_when_no_credentials(platform: FakePlatform, capsys: pytest.CaptureFixture[str]):
+    capsys.readouterr()
+    code = main(
+        ["agent", "show", "agt_01J", "--internal-token", "internal-1", "--base-url", platform.base_url]
+    )
+    assert code == EXIT_OK
+    detail_call = [c for c in platform.calls if str(c["path"]).split("?")[0].startswith("/v1/agents/")][0]
+    assert detail_call["internal"] == "internal-1"
+    assert detail_call["authorization"] is None
+

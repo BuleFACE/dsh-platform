@@ -20,7 +20,8 @@ B30-I07 增量补三条服务账号命令（原 J10 `agent init` 并入本条）
 
 鉴权两条路（契约 C5 明写"内部令牌优先，平台令牌并存"）：
 `--internal-token` / `$DSH_INTERNAL_TOKEN` 走 `X-Internal-Token`；否则用登录后存的平台令牌
-（`session:read`）。`register` / `create` / `ls` / `show` 只能走平台令牌（`agent:rw`）。
+（`session:read`）。`register` / `create` / `ls` / `show` 主路走平台令牌（`agent:rw`）；
+本地没有可用平台凭据时，内部令牌作为兜底路由（B30-I23），过期凭据不再本地抛 `DshAuthError`。
 """
 
 from __future__ import annotations
@@ -32,9 +33,10 @@ import os
 import sys
 from typing import Any, Mapping
 
-from dsh_sdk import DshClient, DshConfigError, DshHttpError, DshNetworkError
+from dsh_sdk import DshAuthError, DshClient, DshConfigError, DshHttpError, DshNetworkError
 
 from . import credentials
+from . import _route
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -204,17 +206,15 @@ def _fmt_ms(value: Any) -> str:
     return f"{int(value)}ms" if isinstance(value, (int, float)) else "-"
 
 
-# ───────────────────────── 平台令牌请求（create / ls / show） ─────────────────────────
+# ───────────────────────── 平台令牌 / 内部令牌请求（create / ls / show） ─────────────────────────
 
 
-def _platform_session(args: argparse.Namespace) -> tuple[str, credentials.Credentials] | int:
-    base_url = _base_url(args)
-    if base_url == "":
-        return _fail("缺少平台地址：先 `dsh login`，或给 --base-url / $DSH_BASE_URL。", EXIT_USAGE)
-    saved = credentials.load()
-    if saved is None:
-        return _fail(f"未登录（{credentials.credentials_path()}）：这些命令要平台令牌（agent:rw）。", EXIT_AUTH)
-    return base_url, saved
+def _platform_session(args: argparse.Namespace) -> dict[str, Any] | int:
+    """选路：未过期平台凭据 → 平台路；否则内部令牌兜底；都没有 → 退出码。"""
+    resolved = _route.resolve(args)
+    if isinstance(resolved, tuple):
+        return _fail(resolved[1], resolved[0])
+    return resolved
 
 
 def _platform_request(
@@ -225,15 +225,24 @@ def _platform_request(
     json_body: Any = None,
     params: Mapping[str, str] | None = None,
 ) -> tuple[Any, int]:
-    """一次平台令牌请求。返回 (payload, exit_code)，exit_code=0 表示成功。"""
+    """一次平台 / 内部请求。返回 (payload, exit_code)，exit_code=0 表示成功。"""
     resolved = _platform_session(args)
     if isinstance(resolved, int):
         return None, resolved
-    base_url, _saved = resolved
-    client = _client(args, base_url)
+    client = _route.client_of(args, resolved["base_url"])
     try:
-        response = client.request(method, path, json_body=json_body, params=params)
+        response = client.request(
+            method,
+            path,
+            json_body=json_body,
+            params=params,
+            auth="platform" if resolved["kind"] == "platform" else "none",
+            headers=resolved["headers"],
+        )
         return response.json(), EXIT_OK
+    except DshAuthError as exc:
+        print(f"鉴权没通过：{exc}", file=sys.stderr)
+        return None, EXIT_AUTH
     except DshHttpError as exc:
         print(_explain(exc), file=sys.stderr)
         if exc.status in (409, 428):
@@ -246,7 +255,7 @@ def _platform_request(
             code = EXIT_USAGE
         return None, code
     except (DshNetworkError, DshConfigError) as exc:
-        print(f"连不上平台（{base_url}）：{exc}", file=sys.stderr)
+        print(f"连不上平台（{resolved['base_url']}）：{exc}", file=sys.stderr)
         return None, EXIT_AUTH
     finally:
         client.close()
@@ -289,6 +298,8 @@ def _register(args: argparse.Namespace) -> int:
     try:
         response = client.request("POST", AGENTS_PATH, json_body=body)
         payload = response.json() or {}
+    except DshAuthError as exc:
+        return _fail(f"鉴权没通过：{exc}", EXIT_AUTH)
     except DshHttpError as exc:
         return _fail(_explain(exc), EXIT_AUTH if exc.status in (401, 403) else EXIT_USAGE)
     except (DshNetworkError, DshConfigError) as exc:
@@ -411,14 +422,14 @@ def _create(args: argparse.Namespace) -> int:
     resolved = _platform_session(args)
     if isinstance(resolved, int):
         return resolved
-    _base_url_value, saved = resolved
+    saved = resolved["saved"]
 
     name = (getattr(args, "name", None) or "").strip()
     if name == "":
         return _fail("缺少 --name：`dsh agent create --name 晨会管家 --org org-a`。", EXIT_USAGE)
     if len(name) > 64:
         return _fail("--name 最多 64 字（服务端也这样判，先挡在本地）。", EXIT_USAGE)
-    org_id = (getattr(args, "org", None) or saved.org_id or "").strip()
+    org_id = (getattr(args, "org", None) or (saved.org_id if saved else None) or "").strip()
     if org_id == "":
         return _fail("缺少 --org（本地凭据里也没有组织）：`--org org-a`。", EXIT_USAGE)
 
@@ -492,8 +503,8 @@ def _ls(args: argparse.Namespace) -> int:
     resolved = _platform_session(args)
     if isinstance(resolved, int):
         return resolved
-    _base_url_value, saved = resolved
-    org_id = (getattr(args, "org", None) or saved.org_id or "").strip()
+    saved = resolved["saved"]
+    org_id = (getattr(args, "org", None) or (saved.org_id if saved else None) or "").strip()
 
     params: dict[str, str] = {}
     if org_id:
