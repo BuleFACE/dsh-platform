@@ -35,9 +35,9 @@ restart-required 重启池键进程 → MCP probe → SDK 第一轮事件流 →
 | `DSH_AGENT_FROM` | `tool-assisted` | 内置模板（`workspace` / `tool-assisted`） | 否 |
 | `DSH_PLUGIN_NAME` | `mcp-kb` | 插件条目名 | 否 |
 | `DSH_PLUGIN_PACKAGE` | `@deepseek-ai/dsh-mcp-client` | 插件包名 | 否 |
-| `DSH_MCP_NAME` | `kb-mcp` | probe 展示用服务名 | 否 |
+| `DSH_MCP_NAME` | `demo-mcp` | probe 展示用服务名 | 否 |
 | `DSH_MCP_TRANSPORT` | `http` | probe 连接方式：`http` / `stdio` | 否 |
-| `DSH_MCP_URL` | （空） | http transport 的 MCP 端点 URL | 否 |
+| `DSH_MCP_URL` | `http://127.0.0.1:8300/mcp` | http transport 的 MCP 端点 URL；缺省指向 compose 内 `mcp-demo` 演示占位服务（B30-I20，不是 MCP 本体） | 否 |
 | `DSH_MCP_COMMAND` / `DSH_MCP_ARGS` | （空） | stdio transport 的命令与逗号分隔参数 | 否 |
 | `DSH_ECHO_PROVIDER` | `1` | 回声 provider 开关；取值 `1/0/true/false` | 否 |
 | `DSH_INTERNAL_TOKEN` | （空） | 内部令牌（turn 回流只认 `X-Internal-Token`） | **是**，不入日志 / 回执 |
@@ -64,7 +64,7 @@ node scripts/b30/e2e/e2e-run.mjs --dry-run
 probe 也可独立单跑（dry-run 不触发它；此处仅示例用法）：
 
 ```powershell
-node scripts/b30/e2e/mcp-probe.mjs --service kb-mcp --transport http --url http://127.0.0.1:8300/mcp
+node scripts/b30/e2e/mcp-probe.mjs --service demo-mcp --transport http --url http://127.0.0.1:8300/mcp
 ```
 
 ## 4. 测试 VM 实跑
@@ -174,3 +174,6 @@ e2e 主脚本把 probe 作为**必经步骤**：probe 未拿到工具（①②�
 - 进程内 restarter 回执（`restarted` / `not-in-pool`）是桥内部观测面，外部脚本不可见；
   `not-in-pool` 时下次 acquire 冷启动读新 patch，脚本不自造旁路拉起（I10 口径）。
 - 风险 11：MCP 服务随常驻进程被同组合多会话共用，做不到按用户差异化授权；本条不处理。
+- **B30-I20 追加**：缺省 `DSH_MCP_URL` 指向 compose 内 `mcp-demo` 演示占位服务（`deploy/compose/mcp-demo/`），
+  该服务**不是 MCP 本体**，不做鉴权 / 审计；k3s 形态无此容器时须经 `DSH_MCP_URL` 显式覆盖。
+  另修 `sdk_round.py` resume 分支漏传 `user_id`（照 run 分支取同一 principal）。

@@ -110,6 +110,26 @@ services:
     volumes:
       - runtime-bundle:/app/runtime/dsh
 
+  # ── MCP 演示占位服务（B30-I20）───────────────────────────────────────────────
+  # ⚠ 演示占位，不是 MCP 本体：不做鉴权 / 审计 / 工具授权，仅用于 e2e 06 步与手工演示
+  # 证明「预设指向的 MCP 服务真实存在、probe 能列出工具」。真 MCP 接入归后续批次。
+  # 网络口径：只挂 dsh-net；宿主侧仅回环映射 127.0.0.1:8300，不对外网 / 局域网监听。
+  mcp-demo:
+    image: ${DEMO_MCP_IMAGE:-node:22-alpine}
+    container_name: dsh-mcp-demo
+    restart: unless-stopped
+    networks: [dsh-net]
+    ports:
+      # 绑回环地址：宿主本机 probe 可达；不绑 0.0.0.0，不对局域网 / 公网暴露。
+      - "127.0.0.1:8300:8300"
+    environment:
+      DEMO_MCP_HOST: "0.0.0.0"
+      DEMO_MCP_PORT: "8300"
+    volumes:
+      - ./mcp-demo:/app/mcp-demo:ro
+    working_dir: /app/mcp-demo
+    command: ["node", "server.mjs"]
+
   # ── bootstrap（一次性：建表 + 种一个联调服务主体）──────────────────────────────
   # B30-I17：最小集此前没有建表步骤（initdb 只 CREATE DATABASE），也没有任何服务主体，
   # 于是 `POST /v1/auth/token` 无处校验、CLI 拿不到平台令牌。本服务用 platform-core 镜像里的

@@ -122,6 +122,7 @@ def main(argv: list[str]) -> int:
             )
         else:
             opened = sessions.open(
+                user_id=principal,
                 session_id=args.session_id,
                 resume=True,
                 metadata={"agentPreset": args.agent_id},
