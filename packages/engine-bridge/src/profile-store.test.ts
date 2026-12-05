@@ -82,7 +82,11 @@ describe('ProfileStore · 增量落盘', () => {
     const spy = fakeRestarter();
     const store = new ProfileStore({ restarter: spy.restarter, now: () => Date.now() });
     const request = renderRequest([
-      { name: 'memory', package: '@dsh/plugin-memory', config: { window: 20 } },
+      {
+        name: 'memory',
+        package: '@deepseek-ai/dsh-mcp-client',
+        config: { transport: 'streamable-http', url: 'https://mem.local' },
+      },
     ]);
 
     const outcome = await store.persist(request, patchPath);
@@ -97,7 +101,7 @@ describe('ProfileStore · 增量落盘', () => {
     expect(text).toContain('# dsh-store: begin profile="演示管家@echo"');
     expect(text).toContain(`revision="${outcome.revision}"`);
     expect(text).toContain('# dsh-store: end profile="演示管家@echo"');
-    expect(text).toContain('- id: "memory"');
+    expect(text).toContain('- id: "mcp-memory"');
     // revision 即渲染产物的 sha256，可核验。
     expect(outcome.revision).toBe(createHash('sha256').update(request.result.patchYamlText, 'utf8').digest('hex'));
     expect(store.readRevision(patchPath, '演示管家@echo')).toBe(outcome.revision);
@@ -166,20 +170,28 @@ describe('ProfileStore · 增量落盘', () => {
     const store = new ProfileStore({ restarter: spy.restarter });
 
     const first = renderRequest([
-      { name: 'memory', package: '@dsh/plugin-memory', config: { window: 20 } },
+      {
+        name: 'memory',
+        package: '@deepseek-ai/dsh-mcp-client',
+        config: { transport: 'streamable-http', url: 'https://mem.local' },
+      },
     ]);
     await store.persist(first, patchPath);
 
     const second = renderRequest([
-      { name: 'kb', package: '@dsh/plugin-kb', config: { endpoint: 'https://kb.local' } },
+      {
+        name: 'kb',
+        package: '@deepseek-ai/dsh-mcp-client',
+        config: { transport: 'streamable-http', url: 'https://kb.local' },
+      },
     ]);
     const outcome = await store.persist(second, patchPath);
 
     expect(outcome.status).toBe('written');
     expect(spy.calls).toHaveLength(2);
     const text = readFileSync(patchPath, 'utf8');
-    expect(text).not.toContain('"memory"');
-    expect(text).toContain('"kb"');
+    expect(text).not.toContain('"mcp-memory"');
+    expect(text).toContain('"mcp-kb"');
     expect(store.readRevision(patchPath, '演示管家@echo')).toBe(outcome.revision);
   });
 

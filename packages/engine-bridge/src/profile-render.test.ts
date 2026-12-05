@@ -30,34 +30,28 @@ function makePreset(overrides: Partial<RenderPreset> = {}): RenderPreset {
   };
 }
 
-describe('renderProfilePatch · 四例快照', () => {
-  it('无插件：仅预设声明行 + 默认模型行，无 mcp-manager / 插件行', () => {
+describe('renderProfilePatch · B30-I25 产物口径', () => {
+  it('无插件：仅注册表启用覆盖行，无预设声明行 / 模型选择行 / insert 块', () => {
     const result = renderProfilePatch(makePreset(), ORG, ROUTES);
 
     expect(result.profileName).toBe('演示管家@echo');
     expect(result.patchYamlText).toBe(
       [
-        '# B30-I09 · profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）',
+        '# B30-I25 · SDK profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）',
         '# preset: "ps_demo" · org: "org-1" · route: "echo" · model: "echo-model"',
         '# systemPrompt 留痕：具体 persona/instructions 插件行装配归后续 issue',
-        '- id: preset-演示管家',
-        "  name: '@deepseek-ai/dsh-agent-preset'",
-        '  config:',
-        '    id: "ps_demo"',
-        '    name: "演示管家"',
-        '    plugins: []',
-        '- id: agent-default-model',
-        "  name: '@deepseek-ai/dsh-agent-default-model'",
-        '  config:',
-        '    provider: "echo"',
-        '    model: "echo-model"',
+        '- id: "agent-preset-registry"',
+        '  disabled: false',
         '',
       ].join('\n'),
     );
+    expect(result.unrendered).toEqual([]);
+    expect(result.patchYamlText).not.toContain('dsh-agent-preset');
+    expect(result.patchYamlText).not.toContain('agent-default-model');
     expect(result.patchYamlText).not.toContain('mcp-manager');
   });
 
-  it('带插件：常规插件落预设声明行的 config.plugins 子插件行', () => {
+  it('常规 npm 插件：不写进行内，进 unrendered[] 并保留原因，产物不含其名/包名', () => {
     const preset = makePreset({
       plugins: [
         { name: 'memory', package: '@dsh/plugin-memory', config: { window: 20, scope: 'session' } },
@@ -71,57 +65,36 @@ describe('renderProfilePatch · 四例快照', () => {
 
     const result = renderProfilePatch(preset, ORG, ROUTES);
 
-    expect(result.patchYamlText).toBe(
-      [
-        '# B30-I09 · profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）',
-        '# preset: "ps_demo" · org: "org-1" · route: "echo" · model: "echo-model"',
-        '# systemPrompt 留痕：具体 persona/instructions 插件行装配归后续 issue',
-        '- id: preset-演示管家',
-        "  name: '@deepseek-ai/dsh-agent-preset'",
-        '  config:',
-        '    id: "ps_demo"',
-        '    name: "演示管家"',
-        '    plugins:',
-        '      - id: "memory"',
-        '        name: "@dsh/plugin-memory"',
-        '        config:',
-        '          window: 20',
-        '          scope: "session"',
-        '      - id: "kb"',
-        '        name: "@dsh/plugin-kb"',
-        '        config:',
-        '          endpoint: "https://kb.local"',
-        '          apiKey: "${KB_API_KEY}"',
-        '- id: agent-default-model',
-        "  name: '@deepseek-ai/dsh-agent-default-model'",
-        '  config:',
-        '    provider: "echo"',
-        '    model: "echo-model"',
-        '',
-      ].join('\n'),
-    );
+    expect(result.unrendered).toEqual([
+      { name: 'memory', package: '@dsh/plugin-memory', reason: 'regular-npm-plugin', detail: expect.any(String) },
+      { name: 'kb', package: '@dsh/plugin-kb', reason: 'regular-npm-plugin', detail: expect.any(String) },
+    ]);
+    expect(result.patchYamlText).not.toContain('plugin-memory');
+    expect(result.patchYamlText).not.toContain('plugin-kb');
+    expect(result.patchYamlText).not.toContain('KB_API_KEY');
   });
 
-  it('含密钥变量引用：${VAR} 占位符原样透传，产物不含明文密钥', () => {
+  it('含密钥变量引用：本地脚本行内 ${VAR} 占位符原样透传，产物不含明文密钥', () => {
     const preset = makePreset({
       plugins: [
         {
-          name: 'kb',
-          package: '@dsh/plugin-kb',
-          config: { endpoint: 'https://kb.local', apiKey: '${KB_API_KEY}', token: '${mcp:hub:docs}' },
+          name: 'echo-provider',
+          package: '/app/runtime/dsh/plugins/llm-echo.mjs',
+          config: { apiKey: '${KB_API_KEY}', token: '${mcp:hub:docs}' },
         },
       ],
     });
 
     const result = renderProfilePatch(preset, ORG, ROUTES);
+    const yaml = result.patchYamlText;
 
-    expect(result.patchYamlText).toContain('apiKey: "${KB_API_KEY}"');
-    expect(result.patchYamlText).toContain('token: "${mcp:hub:docs}"');
-    expect(result.patchYamlText).not.toContain('sk-abc123');
-    expect(result.patchYamlText).not.toContain('plain-token');
+    expect(yaml).toContain('apiKey: "${KB_API_KEY}"');
+    expect(yaml).toContain('token: "${mcp:hub:docs}"');
+    expect(yaml).not.toContain('sk-abc123');
+    expect(result.unrendered).toEqual([]);
   });
 
-  it('带一个 mcp 条目：作为 - insert: 的 dsh-mcp-client 行，不写 mcp-manager.servers', () => {
+  it('带一个 mcp 条目 + 常规插件：mcp-client 落 - insert: 行；常规插件进 unrendered；不走 manager 形状', () => {
     const preset = makePreset({
       plugins: [
         {
@@ -141,7 +114,6 @@ describe('renderProfilePatch · 四例快照', () => {
     const result = renderProfilePatch(preset, ORG, ROUTES);
     const yaml = result.patchYamlText;
 
-    // 落在 - insert: 下的 mcp-client 行；id = mcp-<serverName>，serverName 对得上。
     expect(yaml).toContain('- insert:');
     expect(yaml).toContain('- id: "mcp-docs-mcp"');
     expect(yaml).toContain(`name: "${MCP_CLIENT_PACKAGE}"`);
@@ -150,32 +122,23 @@ describe('renderProfilePatch · 四例快照', () => {
     expect(yaml).toContain('url: "https://mcp.local/docs"');
     expect(yaml).toContain('headers: {}');
 
-    // 不走 manager 形状：headless 未挂 mcp-manager，写 servers 段会 entry not found。
     expect(yaml).not.toContain('mcp-manager');
     expect(yaml).not.toContain('servers:');
-    // 进程级固化行不带超时/启动失败开关（这些归 per-turn 合成 patch）。
     expect(yaml).not.toContain('toolCallTimeoutMs');
     expect(yaml).not.toContain('failOnStartupError');
+    expect(yaml).not.toContain('agent-default-model');
 
-    // 常规插件仍在预设子插件行下。
-    expect(yaml).toContain('- id: "memory"');
-    expect(yaml).toContain('name: "@dsh/plugin-memory"');
+    expect(result.unrendered).toEqual([
+      { name: 'memory', package: '@dsh/plugin-memory', reason: 'regular-npm-plugin', detail: expect.any(String) },
+    ]);
 
     expect(yaml).toBe(
       [
-        '# B30-I09 · profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）',
+        '# B30-I25 · SDK profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）',
         '# preset: "ps_demo" · org: "org-1" · route: "echo" · model: "echo-model"',
         '# systemPrompt 留痕：具体 persona/instructions 插件行装配归后续 issue',
-        '- id: preset-演示管家',
-        "  name: '@deepseek-ai/dsh-agent-preset'",
-        '  config:',
-        '    id: "ps_demo"',
-        '    name: "演示管家"',
-        '    plugins:',
-        '      - id: "memory"',
-        '        name: "@dsh/plugin-memory"',
-        '        config:',
-        '          window: 20',
+        '- id: "agent-preset-registry"',
+        '  disabled: false',
         '- insert:',
         '    - id: "mcp-docs-mcp"',
         `      name: "${MCP_CLIENT_PACKAGE}"`,
@@ -184,11 +147,6 @@ describe('renderProfilePatch · 四例快照', () => {
         '        transport: "streamable-http"',
         '        url: "https://mcp.local/docs"',
         '        headers: {}',
-        '- id: agent-default-model',
-        "  name: '@deepseek-ai/dsh-agent-default-model'",
-        '  config:',
-        '    provider: "echo"',
-        '    model: "echo-model"',
         '',
       ].join('\n'),
     );
@@ -223,6 +181,35 @@ describe('renderProfilePatch · 四例快照', () => {
     expect(yaml).toContain('cwd: "/opt/mem"');
     expect(yaml).not.toContain('url:');
     expect(yaml).not.toContain('headers:');
+  });
+
+  it('本地脚本：绝对路径直接作为 name；相对路径按基准目录归一成绝对路径', () => {
+    const preset = makePreset({
+      plugins: [
+        { name: 'echo-abs', package: '/app/runtime/dsh/plugins/llm-echo.mjs', config: {} },
+        { name: 'echo-rel', package: './llm-echo.mjs', config: { mode: 'echo' } },
+      ],
+    });
+
+    const result = renderProfilePatch(preset, ORG, ROUTES, { localPluginBaseDir: '/app/runtime/dsh/plugins' });
+    const yaml = result.patchYamlText;
+
+    expect(yaml).toContain('name: "/app/runtime/dsh/plugins/llm-echo.mjs"');
+    expect(yaml).toContain('name: "/app/runtime/dsh/plugins/llm-echo.mjs"');
+    expect(result.unrendered).toEqual([]);
+  });
+
+  it('本地脚本相对路径且无基准目录：进 unrendered[]，不写进行内', () => {
+    const preset = makePreset({
+      plugins: [{ name: 'echo-rel', package: './llm-echo.mjs', config: {} }],
+    });
+
+    const result = renderProfilePatch(preset, ORG, ROUTES);
+
+    expect(result.unrendered).toEqual([
+      { name: 'echo-rel', package: './llm-echo.mjs', reason: 'local-script-relative-no-base', detail: expect.any(String) },
+    ]);
+    expect(result.patchYamlText).not.toContain('llm-echo.mjs');
   });
 });
 
