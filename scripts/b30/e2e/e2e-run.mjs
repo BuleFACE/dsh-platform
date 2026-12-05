@@ -9,6 +9,7 @@
  *   03 `dsh agent create` 建服务账号 / 预设
  *   03b `dsh agent show` 回读绑定预设并断言一致
  *   04 `dsh plugin set` 给预设装 MCP 条目（`@deepseek-ai/dsh-mcp-client`，serverName=mcp-kb）
+ *   04b `dsh plugin set` 给预设装回声插件条目（local-echo，绝对路径 llm-echo.mjs，必须预设声明）
  *   05 restart-required 重启池键进程（I10 口径：禁 HMR，不是热生效）
  *   06 MCP probe（必经步骤；未拿到工具整体判 FAIL，不是 SKIP）
  *   07 SDK `Agent.create().run()` 第一轮，校验 NDJSON 事件流
@@ -65,6 +66,7 @@ function parseArgv(argv) {
     'from', 'plugin-name', 'plugin-package', 'service', 'mcp-transport', 'mcp-url',
     'only', 'patch-file', 'session-id', 'nats-url', 'event-stream',
     'bridge-container', 'nats-container', 'dump-home', 'selfcheck-missing-mark',
+    'echo-plugin-name', 'echo-plugin-path',
   ]);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
@@ -108,6 +110,11 @@ function readConfig(opts, env) {
     fromTemplate: opts.from || env.DSH_AGENT_FROM || 'tool-assisted',
     pluginName: opts['plugin-name'] || env.DSH_PLUGIN_NAME || 'mcp-kb',
     pluginPackage: opts['plugin-package'] || env.DSH_PLUGIN_PACKAGE || '@deepseek-ai/dsh-mcp-client',
+    // B30-I26 追加：回声 provider 插件必须由预设显式声明。tool-assisted 模板只带
+    // @dsh/plugin-memory（普通 npm → 进 unrendered[]）；不显式声明就不会渲染 llm-echo.mjs 行。
+    // package 必须是闭包内绝对路径，相对路径会被渲染器打进 unrendered[]。
+    echoPluginName: opts['echo-plugin-name'] || env.DSH_ECHO_PLUGIN_NAME || 'local-echo',
+    echoPluginPath: opts['echo-plugin-path'] || env.DSH_ECHO_PLUGIN_PATH || '/app/runtime/dsh/plugins/llm-echo.mjs',
     mcpName: opts.service || env.DSH_MCP_NAME || 'demo-mcp',
     mcpTransport: (opts['mcp-transport'] || env.DSH_MCP_TRANSPORT || 'http').toLowerCase(),
     // B30-I20：缺省指向 compose 内 mcp-demo 演示占位端点（回环映射 127.0.0.1:8300）；
@@ -350,6 +357,29 @@ step('04-plugin-set', '`dsh plugin set` 回写 MCP 条目（`@deepseek-ai/dsh-mc
   return {
     status: 'PASS',
     detail: `插件 ${cfg.pluginName}（${cfg.pluginPackage}）已回写到预设 ${ctx.presetId}；serverName=${cfg.pluginName} url=${cfg.mcpUrl}`,
+  };
+});
+
+// 04b 回声 provider 插件条目：模板预设不带回声脚本，必须由预设显式声明，
+// 否则渲染产物里没有 llm-echo.mjs 行（dump 自检该标记不可能绿）。
+step('04b-plugin-echo', '`dsh plugin set` 回写回声插件条目（local-echo，绝对路径 llm-echo.mjs）', async () => {
+  const config = ['mode=echo'];
+  const args = [...cfg.cliArgs, 'plugin', 'set', ctx.presetId || '<preset-id>', cfg.echoPluginName,
+    '--package', cfg.echoPluginPath, ...config];
+  if (dryRun) {
+    printPlan(cfg.cliBin, args);
+    return { status: 'PLANNED', detail: 'dry-run：不调平台 PUT；回声脚本行由预设声明后才进 - insert:' };
+  }
+  if (!ctx.presetId) {
+    return { status: 'FAIL', detail: '03b 未回读到绑定预设（presetId 缺失），无法回写回声插件；不伪造回写结果' };
+  }
+  const run = sh(cfg.cliBin, args);
+  if (run.code !== 0) {
+    return { status: 'FAIL', detail: `回声插件 plugin set 退出码 ${run.code}；${run.stderr.trim().slice(-300)}` };
+  }
+  return {
+    status: 'PASS',
+    detail: `回声插件 ${cfg.echoPluginName}（${cfg.echoPluginPath}）已回写到预设 ${ctx.presetId}；config.mode=echo`,
   };
 });
 
