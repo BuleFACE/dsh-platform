@@ -6,8 +6,10 @@
  *    `profileName = <预设名>@<route>`，同预设不同 route 不得同名——模型路由是进程级选择，
  *    换路由即换进程（I01 回执 2.2 第 2 条：provider/model 在 initialize 握手一次性固定）。
  *  - `plugins[]` 分两类渲染：
- *    ① `package === '@deepseek-ai/dsh-mcp-client'` 的条目（D-8）→ 落进既有 `mcp-manager`
- *      行的 `config.servers.<name>` 段；**不**渲染成顶层插件行，**不**走 per-turn 合成 patch。
+ *    ① `package === '@deepseek-ai/dsh-mcp-client'` 的条目（D-8）→ 作为 `- insert:`
+ *      列表里的一条 `@deepseek-ai/dsh-mcp-client` 新插件行（实测：headless 未挂
+ *      `mcp-manager`，且 patch 改不了不存在的条目，走 `manager.config.servers` 会
+ *      `entry not found`；接法依据闭包自带 mcp-memory 文档）。
  *    ② 其余插件 → 渲染为预设声明行 `config.plugins` 下的独立插件行（`- id / name / config`）。
  *  - 模型：预设 `model` 经全局 provider 路由表解析到所属 route，再渲染默认模型选择行。
  *    路由表是 B31-K02 的落地对象，本条先固化渲染口径与输入形状。
@@ -17,12 +19,12 @@
  * 不 import `@dsh/shared`。
  */
 
-/** D-8 特判的 MCP 客户端包名：命中即进 `mcp-manager.config.servers`。 */
+/** D-8 特判的 MCP 客户端包名：命中即作为 `- insert:` 下的 dsh-mcp-client 行。 */
 export const MCP_CLIENT_PACKAGE = '@deepseek-ai/dsh-mcp-client';
 
 /** 一条随预设固化的插件声明（与平台侧 `ComposedPlugin` 同构；本地复刻形状）。 */
 export interface RenderPlugin {
-  /** 预设内唯一名称（展示与引用键，同时作为 mcp-manager 的 server 键）。 */
+  /** 预设内唯一名称（展示与引用键；mcp-client 条目同时作为其 `serverName`）。 */
   name: string;
   /** 插件包名（npm 包名或本地包标识）。 */
   package: string;
@@ -161,24 +163,49 @@ function emitConfigLines(config: Record<string, unknown>, indent: string): strin
   return lines;
 }
 
-/** 取 mcp 条目的传输字段；演示期 headers 留空（D-8：支持但不渲染值）。 */
-function renderMcpServerEntry(config: Record<string, unknown>): string[] {
+/** 把一段对象序列化为 YAML 内联映射文本（`{k: "v", ...}`）；空对象输出 `{}`。 */
+function inlineObject(value: Record<string, unknown>): string {
+  const entries = Object.entries(value);
+  if (entries.length === 0) return '{}';
+  return `{ ${entries.map(([k, v]) => `${yamlQuote(k)}: ${dumpScalar(v)}`).join(', ')} }`;
+}
+
+/**
+ * 渲染一条 dsh-mcp-client 行的 `config` 段（缩进 `indent`）。
+ * - streamable-http：`serverName / transport / url / headers`；
+ * - stdio：`serverName / transport / command / args / env / cwd`。
+ * 不写 `toolCallTimeoutMs / failOnStartupError`（per-turn 合成 patch 才带这些，进程级固化行按闭包文档形状）。
+ */
+function emitMcpClientConfig(
+  config: Record<string, unknown>,
+  serverName: string,
+  indent: string,
+): string[] {
   const transport = typeof config.transport === 'string' && config.transport !== ''
     ? config.transport
     : 'streamable-http';
-  const url = typeof config.url === 'string' ? config.url : '';
-  const toolCallTimeoutMs = typeof config.toolCallTimeoutMs === 'number'
-    && Number.isInteger(config.toolCallTimeoutMs)
-    ? config.toolCallTimeoutMs
-    : 15_000;
-  const failOnStartupError = config.failOnStartupError === true;
-  return [
-    '        transport: ' + yamlQuote(transport),
-    `        url: ${yamlQuote(url)}`,
-    '        headers: {}',
-    `        toolCallTimeoutMs: ${String(toolCallTimeoutMs)}`,
-    `        failOnStartupError: ${failOnStartupError ? 'true' : 'false'}`,
+  const out: string[] = [
+    `${indent}serverName: ${yamlQuote(serverName)}`,
+    `${indent}transport: ${yamlQuote(transport)}`,
   ];
+  if (transport === 'stdio') {
+    const command = typeof config.command === 'string' && config.command !== '' ? config.command : '';
+    const args = Array.isArray(config.args) ? config.args.map(String) : [];
+    const env = config.env !== null && typeof config.env === 'object' && !Array.isArray(config.env)
+      ? (config.env as Record<string, unknown>)
+      : {};
+    out.push(`${indent}command: ${yamlQuote(command)}`);
+    out.push(`${indent}args: [${args.map(yamlQuote).join(', ')}]`);
+    out.push(`${indent}env: ${inlineObject(env)}`);
+    if (typeof config.cwd === 'string' && config.cwd !== '') {
+      out.push(`${indent}cwd: ${yamlQuote(config.cwd)}`);
+    }
+  } else {
+    const url = typeof config.url === 'string' ? config.url : '';
+    out.push(`${indent}url: ${yamlQuote(url)}`);
+    out.push(`${indent}headers: {}`);
+  }
+  return out;
 }
 
 /**
@@ -236,15 +263,18 @@ export function renderProfilePatch(
     }
   }
 
-  // ② D-8：mcp-client 条目进既有 mcp-manager 行的 config.servers，不另起顶层插件行。
-  if (mcpPlugins.length > 0) {
-    lines.push('- id: mcp-manager');
-    lines.push("  name: '@deepseek-ai/dsh-mcp-manager'");
-    lines.push('  config:');
-    lines.push('    servers:');
-    for (const plugin of mcpPlugins) {
-      lines.push(`      ${yamlQuote(plugin.name)}:`);
-      lines.push(...renderMcpServerEntry(plugin.config));
+  // ② D-8：mcp-client 条目作为 `- insert:` 列表里的新插件行（headless 未挂 mcp-manager，
+  //    改既有条目会 `entry not found`；id = `mcp-<serverName>`，唯一且可幂等重渲染覆盖）。
+  const mcpSorted = [...mcpPlugins].sort((a, b) => a.name.localeCompare(b.name));
+  if (mcpSorted.length > 0) {
+    lines.push('- insert:');
+    for (const plugin of mcpSorted) {
+      const serverName = plugin.name.trim();
+      const id = `mcp-${sanitizeSegment(serverName)}`;
+      lines.push(`    - id: ${yamlQuote(id)}`);
+      lines.push(`      name: ${yamlQuote(MCP_CLIENT_PACKAGE)}`);
+      lines.push('      config:');
+      lines.push(...emitMcpClientConfig(plugin.config, serverName, '        '));
     }
   }
 
