@@ -12,7 +12,8 @@
  *   04b `dsh plugin set` 给预设装回声插件条目（local-echo，绝对路径 llm-echo.mjs，必须预设声明）
  *   05 restart-required 重启池键进程（I10 口径：禁 HMR，不是热生效）
  *   06 MCP probe（必经步骤；未拿到工具整体判 FAIL，不是 SKIP）
- *   07 SDK `Agent.create().run()` 第一轮，校验 NDJSON 事件流
+ *   07 SDK `Agent.create().run()` 第一轮：driver 退出 0 + 汇总 JSON 可解析 + 会话有收尾事件 +
+ *     桥 patch 产物在 + 桥日志命中预设链路（mount 成功不再是判据，见 B30-I38 / I42）
  *   07b 会话事件流落盘断言（I26′）：`DSH_SESSIONS` 流 >0 且可取到本会话事件
  *   07c 回放断言（I26′）：sessionId 一致、seq 连续无洞、回放含本轮 turn/end
  *   08 同一会话续接第二轮，断言 history 计数递增（后者 > 前者）
@@ -54,6 +55,11 @@ import {
   resolveAgentName,
   pickAgentByName,
   classifyDumpStage,
+  validateMcpTransport,
+  resolvePythonBin,
+  detectRoundEnd,
+  matchBridgePresetLog,
+  classifyPatchListing,
 } from './selfcheck-lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -124,7 +130,9 @@ function readConfig(opts, env) {
     echoPluginName: opts['echo-plugin-name'] || env.DSH_ECHO_PLUGIN_NAME || 'local-echo',
     echoPluginPath: opts['echo-plugin-path'] || env.DSH_ECHO_PLUGIN_PATH || '/app/runtime/dsh/plugins/llm-echo.mjs',
     mcpName: opts.service || env.DSH_MCP_NAME || 'demo-mcp',
-    mcpTransport: (opts['mcp-transport'] || env.DSH_MCP_TRANSPORT || 'http').toLowerCase(),
+    // B30-I38：缺省 `streamable-http`（运行时插件 schema 只接受 stdio / streamable-http；
+    // 旧值 `http` 在 00-config 自检阶段即报错并提示改名，不静默接受）。
+    mcpTransport: (opts['mcp-transport'] || env.DSH_MCP_TRANSPORT || 'streamable-http').toLowerCase(),
     // B30-I20：缺省指向 compose 内 mcp-demo 演示占位端点（回环映射 127.0.0.1:8300）；
     // 该服务是演示占位不是 MCP 本体，鉴权 / 审计留后续。k3s 形态无此容器时经 DSH_MCP_URL 覆盖。
     mcpUrl: opts['mcp-url'] || env.DSH_MCP_URL || 'http://127.0.0.1:8300/mcp',
@@ -155,9 +163,8 @@ function validateConfig(cfg) {
   for (const [label, raw] of [['baseUrl', cfg.baseUrl], ['bridgeUrl', cfg.bridgeUrl]]) {
     try { new URL(raw); } catch { problems.push(`${label} 不是合法地址：${raw}`); }
   }
-  if (!['stdio', 'http'].includes(cfg.mcpTransport)) {
-    problems.push(`mcpTransport 只支持 stdio / http，收到 ${cfg.mcpTransport}`);
-  }
+  const transportCheck = validateMcpTransport(cfg.mcpTransport);
+  if (!transportCheck.ok) problems.push(transportCheck.message);
   if (!['1', '0', 'true', 'false'].includes(String(cfg.echoProvider).toLowerCase())) {
     problems.push(`DSH_ECHO_PROVIDER 取值非法：${cfg.echoProvider}`);
   }
@@ -221,6 +228,35 @@ function extractJson(text) {
   } catch {
     return null;
   }
+}
+
+/** 探测本机可执行二进制是否存在（`--version` 退出码 0 即视为可用；ENOENT 由 spawnSync 归为非零）。 */
+function probeBinExists(bin) {
+  if (!bin) return false;
+  return sh(bin, ['--version']).code === 0;
+}
+
+/**
+ * 解析 SDK driver 的 Python 解释器（B30-I38：`DSH_PYTHON` → `python3` → `python` → 都没有）。
+ * 探测顺序与候选清单见 `resolvePythonBin`；不硬编 `python3`。
+ */
+function resolvePython() {
+  return resolvePythonBin(process.env, probeBinExists);
+}
+
+/** 列桥容器内 `/tmp/dsh-patches/*.yml` 产物（按 mtime 倒序）；docker 不可用时 `available=false`。 */
+function listBridgePatchProducts() {
+  if (!dockerAvailable()) return { available: false, products: [], error: '本机无 docker CLI' };
+  const r = sh('docker', ['exec', cfg.bridgeContainer, 'sh', '-c', 'ls -t /tmp/dsh-patches/*.yml 2>/dev/null']);
+  const products = r.stdout.trim().split(/\r?\n/).filter(Boolean);
+  return { available: true, products, code: r.code, stderr: r.stderr.trim() };
+}
+
+/** 读桥容器日志（stdout + stderr 合一），供 07 核对预设命中 / mount 状态文本。 */
+function readBridgeLogs() {
+  if (!dockerAvailable()) return { available: false, text: '', error: '本机无 docker CLI' };
+  const r = sh('docker', ['logs', cfg.bridgeContainer]);
+  return { available: true, text: `${r.stdout}\n${r.stderr}`, code: r.code };
 }
 
 function readSummaryJson(filePath) {
@@ -402,7 +438,8 @@ step('03b-agent-show', '`dsh agent show` 读回详情并断言 presetId 回读�
 // 04 插件 / MCP 条目落预设：用 03b 回读到的 presetId 跑 PUT /v1/presets/:id
 step('04-plugin-set', '`dsh plugin set` 回写 MCP 条目（`@deepseek-ai/dsh-mcp-client`，serverName=mcp-kb）', async () => {
   // I26 判据 1：预设显式声明 mcp-client 条目——serverName=mcp-kb，url 指向演示端点 8300/mcp。
-  const config = [`serverName=${cfg.pluginName}`, 'transport=http', `url=${cfg.mcpUrl}`];
+  // B30-I38：transport 写运行时 schema 接受的值（stdio / streamable-http），不再写废弃的 `http`。
+  const config = [`serverName=${cfg.pluginName}`, `transport=${cfg.mcpTransport}`, `url=${cfg.mcpUrl}`];
   const args = [...cfg.cliArgs, 'plugin', 'set', ctx.presetId || '<preset-id>', cfg.pluginName,
     '--package', cfg.pluginPackage, ...config];
   if (dryRun) {
@@ -481,8 +518,11 @@ step('05-restart-pool', 'restart-required：按池键重启常驻进程（非热
 
 // 06 MCP probe（必经；未拿到工具整体 FAIL）
 step('06-mcp-probe', 'MCP probe：直连 MCP 服务列工具（三态判据见 probe 脚本头注）', async () => {
-  const probeArgs = ['--service', cfg.mcpName, '--transport', cfg.mcpTransport];
-  if (cfg.mcpTransport === 'http' && cfg.mcpUrl) probeArgs.push('--url', cfg.mcpUrl);
+  // probe 自身 CLI 标签用 `http` 指 Streamable HTTP 连接；预设条目里写的是 schema 名
+  // `streamable-http`，这里只做探针侧标签映射，不改写预设配置。
+  const probeTransport = cfg.mcpTransport === 'streamable-http' ? 'http' : cfg.mcpTransport;
+  const probeArgs = ['--service', cfg.mcpName, '--transport', probeTransport];
+  if (probeTransport === 'http' && cfg.mcpUrl) probeArgs.push('--url', cfg.mcpUrl);
   const probePath = path.join(HERE, 'mcp-probe.mjs');
   if (dryRun) {
     printPlan('node', [probePath, ...probeArgs]);
@@ -514,28 +554,87 @@ function driverArgs(mode, extra) {
   return args;
 }
 
-step('07-round-1', 'SDK 第一轮：打开会话跑一轮，校验 NDJSON 事件流', async () => {
+step('07-round-1', 'SDK 第一轮：打开会话跑一轮，校验事件收尾 / patch 产物 / 桥预设日志', async () => {
   const out = path.join(cfg.workDir, 'round1.json');
   const args = driverArgs('run', ['--message', ROUND1_MESSAGE, '--out', out]);
   if (dryRun) {
     printPlan('python', args);
     return { status: 'PLANNED', detail: 'dry-run：不跑 turn' };
   }
-  const run = sh('python', args);
+
+  // B30-I38：驱动二进制经 resolvePythonBin 探测（DSH_PYTHON → python3 → python）；
+  // 都没有直接 FAIL（NO_PYTHON），detail 写清探测过的候选，不硬编 python3。
+  const py = resolvePython();
+  if (py.bin === '') {
+    return {
+      status: 'FAIL',
+      code: CHECK_CODE.NO_PYTHON,
+      detail: `找不到可用 Python 解释器；探测候选：${py.probed.join(' / ')}。可经 DSH_PYTHON 显式指定 driver 解释器路径`,
+    };
+  }
+  const run = sh(py.bin, args);
   if (run.code !== 0) {
-    return { status: 'FAIL', detail: `第一轮 driver 退出码 ${run.code}；${run.stderr.trim().slice(-300)}` };
+    return { status: 'FAIL', detail: `第一轮 driver（${py.source}=${py.bin}）退出码 ${run.code}；${run.stderr.trim().slice(-300)}` };
   }
   const summary = extractJson(run.stdout);
   if (!summary) return { status: 'FAIL', detail: 'driver 输出解析不到汇总 JSON' };
   ctx.round1 = summary;
   ctx.sessionId = String(summary.sessionId || '');
+
   const problems = [];
+
+  // 判据 1：事件数 > 0、类型全在白名单、出现收尾事件（final / stream.done / turn/end，
+  // 按驱动真实产出类型判定，不臆造类型名）。
   if (!(summary.eventCount > 0)) problems.push('事件数为 0');
   if ((summary.unknownTypes || []).length > 0) problems.push(`未知事件类型：${summary.unknownTypes.join(',')}`);
-  const types = new Set(Object.keys(summary.typeCounts || {}));
-  if (![...types].some((t) => t === 'final' || t === 'stream.done')) problems.push('缺少收尾事件 final / stream.done');
-  if (problems.length > 0) return { status: 'FAIL', detail: problems.join('；') };
-  return { status: 'PASS', detail: `事件 ${summary.eventCount} 条；类型 ${JSON.stringify(summary.typeCounts)}` };
+  const end = detectRoundEnd(summary);
+  if (!end.ok) problems.push('缺少收尾事件 final / stream.done / turn/end');
+
+  // 判据 2：桥侧渲染产物目录能列出至少一份 `/tmp/dsh-patches/*.yml`（取不到 FAIL，
+  // 码沿用 dump 家族 DUMP_PATCH_DIR_MISSING；detail 写清来源与错误）。
+  const listing = listBridgePatchProducts();
+  const patch = classifyPatchListing(listing.products);
+  if (!listing.available) {
+    problems.push({ code: CHECK_CODE.DUMP_PATCH_DIR_MISSING, message: `patch 产物清单不可取：${listing.error}` });
+  } else if (!patch.ok) {
+    problems.push({
+      code: CHECK_CODE.DUMP_PATCH_DIR_MISSING,
+      message: `桥容器 ${cfg.bridgeContainer} /tmp/dsh-patches 列不出 *.yml 产物${listing.stderr ? `；${listing.stderr.slice(-200)}` : ''}`,
+    });
+  }
+
+  // 判据 3：桥日志命中预设链路（via=agent / via=direct / mount=skipped reason=platform-id）。
+  // I42 口径：`agt_`/`ps_` 平台标识跳过引擎 mount、只走 patch 渲染，因此 **mount 成功不再是判据**；
+  // 桥返回的 mount 状态文本只在 detail 如实带出，mount 失败不影响 07 判定。
+  const logs = readBridgeLogs();
+  let logMatch = { ok: false, match: null, line: null, mountLines: [] };
+  if (!logs.available) {
+    problems.push({ code: CHECK_CODE.BRIDGE_PRESET_LOG_MISSING, message: `桥日志不可取：${logs.error}` });
+  } else {
+    logMatch = matchBridgePresetLog(logs.text);
+    if (!logMatch.ok) {
+      problems.push({
+        code: CHECK_CODE.BRIDGE_PRESET_LOG_MISSING,
+        message: '桥日志未命中预设链路（via=agent / via=direct / mount=skipped reason=platform-id 均未见）',
+      });
+    }
+  }
+
+  if (problems.length > 0) {
+    const first = problems.find((p) => typeof p === 'object');
+    return {
+      status: 'FAIL',
+      code: first ? first.code : undefined,
+      detail: problems.map((p) => (typeof p === 'object' ? p.message : p)).join('；'),
+    };
+  }
+
+  const mountText = logMatch.mountLines.length > 0 ? `；mount 状态文本：${logMatch.mountLines.join(' | ')}` : '';
+  return {
+    status: 'PASS',
+    detail: `事件 ${summary.eventCount} 条；类型 ${JSON.stringify(summary.typeCounts)}；收尾=${end.endMarker}`
+      + `；产物=${patch.products[0]}（共 ${patch.products.length} 份）；桥日志命中=${logMatch.match}${mountText}`,
+  };
 });
 
 // ───────────────────────────── I26′ 事件流 / 回放断言 ─────────────────────────────
@@ -654,9 +753,18 @@ step('08-round-2-resume', '同一会话续接第二轮，断言 history 计数�
   if (!ctx.sessionId) {
     return { status: 'SKIP', detail: '第一轮未拿到 sessionId，无法续接；不伪造上下文结论' };
   }
-  const run = sh('python', args);
+  // B30-I38：与 07 同一套 Python 探测顺序（DSH_PYTHON → python3 → python）。
+  const py = resolvePython();
+  if (py.bin === '') {
+    return {
+      status: 'FAIL',
+      code: CHECK_CODE.NO_PYTHON,
+      detail: `续接轮找不到可用 Python 解释器；探测候选：${py.probed.join(' / ')}。可经 DSH_PYTHON 显式指定`,
+    };
+  }
+  const run = sh(py.bin, args);
   if (run.code !== 0) {
-    return { status: 'FAIL', detail: `第二轮 driver 退出码 ${run.code}；${run.stderr.trim().slice(-300)}` };
+    return { status: 'FAIL', detail: `第二轮 driver（${py.source}=${py.bin}）退出码 ${run.code}；${run.stderr.trim().slice(-300)}` };
   }
   const summary = extractJson(run.stdout);
   if (!summary) return { status: 'FAIL', detail: 'driver 输出解析不到汇总 JSON' };
@@ -919,6 +1027,54 @@ function runSelfTest() {
 
   const emptyReplay = analyzeReplay([], 's-1');
   record('replay-empty-is-red', !emptyReplay.ok && emptyReplay.problems[0].code === CHECK_CODE.EVENT_STREAM_EMPTY);
+
+  // ── B30-I38：Python 二进制探测 / transport 枚举 / 07 断言分类（纯函数级，不连真机） ──
+
+  record('python-bin-env-explicit-wins', (() => {
+    const r = resolvePythonBin({ DSH_PYTHON: '/opt/py/bin/python' }, () => false);
+    return r.bin === '/opt/py/bin/python' && r.source === 'env';
+  })());
+  record('python-bin-python3-probe', (() => {
+    const r = resolvePythonBin({}, (b) => b === 'python3');
+    return r.bin === 'python3' && r.source === 'python3';
+  })());
+  record('python-bin-python-fallback', (() => {
+    const r = resolvePythonBin({}, (b) => b === 'python');
+    return r.bin === 'python' && r.source === 'python';
+  })());
+  record('python-bin-none-lists-candidates', (() => {
+    const r = resolvePythonBin({}, () => false);
+    return r.bin === '' && r.source === 'none' && r.probed.includes('python3') && r.probed.includes('python');
+  })());
+
+  record('transport-accept-stdio', validateMcpTransport('stdio').ok === true);
+  record('transport-accept-streamable-http', validateMcpTransport('streamable-http').ok === true);
+  record('transport-rejects-http-with-hint', (() => {
+    const r = validateMcpTransport('http');
+    return !r.ok && /streamable-http/.test(r.message);
+  })());
+  record('transport-rejects-unknown', !validateMcpTransport('websocket').ok);
+
+  record('round-end-final-hit', detectRoundEnd({ typeCounts: { text: 3, final: 1 } }).ok);
+  record('round-end-stream-done-hit', detectRoundEnd({ typeCounts: { text: 2, 'stream.done': 1 } }).ok);
+  record('round-end-turn-end-hit', detectRoundEnd({ typeCounts: { text: 1, 'turn/end': 1 } }).ok);
+  record('round-end-missing-is-red', !detectRoundEnd({ typeCounts: { text: 3 } }).ok);
+
+  record('patch-listing-hit', classifyPatchListing(['/tmp/dsh-patches/ps_a.yml', '/tmp/dsh-patches/ps_b.yml']).ok);
+  record('patch-listing-empty-is-red', !classifyPatchListing([]).ok);
+
+  record('bridge-log-via-agent-hit', matchBridgePresetLog('[bridge-preset] 预设解析命中 via=agent agentId=agt_x presetId=ps_y').ok);
+  record('bridge-log-via-direct-hit', matchBridgePresetLog('[bridge-preset] 预设解析命中 via=direct presetId=ps_y').ok);
+  record('bridge-log-mount-skipped-hit', matchBridgePresetLog('[bridge-preset] mount=skipped reason=platform-id value=agt_x').ok);
+  record('bridge-log-miss-is-red', !matchBridgePresetLog('[bridge-preset] 别的日志行').ok);
+  record('bridge-log-miss-carries-mount-status', (() => {
+    const r = matchBridgePresetLog('{"agentPreset":{"mounted":false,"status":"failed","detail":"Unknown agent preset: ps_x"}}');
+    return !r.ok && r.mountLines.length > 0 && /mounted["=:]*false/.test(r.mountLines[0]);
+  })());
+  record('bridge-log-hit-still-carries-mount-status', (() => {
+    const r = matchBridgePresetLog('[bridge-preset] 预设解析命中 via=agent agentId=agt_x presetId=ps_y\n{"agentPreset":{"mounted":true,"status":"mounted"}}');
+    return r.ok && r.mountLines.length > 0;
+  })());
 
   const allOk = cases.every((c) => c.ok);
   console.log(allOk ? 'SELFTEST=OK' : 'SELFTEST=FAIL');
