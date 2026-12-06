@@ -35,6 +35,7 @@ import {
   type FacadeAgentQuery,
 } from '../facade/facade.controller.js';
 import { InternalPresetController } from './internal-preset.controller.js';
+import { InternalAgentController } from './internal-agent.controller.js';
 import { matchMountRoute } from './route-table.js';
 
 export { MOUNT_RUNTIME } from './mount.runtime.js';
@@ -166,7 +167,9 @@ export class MountBootstrap implements OnModuleInit {
 @Module({
   // I21：内部读预设口（`GET /internal/presets/:presetId`）走 Nest 路由，与 `internal/sessions` 同款；
   // 仓储取 MOUNT_RUNTIME 装配的那份 org 仓储，不自建池。
-  controllers: [InternalPresetController],
+  // I37a：内部读 agent 口（`GET /internal/agents/:agentId`）同款挂载；仓储复用 MOUNT_RUNTIME
+  // 那份 identity 仓储（与 I24 facade 端口同一份 `agentRepository.getAgent()`），不自建池。
+  controllers: [InternalPresetController, InternalAgentController],
   providers: [
     { provide: MOUNT_RUNTIME, useFactory: (): MountRuntime => createMountRuntime() },
     // B30-I24：门面 agentId → presetId 解析端口，复用 MOUNT_RUNTIME 那份 identity 仓储；
