@@ -185,6 +185,10 @@ const DEFAULT_SWEEP_INTERVAL_MS = 5_000;
 /** SDK 宿主使用的闭包 profile 名（B30-I25）；`DSH_PRESET_PROFILE` 只留给薄驱动通道。 */
 const DEFAULT_SDK_PROFILE = 'sdk';
 
+/** 默认物化注入位：调用真实物化模块并丢弃回执（端口签名只要求 `Promise<void>`）。 */
+const defaultMaterializeProfileDir = (home: string, profile: string): Promise<void> =>
+  materializeProfile(home, profile).then(() => undefined);
+
 /** SDK profile 目录挂载的 bundle 清单（与闭包 `dsh.profile.bundles` 同构）。 */
 const SDK_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'] as const;
 
@@ -288,7 +292,7 @@ export class SdkHost {
       now: options.now ?? (() => Date.now()),
       sdkProfile,
       ensureProfileDir: options.ensureProfileDir ?? ensureSdkProfileDir,
-      materializeProfileDir: options.materializeProfileDir ?? materializeProfile,
+      materializeProfileDir: options.materializeProfileDir ?? defaultMaterializeProfileDir,
     };
     if (this.opts.maxProcesses < 1) {
       throw new SdkHostError('INVALID_SPEC', 'maxProcesses 必须 >= 1');
