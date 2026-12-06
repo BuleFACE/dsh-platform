@@ -9,8 +9,9 @@
  *   - 换管家人格：只改 `BUTLER_AGENT_SYSTEM_PROMPT_TEMPLATE`；
  *   - 装配链路、服务代码、仓储都不再随之改动。
  *
- * 形状口径与 `org/preset-composer.ts` 的归一规则对齐：`systemPrompt` 非空、`model` 留空走部署默认模型、
- * `plugins[]` 元素为 `{ name, package, config }`，敏感配置键只允许 `${VAR}` 占位。
+ * 形状口径与 `org/preset-composer.ts` 的归一规则对齐：`systemPrompt` 非空、`model` 取装配侧四级
+ * 取值结果（见 `butler-agent.service.ts` 的 model 解析），`plugins[]` 元素为 `{ name, package, config }`，
+ * 敏感配置键只允许 `${VAR}` 占位。
  */
 
 /** 惰性预设名前缀：全名 = `管家预设-<orgId>`，配合 `uq_preset_org_name` 幂等。 */
@@ -47,13 +48,15 @@ export const BUTLER_AGENT_PLUGINS: readonly ButlerAgentPluginDeclaration[] = [
 
 /**
  * 拼一条管家惰性预设 manifest（纯函数，不查库）。
- * `model` 留空：合成期由部署默认模型兜底；两侧皆缺时 composer 报 `model-missing`（预期失败，不静默降级）。
+ * `model` 由装配侧四级取值后传入（`BUTLER_AGENT_MODEL` → 部署默认模型 → 回声档 `dsh-echo`；
+ * 全空在 `ensureButlerAgent` 即 fail-fast，不落到这里）；两侧皆缺时由服务侧抛
+ * `BUTLER_AGENT_MODEL_UNRESOLVED`，不许带空 model 建预设（渲染期会变 `missing-model`）。
  */
-export function buildButlerAgentManifest(orgId: string): Record<string, unknown> {
+export function buildButlerAgentManifest(orgId: string, model: string): Record<string, unknown> {
   const safeOrgId = orgId.trim();
   return {
     systemPrompt: BUTLER_AGENT_SYSTEM_PROMPT_TEMPLATE.replace('${orgId}', safeOrgId),
-    model: '',
+    model,
     mcp: [],
     plugins: BUTLER_AGENT_PLUGINS.map((plugin) => ({
       name: plugin.name,

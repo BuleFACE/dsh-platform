@@ -298,6 +298,9 @@ services:
       BUTLER_ENABLED: ${BUTLER_ENABLED:-false}
       BUTLER_ORG_ALLOWLIST: ${BUTLER_ORG_ALLOWLIST:-}
       BUTLER_SELF_PRINCIPALS: ${BUTLER_SELF_PRINCIPALS:-}
+      # B30-I45b：回声调试档开关（与 engine-bridge 同款；平台侧解析管家预设 model 时三级兜底回 dsh-echo）。
+      # **缺省 false**：测试开关不许在生产口径里默开。
+      DSH_ECHO_PROVIDER: ${DSH_ECHO_PROVIDER:-false}
       DSH__EVENTS__NATS__URL: "nats://nats:4222"
 
       # ── 守卫类凭据（fail-fast，缺失即拒启动；值一律来自 .env / 部署环境）─────────

@@ -40,6 +40,10 @@ export interface WakeSessionPort {
     sessionId: string;
     /** true = 命中了已有会话（续接），false = 新开。 */
     resumed: boolean;
+    /** 本轮绑定的管家 agent id（I45b 起从装配结果回填 wake_log）。 */
+    agentId: string;
+    /** 本轮绑定的预设 id。 */
+    presetId: string;
   }>;
   appendTurn(input: {
     sessionId: string;
@@ -195,6 +199,10 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
       return { outcome: 'failed', reason: 'wake-log-start-failed', retryable: true };
     }
 
+    // 会话装配结果归属：openOrResume 成功后回填；open 之前失败一律 null（不造值、不猜）。
+    let openedAgentId: string | null = null;
+    let openedPresetId: string | null = null;
+
     const finish = async (
       outcome: 'ok' | 'failed',
       sessionId: string | null,
@@ -206,10 +214,9 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
           outcome,
           sessionId,
           reason: persistedReason === undefined ? null : truncateReason(persistedReason),
-          // agent_id / preset_id：本轮链路尚无归属来源（待 I45b 从会话装配结果带出），
-          // 取不到就写 null，不造值、不猜。
-          agentId: null,
-          presetId: null,
+          // agent_id / preset_id：由会话装配结果带出；open 未成功则保持 null。
+          agentId: openedAgentId,
+          presetId: openedPresetId,
         });
       } catch (error) {
         // 记账失败不该掩盖真正的结论：结论照回，只记一行
@@ -229,6 +236,8 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
         'session.openOrResume',
       );
       sessionId = opened.sessionId;
+      openedAgentId = opened.agentId;
+      openedPresetId = opened.presetId;
     } catch (error) {
       notify(error, 'session', input.orgId);
       const upstream = describeUpstream(error);

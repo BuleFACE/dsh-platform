@@ -66,7 +66,7 @@ function harness(options: {
       calls.push(`open:${input.orgId}:${input.principal}`);
       if (options.openError !== undefined) throw options.openError;
       if (options.openThrows === true) throw new Error('PG down');
-      return { sessionId: 's-butler-1', resumed: options.resumed ?? false };
+      return { sessionId: 's-butler-1', resumed: options.resumed ?? false, agentId: 'agt_test', presetId: 'ps_test' };
     },
     async appendTurn(input) {
       calls.push(`append:${input.role}`);
@@ -136,9 +136,16 @@ describe('createWakeRunner · 正常两路', () => {
       outcome: 'ok',
       sessionId: 's-butler-1',
       reason: null,
-      agentId: null,
-      presetId: null,
+      agentId: 'agt_test',
+      presetId: 'ps_test',
     });
+  });
+
+  it('续接会话：resumed=true 时同样把装配归属带进 finish', async () => {
+    const h = harness({ resumed: true });
+    await h.runner(roundInput());
+    expect(h.finished[0]?.agentId).toBe('agt_test');
+    expect(h.finished[0]?.presetId).toBe('ps_test');
   });
 
   it('续接会话：resumed=true 时同样走完，且 sessionId 传给 facade', async () => {

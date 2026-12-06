@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import type { ButlerAgentService } from '../identity/butler-agent.service.js';
 import {
   ButlerRuntime,
   parseButlerConfig,
@@ -9,6 +10,12 @@ import {
   type ButlerLogger,
   type ButlerRuntimeDeps,
 } from './butler.module.js';
+
+const stubAgentService: ButlerAgentService = {
+  async ensureButlerAgent() {
+    return { agentId: 'agt_test', presetId: 'ps_test' };
+  },
+};
 
 function configOf(over: Partial<ButlerConfig> = {}): ButlerConfig {
   return {
@@ -88,6 +95,7 @@ function depsOf(options: {
     },
     pool: { query: async () => ({ rows: [] }) } as never,
     logger: trace.logger,
+    butlerAgentService: stubAgentService,
     ...(options.wakeRunner === undefined ? {} : { wakeRunner: options.wakeRunner as never }),
     ...(options.starter === undefined ? {} : { wakeLoopStarter: options.starter as never }),
   };

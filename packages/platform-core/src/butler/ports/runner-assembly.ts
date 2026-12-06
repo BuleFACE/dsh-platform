@@ -12,6 +12,7 @@
  */
 
 import { SessionBindingRepository, type PgPoolLike } from '../../session/session-binding.js';
+import type { ButlerAgentService } from '../../identity/butler-agent.service.js';
 import type { WakeRunner } from '../wake-loop.js';
 import {
   createWakeRunner,
@@ -42,6 +43,8 @@ export interface ButlerRunnerAssemblyDeps {
   sessionPort?: WakeSessionPort;
   facadePort?: FacadeChatPort;
   fetcher?: FetchLike;
+  /** I45b：管家绑 agent 服务；session 面接线但缺它时 fail-closed（不造无预设会话）。 */
+  butlerAgentService?: ButlerAgentService;
 }
 
 export interface ButlerRunnerAssembly {
@@ -61,7 +64,7 @@ export function assembleButlerRunner(deps: ButlerRunnerAssemblyDeps): ButlerRunn
 
   const session: WakeSessionPort | undefined =
     deps.sessionPort ??
-    (!sessionWired
+    (!sessionWired || deps.butlerAgentService === undefined
       ? undefined
       : new ButlerSessionAdapter({
           platformUrl: config.platformUrl,
@@ -69,6 +72,7 @@ export function assembleButlerRunner(deps: ButlerRunnerAssemblyDeps): ButlerRunn
           ...(deps.pool === undefined ? {} : { bindings: new SessionBindingRepository(deps.pool) }),
           timeoutMs: config.portTimeoutMs,
           ...(deps.fetcher === undefined ? {} : { fetcher: deps.fetcher }),
+          ...(deps.butlerAgentService === undefined ? {} : { butlerAgentService: deps.butlerAgentService }),
         }));
 
   const facade: FacadeChatPort | undefined =

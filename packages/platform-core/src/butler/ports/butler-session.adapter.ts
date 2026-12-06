@@ -12,9 +12,14 @@
  *   3. **失败带码、不吞异常**：401/403 → `BUTLER_SESSION_UNAUTHORIZED`；5xx/网络/超时/坏响应 →
  *      `BUTLER_SESSION_UNAVAILABLE`；turns 流内 `error` 事件 → `BUTLER_SESSION_TURN_FAILED`。
  *      不回落空会话、不静默续接失败的绑定。
+ *
+ * B30-I45b：开会话前先 `ensureButlerAgent` 解析管家专属 agent 与预设；解析失败 fail-closed 上抛，
+ * **不许退回无预设会话**。新开会话请求体把预设写进 `metadata.agentPreset`（顶层 `agentPreset` 在
+ * `/internal/sessions` 不生效；桥侧口径见 `engine/dsh-bridge.adapter.ts` 的「会话级 metadata 优先」）。
  */
 
 import type { PrincipalType } from '@dsh/shared';
+import { ButlerAgentResolveError, type ButlerAgentService, type ButlerAgentRef } from '../../identity/butler-agent.service.js';
 import {
   isAuthorizableState,
   type SessionBinding,
@@ -25,22 +30,26 @@ import { fetchWithTimeout, joinUrl, sanitizeFetchError, type FetchLike } from '.
 export const BUTLER_SESSION_ERROR_UNAUTHORIZED = 'BUTLER_SESSION_UNAUTHORIZED';
 export const BUTLER_SESSION_ERROR_UNAVAILABLE = 'BUTLER_SESSION_UNAVAILABLE';
 export const BUTLER_SESSION_ERROR_TURN_FAILED = 'BUTLER_SESSION_TURN_FAILED';
+export const BUTLER_SESSION_ERROR_AGENT_UNRESOLVED = 'BUTLER_SESSION_AGENT_UNRESOLVED';
 
 export type ButlerSessionErrorCode =
   | typeof BUTLER_SESSION_ERROR_UNAUTHORIZED
   | typeof BUTLER_SESSION_ERROR_UNAVAILABLE
-  | typeof BUTLER_SESSION_ERROR_TURN_FAILED;
+  | typeof BUTLER_SESSION_ERROR_TURN_FAILED
+  | typeof BUTLER_SESSION_ERROR_AGENT_UNRESOLVED;
 
 /** 会话面出站错误：携带独立错误码与上游 HTTP 状态，runner 装配边界按原码上报。 */
 export class ButlerSessionAdapterError extends Error {
   readonly code: ButlerSessionErrorCode;
   readonly status?: number;
+  readonly details?: Record<string, unknown>;
 
-  constructor(code: ButlerSessionErrorCode, message: string, status?: number) {
+  constructor(code: ButlerSessionErrorCode, message: string, status?: number, details?: Record<string, unknown>) {
     super(message);
     this.name = 'ButlerSessionAdapterError';
     this.code = code;
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -64,6 +73,15 @@ export interface ButlerSessionAdapterOptions {
   timeoutMs?: number;
   /** 可注入 fetcher（单测用桩；缺省全局 fetch）。 */
   fetcher?: FetchLike;
+  /** I45b：管家绑 agent 服务；缺省 fail-closed（装配侧应按缺依赖守卫，不走到本 adapter 开会话）。 */
+  butlerAgentService?: ButlerAgentService;
+  /** 观测日志（单测可收串；缺省 console.log）。 */
+  logger?: ButlerSessionLogger;
+}
+
+/** 最小日志面：只收装配行，不拖 Logger 进端口。 */
+export interface ButlerSessionLogger {
+  info?(message: string): void;
 }
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -102,6 +120,8 @@ export class ButlerSessionAdapter implements WakeSessionPort {
   private readonly bindings?: BindingRepositoryLike;
   private readonly timeoutMs: number;
   private readonly fetcher: FetchLike;
+  private readonly butlerAgentService?: ButlerAgentService;
+  private readonly logger: ButlerSessionLogger;
 
   constructor(options: ButlerSessionAdapterOptions) {
     this.platformUrl = options.platformUrl;
@@ -109,14 +129,42 @@ export class ButlerSessionAdapter implements WakeSessionPort {
     this.bindings = options.bindings;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetcher = options.fetcher ?? fetch;
+    this.butlerAgentService = options.butlerAgentService;
+    this.logger = options.logger ?? { info: (message) => console.log(message) };
   }
 
   async openOrResume(input: {
     orgId: string;
     principal: string;
     triggerEventId: string;
-  }): Promise<{ sessionId: string; resumed: boolean }> {
-    // ① 找/续接：绑定仓储命中可续接会话则直接复用。
+  }): Promise<{ sessionId: string; resumed: boolean; agentId: string; presetId: string }> {
+    // ① 先解析管家专属 agent + 预设：解析不到一律 fail-closed 上抛，不退回无预设会话。
+    if (this.butlerAgentService === undefined) {
+      throw new ButlerSessionAdapterError(
+        BUTLER_SESSION_ERROR_AGENT_UNRESOLVED,
+        '管家绑 agent 服务未装配（butlerAgentService 缺省）',
+      );
+    }
+    let ref: ButlerAgentRef;
+    try {
+      ref = await this.butlerAgentService.ensureButlerAgent({ orgId: input.orgId });
+    } catch (error) {
+      // 服务错误码原样带进 reason（便于 wake_log.reason 一眼看出是预设没解析到还是会话端失败）。
+      if (error instanceof ButlerAgentResolveError) {
+        throw new ButlerSessionAdapterError(
+          BUTLER_SESSION_ERROR_AGENT_UNRESOLVED,
+          `管家 agent 预设解析失败（${error.code}）：${error.message}`,
+          undefined,
+          error.details,
+        );
+      }
+      throw new ButlerSessionAdapterError(
+        BUTLER_SESSION_ERROR_AGENT_UNRESOLVED,
+        `管家 agent 预设解析失败：${sanitizeFetchError(error)}`,
+      );
+    }
+
+    // ② 找/续接：绑定仓储命中可续接会话则直接复用，不重建会话。
     if (this.bindings !== undefined) {
       let existing: SessionBinding[];
       try {
@@ -132,17 +180,25 @@ export class ButlerSessionAdapter implements WakeSessionPort {
       }
       const resumable = pickResumable(existing);
       if (resumable !== undefined) {
-        return { sessionId: resumable.sessionId, resumed: true };
+        // 既有绑定行若带历史 presetId（防御性读取；现有绑定表未落该列），与本轮 ensure 结果比对：
+        // 不一致以 ensure 结果为准，并在日志里带 presetChanged=true。
+        const previousPreset =
+          typeof (resumable as { presetId?: unknown }).presetId === 'string'
+            ? ((resumable as { presetId?: string }).presetId ?? '')
+            : undefined;
+        const presetChanged = previousPreset !== undefined && previousPreset !== ref.presetId;
+        this.logAssembled(ref, input.orgId, true, presetChanged);
+        return { sessionId: resumable.sessionId, resumed: true, agentId: ref.agentId, presetId: ref.presetId };
       }
     }
 
-    // ② 新开：走既有内部会话端点。
+    // ③ 新开：走既有内部会话端点。预设写进 metadata.agentPreset（顶层 agentPreset 在内部会话口不生效）。
     const body: OpenSessionBody = {
       userId: input.principal,
       principalType: 'agent',
       principalId: input.principal,
       executorId: input.principal,
-      metadata: { orgId: input.orgId, triggerEventId: input.triggerEventId, butler: true },
+      metadata: { orgId: input.orgId, triggerEventId: input.triggerEventId, butler: true, agentPreset: ref.presetId },
     };
 
     let response: Response;
@@ -191,7 +247,17 @@ export class ButlerSessionAdapter implements WakeSessionPort {
         '管家会话新开响应缺少 sessionId',
       );
     }
-    return { sessionId, resumed: false };
+    this.logAssembled(ref, input.orgId, false, false);
+    return { sessionId, resumed: false, agentId: ref.agentId, presetId: ref.presetId };
+  }
+
+  /** 装配日志：新开与续接都打；续接带 resumed=true，预设变化再带 presetChanged=true。 */
+  private logAssembled(ref: ButlerAgentRef, orgId: string, resumed: boolean, presetChanged: boolean): void {
+    const flags: string[] = [];
+    if (resumed) flags.push('resumed=true');
+    if (presetChanged) flags.push('presetChanged=true');
+    const suffix = flags.length === 0 ? '' : ` ${flags.join(' ')}`;
+    this.logger.info?.(`[butler] 会话装配 agent=${ref.agentId} preset=${ref.presetId} org=${orgId}${suffix}`);
   }
 
   async appendTurn(input: {

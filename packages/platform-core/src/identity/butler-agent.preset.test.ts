@@ -35,15 +35,15 @@ function probePreset(manifest: Record<string, unknown>): Preset {
 }
 
 describe('管家惰性预设内置声明（B30-I45a）', () => {
-  it('systemPrompt 模板插值 orgId 且非空，model 留空走部署默认', () => {
-    const manifest = buildButlerAgentManifest('org-a');
+  it('systemPrompt 模板插值 orgId 且非空，model 取装配侧四级取值结果', () => {
+    const manifest = buildButlerAgentManifest('org-a', 'probe-model');
     expect(typeof manifest.systemPrompt).toBe('string');
     expect((manifest.systemPrompt as string)).not.toBe('');
     expect(manifest.systemPrompt).toContain('org-a');
     expect(manifest.systemPrompt).toBe(
       BUTLER_AGENT_SYSTEM_PROMPT_TEMPLATE.replace('${orgId}', 'org-a'),
     );
-    expect(manifest.model).toBe('');
+    expect(manifest.model).toBe('probe-model');
     expect(manifest.mcp).toEqual([]);
   });
 
@@ -55,8 +55,8 @@ describe('管家惰性预设内置声明（B30-I45a）', () => {
     expect(plugin?.config).toEqual({ mode: 'echo' });
   });
 
-  it('内置 manifest 能过 composePreset 探针；model 缺省回落部署默认模型', () => {
-    const manifest = buildButlerAgentManifest('org-a');
+  it('内置 manifest 能过 composePreset 探针；model 透传到合成结果', () => {
+    const manifest = buildButlerAgentManifest('org-a', 'probe-model');
     const composed = composePreset({ preset: probePreset(manifest), org: probeOrg }, {
       defaultModel: 'probe-model',
     });

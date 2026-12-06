@@ -212,6 +212,8 @@ export interface ButlerSurfaceConfig {
   mcpServiceToken: string;
   tickerToken: string;
   pg: { url: string; poolMax: number };
+  /** 管家显式模型 id（env `BUTLER_AGENT_MODEL`；模型一级取值，空串 = 未配）。 */
+  agentModel: string;
   warnings: string[];
 }
 
@@ -423,6 +425,7 @@ function absorbButlerEnv(cfg: Plain, envVars: Record<string, string | undefined>
   put('selfPrincipals', 'BUTLER_SELF_PRINCIPALS');
   put('mcpServiceToken', 'DSH_MCP_SERVICE_TOKEN');
   put('tickerToken', 'DSH_TICKER_TOKEN');
+  put('agentModel', 'BUTLER_AGENT_MODEL');
   // 与 `parseButlerConfig` 一致：butler 的库就是会话库
   const sessionPgUrl = read('DSH__SESSION__PG__URL');
   if (sessionPgUrl !== undefined) patch['pg.url'] = sessionPgUrl;
@@ -993,6 +996,7 @@ function validate(cfg: Plain): PlatformConfig {
   const butlerTickerToken = String(fget(butlerFlat, 'butler.tickerToken') ?? '');
   const butlerPgUrl = String(fget(butlerFlat, 'butler.pg.url') ?? '');
   const butlerPgPoolMax = positiveInt(fget(butlerFlat, 'butler.pg.poolMax'), 5, 'butler.pg.poolMax');
+  const butlerAgentModel = String(fget(butlerFlat, 'butler.agentModel') ?? '');
   const butlerWarnings: string[] = [];
   if (butlerEnabled && !butlerPgUrl.trim()) {
     throw new ConfigError('butler.enabled=true 但 butler.pg.url 为空（DSH__SESSION__PG__URL）');
@@ -1203,6 +1207,7 @@ function validate(cfg: Plain): PlatformConfig {
       mcpServiceToken: butlerMcpServiceToken,
       tickerToken: butlerTickerToken,
       pg: { url: butlerPgUrl, poolMax: butlerPgPoolMax },
+      agentModel: butlerAgentModel,
       warnings: butlerWarnings,
     },
     events: {
