@@ -5,11 +5,13 @@
  * 非法给 `details.reason`；④ `principal` 与 `org_id` 不许冒充；⑤ 发布失败 503、非 POST 404。
  */
 
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import type { OrgEventPublishResult } from './publisher.js';
 import {
   EVENTS_PATH,
   EventsController,
+  createEventsNodeHandler,
   type EventsControllerOptions,
   type EventsHttpRequest,
   type EventPublisherPort,
@@ -247,5 +249,90 @@ describe('EventsController · 路由', () => {
     const { controller } = makeController();
     expect((await controller.handleHttp(req({ path: '/v1/events/' }))).status).toBe(201);
     expect((await controller.handleHttp(req({ path: '/v1/events?x=1' }))).status).toBe(201);
+  });
+});
+
+describe('createEventsNodeHandler · 正文读取顺序（B30-I40）', () => {
+  /** 仿 I17 `mount.body.test.ts`：可挂 `req.body`，流按需给 chunks；薄壳未解析时才读流。 */
+  function fakeNodeReq(init: { body?: unknown; chunks?: string[] }): IncomingMessage {
+    const req: Record<string | symbol, unknown> = {
+      method: 'POST',
+      url: EVENTS_PATH,
+      headers: { authorization: `Bearer ${TOKEN}` },
+    };
+    if ('body' in init) req.body = init.body;
+    req[Symbol.asyncIterator] = async function* iterate() {
+      for (const chunk of init.chunks ?? []) yield Buffer.from(chunk, 'utf8');
+    };
+    return req as unknown as IncomingMessage;
+  }
+
+  function runNodeHandler(
+    controller: EventsController,
+    req: IncomingMessage,
+  ): Promise<{ status: number; headers: Record<string, string>; body: string }> {
+    return new Promise((resolve) => {
+      const res: {
+        statusCode: number;
+        headers: Record<string, string>;
+        body: string;
+        setHeader: (key: string, value: string) => void;
+        end: (chunk?: string) => void;
+      } = {
+        statusCode: 0,
+        headers: {},
+        body: '',
+        setHeader(key, value) {
+          this.headers[key] = value;
+        },
+        end(chunk) {
+          this.body = chunk ?? '';
+          resolve({ status: this.statusCode, headers: this.headers, body: this.body });
+        },
+      };
+      createEventsNodeHandler(controller)(req, res as unknown as ServerResponse);
+    });
+  }
+
+  it('application/json 已解析为 req.body 对象 → 201 且 eventId 合法（不再回读耗尽的流）', async () => {
+    const { controller } = makeController({
+      publish: () => ({
+        ok: true,
+        eventId: FIXED_ULID,
+        subject: 'dsh.org.org-a.org.morning',
+        seq: 1,
+        duplicate: false,
+        attempts: 1,
+      }),
+    });
+    const res = await runNodeHandler(
+      controller,
+      fakeNodeReq({ body: { type: 'org.morning', domain: 'org', subject_ref: 'org:org-a' } }),
+    );
+    expect(res.status).toBe(201);
+    const parsed = bodyOf(res);
+    expect(parsed.eventId).toBe(FIXED_ULID);
+    expect(parsed.eventId).toMatch(/^[0-9A-Z]{26}$/);
+  });
+
+  it('无 body → 400 INVALID_ARGUMENT（org_id 必填）', async () => {
+    const { controller } = makeController({ orgId: null });
+    const res = await runNodeHandler(controller, fakeNodeReq({ chunks: [] }));
+    expect(res.status).toBe(400);
+    const parsed = bodyOf(res);
+    expect(parsed.error?.code).toBe('INVALID_ARGUMENT');
+    expect(parsed.error?.message).toBe('org_id 必填（或使用绑定组织的令牌）');
+  });
+
+  it('body 超 16KB → 400 INVALID_ARGUMENT（body 超过上限）', async () => {
+    const { controller } = makeController();
+    const res = await runNodeHandler(
+      controller,
+      fakeNodeReq({ body: { type: 'x'.repeat(17 * 1024) } }),
+    );
+    expect(res.status).toBe(400);
+    const parsed = bodyOf(res);
+    expect(parsed.error?.code).toBe('INVALID_ARGUMENT');
+    expect(parsed.error?.message).toContain('body 超过上限');
   });
 });
