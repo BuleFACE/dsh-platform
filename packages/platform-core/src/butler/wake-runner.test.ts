@@ -1,346 +1,307 @@
 /**
- * B29-I44 单测：唤醒执行。
+ * B29-I44 / B30-I49 · `createWakeRunner` 单测。
  *
- * 重点：① 新开 / 续接两条路都走通并写回；② facade 401 只试一次、`retryable:false`（不死循环）；
- * ③ 每个失败相位都落 `wake_log`；④ 超时与空回复按可重投失败处理。
+ * 这一层只关心「步骤顺序 + 结论怎么算 + 失败怎么判」：
+ *
+ *   ① wake_log.start → ② 开/续接会话 → ③ 跑一轮（prompt 作 user 轮，正文取 stream.done.text）
+ *   → ④ wake_log.finish
+ *
+ * I49 的改动在这份测试里是**断言的主体**：
+ *   - 一次唤醒**只有一次模型调用**（③ 那一次），不存在 ④ `facade.chat` 与 ⑤ `appendTurn(assistant)`；
+ *   - 空正文判 `WAKE_EMPTY_REPLY` 失败，不许静默当成功。
  */
 
 import { describe, expect, it } from 'vitest';
+
 import type { OrgEvent } from '@dsh/shared';
 
-import type { WakeRoundInput } from './wake-loop.js';
 import {
   buildWakePrompt,
-  butlerPrincipal,
   createWakeRunner,
+  MAX_WAKE_REASON_LENGTH,
   retryableOf,
-  type FacadeChatPort,
+  WAKE_EMPTY_REPLY,
   type WakeLogPort,
   type WakeSessionPort,
+  type WakeRunnerOptions,
 } from './wake-runner.js';
+import type { WakeRoundInput } from './wake-loop.js';
 
 const ORG = 'org-a';
-const EVENT_ID = '01J9ZZZZZZZZZZZZZZZZZZZZZZ';
+const EVENT_ID = 'evt-1';
+const SESSION_ID = 's-butler-1';
+const AGENT_ID = 'agt_01M952QRKE5JV0B606THEWJJT5';
+const PRESET_ID = 'ps_01M952QRK5Y2QGWJRG8PJ3PYHD';
 
 function event(over: Partial<OrgEvent> = {}): OrgEvent {
   return {
     event_id: EVENT_ID,
-    type: 'org.morning',
     org_id: ORG,
-    domain: 'org',
-    subject_ref: 'org:org-a',
-    occurred_at: '2026-12-04T10:00:00.000Z',
-    principal: { type: 'service', id: 'svc:ticker' },
+    type: 'session.opened',
+    domain: 'business',
+    subject_ref: 'session:s-1',
+    occurred_at: '2026-12-06T02:00:00.000Z',
+    idempotency_key: 'idem-1',
+    causation_id: 'cause-1',
     ...over,
-  } as OrgEvent;
+  } as unknown as OrgEvent;
 }
 
-function roundInput(over: Partial<WakeRoundInput> = {}): WakeRoundInput {
+function input(over: Partial<WakeRoundInput> = {}): WakeRoundInput {
   return { event: event(), orgId: ORG, triggerEventId: EVENT_ID, deliveryCount: 1, ...over };
 }
 
-function harness(options: {
+/** 会话替身：三个方法各自记调用序列，并可按需抛错 / 回指定正文。 */
+function harness(over: {
+  openError?: Error;
+  turnError?: Error;
+  replyText?: string;
+  startError?: Error;
+  finishError?: Error;
   resumed?: boolean;
-  chat?: FacadeChatPort['chat'];
-  openThrows?: boolean;
-  appendThrows?: boolean;
-  startThrows?: boolean;
-  hangChat?: boolean;
-  timeoutMs?: number;
-  openError?: unknown;
-  appendError?: unknown;
 } = {}) {
   const calls: string[] = [];
-  const turns: Array<{ role: string; content: string }> = [];
-  const finished: Array<{
-    wakeId: string;
-    outcome: string;
-    sessionId: string | null | undefined;
-    reason: string | null | undefined;
-    agentId: string | null | undefined;
-    presetId: string | null | undefined;
-  }> = [];
+  const turns: Array<{ sessionId: string; orgId: string; principal: string; content: string; triggerEventId: string }> = [];
+  const finishes: Array<Record<string, unknown>> = [];
+  const errors: Array<{ message: string; phase: string }> = [];
 
   const session: WakeSessionPort = {
-    async openOrResume(input) {
-      calls.push(`open:${input.orgId}:${input.principal}`);
-      if (options.openError !== undefined) throw options.openError;
-      if (options.openThrows === true) throw new Error('PG down');
-      return { sessionId: 's-butler-1', resumed: options.resumed ?? false, agentId: 'agt_test', presetId: 'ps_test' };
+    async openOrResume(request) {
+      calls.push(`open:${request.orgId}:${request.triggerEventId}`);
+      if (over.openError !== undefined) throw over.openError;
+      return { sessionId: SESSION_ID, resumed: over.resumed ?? false, agentId: AGENT_ID, presetId: PRESET_ID };
     },
-    async appendTurn(input) {
-      calls.push(`append:${input.role}`);
-      if (options.appendError !== undefined) throw options.appendError;
-      if (options.appendThrows === true) throw new Error('write failed');
-      turns.push({ role: input.role, content: input.content });
-    },
-  };
-
-  const facade: FacadeChatPort = {
-    async chat(input) {
-      calls.push(`chat:${input.sessionId}`);
-      if (options.hangChat === true) return new Promise(() => undefined);
-      if (options.chat) return options.chat(input);
-      return { ok: true, content: '今天不必行动。' };
+    async appendTurn(request) {
+      calls.push(`turn:${request.content.includes('被唤醒') ? 'prompt' : 'raw'}`);
+      turns.push(request);
+      if (over.turnError !== undefined) throw over.turnError;
+      return { replyText: over.replyText ?? '今天不必行动。' };
     },
   };
 
   const wakeLog: WakeLogPort = {
-    async start(input) {
-      calls.push(`log:start:${input.orgId}`);
-      if (options.startThrows === true) throw new Error('insert failed');
+    async start(request) {
+      calls.push(`start:${request.triggerEventId}`);
+      if (over.startError !== undefined) throw over.startError;
       return { wakeId: 'wake-1' };
     },
-    async finish(wakeId, input) {
-      calls.push(`log:finish:${input.outcome}`);
-      finished.push({
-        wakeId,
-        outcome: input.outcome,
-        sessionId: input.sessionId,
-        reason: input.reason,
-        agentId: input.agentId,
-        presetId: input.presetId,
-      });
+    async finish(wakeId, request) {
+      calls.push(`finish:${request.outcome}`);
+      finishes.push({ wakeId, ...request });
+      if (over.finishError !== undefined) throw over.finishError;
+      return undefined;
     },
   };
 
-  const errors: string[] = [];
-  const runner = createWakeRunner({
+  const options: WakeRunnerOptions = {
     session,
-    facade,
     wakeLog,
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-    onError: (error, context) => errors.push(`${context.phase}:${error.message}`),
-  });
-
-  return { runner, calls, turns, finished, errors };
+    onError: (error, context) => errors.push({ message: error.message, phase: context.phase }),
+  };
+  return { runner: createWakeRunner(options), calls, turns, finishes, errors };
 }
 
-describe('createWakeRunner · 正常两路', () => {
-  it('新开会话：start → open → 写用户轮 → facade → 写助手轮 → finish(ok)', async () => {
+function codeError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
+describe('createWakeRunner · 四步链路（I49）', () => {
+  it('新开会话：start → openOrResume → 跑一轮(user) → finish(ok)，只一次模型调用', async () => {
     const h = harness();
-    const result = await h.runner(roundInput());
-    expect(result).toEqual({ outcome: 'ok', detail: 'session=s-butler-1' });
+    const result = await h.runner(input());
+
+    expect(result).toEqual({ outcome: 'ok', detail: `session=${SESSION_ID}` });
     expect(h.calls).toEqual([
-      'log:start:org-a',
-      'open:org-a:butler:org-a',
-      'append:user',
-      'chat:s-butler-1',
-      'append:assistant',
-      'log:finish:ok',
+      `start:${EVENT_ID}`,
+      `open:${ORG}:${EVENT_ID}`,
+      'turn:prompt',
+      'finish:ok',
     ]);
-    expect(h.turns[0]?.role).toBe('user');
-    expect(h.turns[1]).toEqual({ role: 'assistant', content: '今天不必行动。' });
-    expect(h.finished[0]).toEqual({
-      wakeId: 'wake-1',
-      outcome: 'ok',
-      sessionId: 's-butler-1',
-      reason: null,
-      agentId: 'agt_test',
-      presetId: 'ps_test',
-    });
+    // ③ 只有一轮、且只能是 user：I49 已删掉 ⑤ appendTurn(assistant)
+    expect(h.turns).toHaveLength(1);
+    expect(h.turns[0]).toMatchObject({ sessionId: SESSION_ID, orgId: ORG, principal: `butler:${ORG}`, triggerEventId: EVENT_ID });
   });
 
-  it('续接会话：resumed=true 时同样把装配归属带进 finish', async () => {
+  it('续接已有会话：同样一条链路，resumed 不影响步骤', async () => {
     const h = harness({ resumed: true });
-    await h.runner(roundInput());
-    expect(h.finished[0]?.agentId).toBe('agt_test');
-    expect(h.finished[0]?.presetId).toBe('ps_test');
+    expect(await h.runner(input())).toEqual({ outcome: 'ok', detail: `session=${SESSION_ID}` });
+    expect(h.calls).toEqual([`start:${EVENT_ID}`, `open:${ORG}:${EVENT_ID}`, 'turn:prompt', 'finish:ok']);
   });
 
-  it('续接会话：resumed=true 时同样走完，且 sessionId 传给 facade', async () => {
-    const h = harness({ resumed: true });
-    const result = await h.runner(roundInput());
-    expect(result.outcome).toBe('ok');
-    expect(h.calls).toContain('chat:s-butler-1');
-    expect(h.calls.filter((c) => c.startsWith('open:'))).toHaveLength(1);
-  });
-
-  it('prompt 里带足事件信息（org/type/event_id/主体/投递次数）', async () => {
+  it('prompt 里带事件信封关键字段（org/type/event_id/主体/投递次数）', async () => {
     const h = harness();
-    await h.runner(roundInput({ deliveryCount: 3 }));
-    const prompt = h.turns[0]?.content ?? '';
-    expect(prompt).toContain('org-a');
-    expect(prompt).toContain('org.morning');
-    expect(prompt).toContain(EVENT_ID);
-    expect(prompt).toContain('org:org-a');
-    expect(prompt).toContain('投递次数：3');
+    await h.runner(input({ deliveryCount: 3 }));
+
+    const content = h.turns[0]?.content ?? '';
+    for (const needle of [ORG, 'session.opened', EVENT_ID, 'session:s-1', '3', 'domain=business']) {
+      expect(content).toContain(needle);
+    }
+    expect(content).toContain('不要复述本提示');
   });
 
-  it('可注入 buildPrompt 覆盖默认文案', async () => {
+  it('可注入 buildPrompt 覆盖缺省 prompt', async () => {
     const h = harness();
     const runner = createWakeRunner({
-      session: { async openOrResume() { return { sessionId: 's-1', resumed: false }; }, async appendTurn(i) { h.turns.push({ role: i.role, content: i.content }); } },
-      facade: { async chat() { return { ok: true, content: 'ok' }; } },
-      wakeLog: { async start() { return { wakeId: 'w-1' }; }, async finish() { return undefined; } },
-      buildPrompt: () => '自定义提示',
-    });
-    await runner(roundInput());
-    expect(h.turns[0]?.content).toBe('自定义提示');
-  });
-});
-
-describe('createWakeRunner · facade 失败不死循环', () => {
-  it('401 只调一次 facade，retryable:false，落 wake_log failed', async () => {
-    const h = harness({ chat: async () => ({ ok: false, status: 401, code: 'UNAUTHORIZED' }) });
-    const result = await h.runner(roundInput());
-    expect(result).toEqual({ outcome: 'failed', reason: 'facade-401-UNAUTHORIZED', retryable: false });
-    expect(h.calls.filter((c) => c.startsWith('chat:'))).toHaveLength(1);
-    expect(h.finished[0]?.outcome).toBe('failed');
-  });
-
-  it('403 同样 retryable:false', async () => {
-    const h = harness({ chat: async () => ({ ok: false, status: 403, code: 'FORBIDDEN_POLICY' }) });
-    const result = await h.runner(roundInput());
-    expect(result).toEqual({ outcome: 'failed', reason: 'facade-403-FORBIDDEN_POLICY', retryable: false });
-  });
-
-  it('503 可重投（retryable:true）', async () => {
-    const h = harness({ chat: async () => ({ ok: false, status: 503, code: 'UPSTREAM_UNAVAILABLE' }) });
-    const result = await h.runner(roundInput());
-    expect(result.outcome).toBe('failed');
-    if (result.outcome === 'failed') expect(result.retryable).toBe(true);
-  });
-
-  it('facade 抛错 → facade-error 且可重投', async () => {
-    const h = harness({
-      chat: async () => {
-        throw new Error('ECONNRESET');
+      session: {
+        async openOrResume() {
+          return { sessionId: SESSION_ID, resumed: true, agentId: AGENT_ID, presetId: PRESET_ID };
+        },
+        async appendTurn(request) {
+          h.turns.push(request);
+          return { replyText: 'ok' };
+        },
       },
+      wakeLog: {
+        async start() {
+          return { wakeId: 'wake-1' };
+        },
+        async finish() {
+          return undefined;
+        },
+      },
+      buildPrompt: () => '自定义 prompt',
     });
-    const result = await h.runner(roundInput());
-    expect(result).toEqual({ outcome: 'failed', reason: 'facade-error', retryable: true });
-    expect(h.errors).toContain('facade:ECONNRESET');
+    await runner(input());
+    expect(h.turns[0]?.content).toBe('自定义 prompt');
   });
 
-  it('空回复当失败（可重投），不写空助手轮', async () => {
-    const h = harness({ chat: async () => ({ ok: true, content: '   ' }) });
-    const result = await h.runner(roundInput());
-    expect(result).toEqual({ outcome: 'failed', reason: 'facade-empty-reply', retryable: true });
-    expect(h.turns.filter((t) => t.role === 'assistant')).toHaveLength(0);
-  });
-});
-
-describe('createWakeRunner · 各相位失败都落账', () => {
-  it('wake_log.start 失败 → 直接 failed（无 wakeId 没法 finish），可重投', async () => {
-    const h = harness({ startThrows: true });
-    const result = await h.runner(roundInput());
-    expect(result).toEqual({ outcome: 'failed', reason: 'wake-log-start-failed', retryable: true });
-    expect(h.calls).toEqual(['log:start:org-a']);
-    expect(h.finished).toHaveLength(0);
-  });
-
-  it('会话打不开 → finish(failed, sessionId=null)', async () => {
-    const h = harness({ openThrows: true });
-    const result = await h.runner(roundInput());
-    expect(result).toEqual({ outcome: 'failed', reason: 'session-open-failed', retryable: true });
-    expect(h.finished[0]).toEqual({
+  it('wake_log 落账带归属 agent/preset，成功时 reason 为 NULL', async () => {
+    const h = harness();
+    await h.runner(input());
+    expect(h.finishes).toHaveLength(1);
+    expect(h.finishes[0]).toMatchObject({
       wakeId: 'wake-1',
-      outcome: 'failed',
-      sessionId: null,
-      reason: 'session-open-failed:UNKNOWN:PG down',
-      agentId: null,
-      presetId: null,
+      outcome: 'ok',
+      sessionId: SESSION_ID,
+      reason: null,
+      agentId: AGENT_ID,
+      presetId: PRESET_ID,
     });
-  });
-
-  it('写回失败 → session-write-failed，且不调 facade', async () => {
-    const h = harness({ appendThrows: true });
-    const result = await h.runner(roundInput());
-    expect(result).toEqual({ outcome: 'failed', reason: 'session-write-failed', retryable: true });
-    expect(h.calls.filter((c) => c.startsWith('chat:'))).toHaveLength(0);
-    expect(h.finished[0]?.outcome).toBe('failed');
-  });
-
-  it('超时 → facade-error（可重投），不会永远挂着', async () => {
-    const h = harness({ hangChat: true, timeoutMs: 50 });
-    const result = await h.runner(roundInput());
-    expect(result.outcome).toBe('failed');
-    if (result.outcome === 'failed') {
-      expect(result.reason).toBe('facade-error');
-      expect(result.retryable).toBe(true);
-    }
   });
 });
 
-describe('I46：reason 落账 / 归属列留空 / 一次投递一行', () => {
-  const codedError = (code: string, message: string): Error & { code: string } => {
-    const error = new Error(message) as Error & { code: string };
-    error.code = code;
-    return error;
-  };
+describe('createWakeRunner · 失败判定', () => {
+  it('① 记账失败：不进会话、按可重投失败回', async () => {
+    const h = harness({ startError: new Error('pg 挂了') });
+    expect(await h.runner(input())).toEqual({ outcome: 'failed', reason: 'wake-log-start-failed', retryable: true });
+    expect(h.calls).toEqual([`start:${EVENT_ID}`]);
+    expect(h.errors).toHaveLength(1);
+    expect(h.errors[0]?.phase).toBe('wake-log');
+  });
 
-  it('会话打开失败：wake_log.reason 含上游码与 message，返回结论仍用短标签', async () => {
-    const h = harness({ openError: codedError('INITIALIZE_FAILED', 'no adapter registered for provider "dsh-echo"') });
-    const result = await h.runner(roundInput());
+  it('② 开会话失败：finish(failed) 带上游码，sessionId 与归属全 NULL', async () => {
+    const h = harness({ openError: codeError('BUTLER_SESSION_UNAVAILABLE', '上游 503') });
+    const result = await h.runner(input());
+
     expect(result).toEqual({ outcome: 'failed', reason: 'session-open-failed', retryable: true });
-    expect(h.finished[0]?.reason).toContain('INITIALIZE_FAILED');
-    expect(h.finished[0]?.reason).toContain('no adapter registered for provider "dsh-echo"');
-    expect(h.finished[0]?.agentId).toBeNull();
-    expect(h.finished[0]?.presetId).toBeNull();
+    expect(h.finishes[0]).toMatchObject({ outcome: 'failed', sessionId: null, agentId: null, presetId: null });
+    expect(String(h.finishes[0]?.reason)).toContain('session-open-failed:BUTLER_SESSION_UNAVAILABLE');
+    expect(h.calls).not.toContain('turn:prompt');
   });
 
-  it('写回失败：reason 带上游码与 message（BUTLER_SESSION_TURN_FAILED 之类）', async () => {
-    const h = harness({ appendError: codedError('BUTLER_SESSION_TURN_FAILED', '引擎流内错误：provider 未注册') });
-    const result = await h.runner(roundInput());
-    expect(result.outcome).toBe('failed');
-    expect(h.finished[0]?.reason).toContain('BUTLER_SESSION_TURN_FAILED');
-    expect(h.finished[0]?.reason).toContain('引擎流内错误：provider 未注册');
-  });
-
-  it('facade 非 2xx：reason 带上上游 message（码仍进短标签）', async () => {
+  it('③ 跑一轮失败（构建 #16 的 MISSING_INPUT 形态）：finish(failed) 带 sessionId', async () => {
     const h = harness({
-      chat: async () => ({ ok: false, status: 503, code: 'UPSTREAM_UNAVAILABLE', message: 'engine busy' }),
+      turnError: codeError('BUTLER_SESSION_TURN_FAILED', '管家会话写回失败（上游 MISSING_INPUT）：turn.input 为必填非空字符串'),
     });
-    const result = await h.runner(roundInput());
-    expect(result).toEqual({
-      outcome: 'failed',
-      reason: 'facade-503-UPSTREAM_UNAVAILABLE',
-      retryable: true,
+    const result = await h.runner(input());
+
+    expect(result).toEqual({ outcome: 'failed', reason: 'session-write-failed', retryable: true });
+    expect(h.finishes[0]).toMatchObject({ outcome: 'failed', sessionId: SESSION_ID, agentId: AGENT_ID, presetId: PRESET_ID });
+    expect(String(h.finishes[0]?.reason)).toContain('MISSING_INPUT');
+  });
+
+  it('③ 空正文 → WAKE_EMPTY_REPLY（不许静默当成功）', async () => {
+    const h = harness({ replyText: '   ' });
+    const result = await h.runner(input());
+
+    expect(result).toEqual({ outcome: 'failed', reason: WAKE_EMPTY_REPLY, retryable: true });
+    expect(h.finishes[0]).toMatchObject({ outcome: 'failed', sessionId: SESSION_ID, reason: WAKE_EMPTY_REPLY });
+  });
+
+  it('401/403 不重投：retryable=false', async () => {
+    const h = harness({
+      turnError: codeError('BUTLER_SESSION_UNAUTHORIZED', '令牌无效（上游 401）'),
     });
-    expect(h.finished[0]?.reason).toContain('facade-503-UPSTREAM_UNAVAILABLE');
-    expect(h.finished[0]?.reason).toContain('engine busy');
+    const result = await h.runner(input());
+
+    expect(result.outcome).toBe('failed');
+    expect(result).toMatchObject({ retryable: false });
   });
 
-  it('一次投递只落一行账：start 一次、finish 一次（成功与失败各验）', async () => {
-    const ok = harness();
-    await ok.runner(roundInput());
-    expect(ok.calls.filter((c) => c.startsWith('log:start:'))).toHaveLength(1);
-    expect(ok.finished).toHaveLength(1);
-
-    const bad = harness({ appendThrows: true });
-    await bad.runner(roundInput());
-    expect(bad.calls.filter((c) => c.startsWith('log:start:'))).toHaveLength(1);
-    expect(bad.finished).toHaveLength(1);
-  });
-});
-
-describe('小件', () => {
-  it('butlerPrincipal 是 `butler:<org>`', () => {
-    expect(butlerPrincipal('org-a')).toBe('butler:org-a');
+  it('finish 自身失败不影响结论（只记一行，不抛）', async () => {
+    const h = harness({ finishError: new Error('pg 又挂了') });
+    expect(await h.runner(input())).toEqual({ outcome: 'ok', detail: `session=${SESSION_ID}` });
+    expect(h.errors.map((entry) => entry.phase)).toEqual(['wake-log']);
   });
 
-  it('retryableOf：401/403 不重投，其余重投', () => {
-    expect(retryableOf('facade-401-UNAUTHORIZED')).toBe(false);
-    expect(retryableOf('facade-403-FORBIDDEN_POLICY')).toBe(false);
-    expect(retryableOf('facade-503-UPSTREAM_UNAVAILABLE')).toBe(true);
-    expect(retryableOf(undefined)).toBe(true);
+  it('上游 message 超长按上限截断（尾标 truncated）', async () => {
+    const h = harness({ turnError: codeError('BUTLER_SESSION_TURN_FAILED', 'x'.repeat(MAX_WAKE_REASON_LENGTH + 200)) });
+    await h.runner(input());
+
+    const reason = String(h.finishes[0]?.reason);
+    expect(reason.length).toBeLessThanOrEqual(MAX_WAKE_REASON_LENGTH + '…(truncated)'.length);
+    expect(reason.endsWith('…(truncated)')).toBe(true);
   });
 
-  it('buildWakePrompt 不含 idempotency/causation 时不输出对应行', () => {
-    const prompt = buildWakePrompt(roundInput());
-    expect(prompt).not.toContain('幂等键');
-    expect(prompt).not.toContain('因果 id');
+  it('runner 永不抛：会话替身抛非 Error 值也能归成 failed', async () => {
+    const h = harness({ turnError: 'boom' as unknown as Error });
+    const result = await h.runner(input());
+    expect(result.outcome).toBe('failed');
   });
 
-  it('timeoutMs 非法时装配期就抛', () => {
+  it('超时：appendTurn 挂住按 failed 回（可重投），不永远阻塞', async () => {
+    const runner = createWakeRunner({
+      session: {
+        async openOrResume() {
+          return { sessionId: SESSION_ID, resumed: false, agentId: AGENT_ID, presetId: PRESET_ID };
+        },
+        appendTurn() {
+          return new Promise<{ replyText: string }>(() => undefined);
+        },
+      },
+      wakeLog: { async start() { return { wakeId: 'wake-1' }; }, async finish() { return undefined; } },
+      timeoutMs: 20,
+    });
+
+    const result = await runner(input());
+    expect(result).toMatchObject({ outcome: 'failed', reason: 'session-write-failed' });
+  });
+
+  it('timeoutMs 非法直接拒绝装配', () => {
     expect(() =>
       createWakeRunner({
-        session: { async openOrResume() { return { sessionId: 's', resumed: false }; }, async appendTurn() {} },
-        facade: { async chat() { return { ok: true, content: 'x' }; } },
-        wakeLog: { async start() { return { wakeId: 'w' }; }, async finish() {} },
+        session: {} as WakeSessionPort,
+        wakeLog: {} as WakeLogPort,
         timeoutMs: 0,
       }),
     ).toThrow(/timeoutMs/);
+  });
+});
+
+describe('buildWakePrompt', () => {
+  it('缺省 prompt 只摊平事实、不写业务规则', () => {
+    const prompt = buildWakePrompt(input());
+    expect(prompt).toContain('事件类型：session.opened');
+    expect(prompt).toContain(`事件 id：${EVENT_ID}`);
+    expect(prompt).toContain('幂等键：idem-1');
+    expect(prompt).toContain('因果 id：cause-1');
+  });
+
+  it('可选字段缺失时不出现空行标签', () => {
+    const prompt = buildWakePrompt(
+      input({ event: event({ idempotency_key: undefined, causation_id: undefined }) }),
+    );
+    expect(prompt).not.toContain('幂等键');
+    expect(prompt).not.toContain('因果 id');
+  });
+});
+
+describe('retryableOf', () => {
+  it('只有权限/令牌类不重投，其余（含未知）都重投', () => {
+    expect(retryableOf(undefined)).toBe(true);
+    expect(retryableOf('session-write-failed:BUTLER_SESSION_UNAUTHORIZED:401')).toBe(false);
+    expect(retryableOf('session-write-failed:BUTLER_SESSION_TURN_FAILED:boom')).toBe(true);
+    expect(retryableOf('session-open-failed:BUTLER_SESSION_UNAVAILABLE:503')).toBe(true);
+    expect(retryableOf(WAKE_EMPTY_REPLY)).toBe(true);
   });
 });

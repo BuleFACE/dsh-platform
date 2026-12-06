@@ -131,30 +131,74 @@ describe('ButlerSessionAdapter · 正常两路', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('appendTurn：POST turns 端点，messages 带角色与正文；NDJSON 无 error 行即落库成功', async () => {
+  it('appendTurn：POST turns 端点，固定 user 轮；正文取 stream.done.text 返回', async () => {
     const { fetcher, calls } = stubFetch([
       {
         status: 200,
         body: {},
-        ndjson: '{"type":"stream.done","sessionId":"s-butler-1","finishReason":"stop"}\n',
+        ndjson:
+          '{"type":"session.opened","sessionId":"s-butler-1"}\n' +
+          '{"type":"stream.delta","sessionId":"s-butler-1","index":0,"text":"今天不必行动。"}\n' +
+          '{"type":"stream.done","sessionId":"s-butler-1","text":"今天不必行动。","finishReason":"stop"}\n',
       },
     ]);
     const port = adapter({ fetcher });
 
-    await port.appendTurn({
+    const result = await port.appendTurn({
       sessionId: 's-butler-1',
       orgId: ORG,
       principal: PRINCIPAL,
-      role: 'assistant',
       content: '今天不必行动。',
       triggerEventId: EVENT_ID,
     });
 
+    expect(result).toEqual({ replyText: '今天不必行动。' });
     expect(calls[0]?.url).toBe('http://127.0.0.1:3100/internal/sessions/s-butler-1/turns');
     expect(calls[0]?.body).toMatchObject({
-      messages: [{ role: 'assistant', content: '今天不必行动。' }],
+      messages: [{ role: 'user', content: '今天不必行动。' }],
       metadata: { orgId: ORG, principal: PRINCIPAL, triggerEventId: EVENT_ID },
     });
+  });
+
+  it('appendTurn：整轮没有 stream.done → TURN_FAILED（链路未收口，不猜正文）', async () => {
+    const { fetcher } = stubFetch([
+      {
+        status: 200,
+        body: {},
+        ndjson: '{"type":"stream.delta","sessionId":"s-butler-1","index":0,"text":"半截"}\n',
+      },
+    ]);
+    const port = adapter({ fetcher });
+
+    await expect(
+      port.appendTurn({
+        sessionId: 's-butler-1',
+        orgId: ORG,
+        principal: PRINCIPAL,
+        content: 'ping',
+        triggerEventId: EVENT_ID,
+      }),
+    ).rejects.toMatchObject({ code: BUTLER_SESSION_ERROR_TURN_FAILED });
+  });
+
+  it('appendTurn：stream.done 正文是空串 → 原样回空串（交 runner 判 WAKE_EMPTY_REPLY，端口不造默认值）', async () => {
+    const { fetcher } = stubFetch([
+      {
+        status: 200,
+        body: {},
+        ndjson: '{"type":"stream.done","sessionId":"s-butler-1","text":"","finishReason":"stop"}\n',
+      },
+    ]);
+    const port = adapter({ fetcher });
+
+    const result = await port.appendTurn({
+      sessionId: 's-butler-1',
+      orgId: ORG,
+      principal: PRINCIPAL,
+      content: 'ping',
+      triggerEventId: EVENT_ID,
+    });
+    expect(result.replyText).toBe('');
   });
 });
 
@@ -277,7 +321,6 @@ describe('ButlerSessionAdapter · 失败路径（带码，不吞异常）', () =
         sessionId: 's-butler-1',
         orgId: ORG,
         principal: PRINCIPAL,
-        role: 'user',
         content: '试一下',
         triggerEventId: EVENT_ID,
       }),

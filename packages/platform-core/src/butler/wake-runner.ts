@@ -2,19 +2,27 @@
  * B29-I44 · 唤醒执行（`WakeRunner` 的真实现）。
  *
  * 定位：I43 的唤醒循环只负责「拉消息 / 排队 / 记账重试」，**它不知道管家怎么"想一件事"**。
- * 本条就是补上那一段：把一个组织事件变成一轮真实的模型交互 ——
+ * 本条就是补上那一段：把一个组织事件变成一轮真实的模型交互。
  *
- *   wake_log.start → 开/续接管家会话 → 绑预设与 MCP（I41）→ 发 prompt（经 facade，服务令牌）
- *   → 取回结果写回会话 → wake_log.finish
+ * 步骤（B30-I49 起四步，一次唤醒 = 一次模型调用）：
+ *
+ *   wake_log.start → 开/续接管家会话（绑预设与 MCP）→ 跑一轮（prompt 作为 user 轮）
+ *   → wake_log.finish（结论从这一轮的 `stream.done.text` 取）
  *
  * 三条硬口径：
  *   1. **一轮唤醒 = 一行 `wake_log`**：`start` 在任何外部调用之前，`finish` 在 finally 语义里落。
  *      这样"跑到一半崩了"也有 `running` 行可查（I42 的 `running` 只能由 `start` 产生）。
  *   2. **不做自己的重试循环**：失败只如实回 `{outcome:'failed', retryable}`，重投由 I43 的队列 + I45 的
  *      上限闸决定。**尤其 401/403 一律 `retryable:false`**——令牌不对重试一万次也不会对，只会把
- *      `max_deliver` 烧光、把 org 卡在执行循环里。这是"facade 401 不死循环"的实现点。
- *   3. **所有外部依赖都是端口**：会话（开/写）、facade（模型）、wake_log 三件事各一个 port。
+ *      `max_deliver` 烧光、把 org 卡在执行循环里。
+ *   3. **所有外部依赖都是端口**：会话（开/跑一轮）、wake_log 两件事各一个 port。
  *      单测给替身即可跑完"新开/续接/失败"全部分支；真机再把真实现接上（`butler.module.ts` 装配）。
+ *
+ * B30-I49 为什么删掉 facade：`/internal/sessions/:id/turns` 本来就是**「跑一轮」**——跑完引擎自己就把
+ * user + assistant 两个轮次都存下了，外面再「补一条 assistant」既无端点可用（只有 assistant 消息时
+ * `turn.input` 为空，桥回 400 `MISSING_INPUT`），又白跑第二次模型。所以：
+ *   - ③ 只跑一次，回复直接从这一轮的 `stream.done.text` 取（`appendTurn` 返回 `replyText`）；
+ *   - ④ `facade.chat` 与 ⑤ `appendTurn(assistant)` **从链路上彻底移除**（构建 #16 的 `MISSING_INPUT` 根因）。
  *
  * 边界：本条不解析事件语义（prompt 由 `buildWakePrompt` 统一生成，可注入覆盖）、不调工具
  * （工具在 MCP 面，由会话绑定喂给模型）、不实现预算/配额（归 I45 的 governor）。
@@ -32,9 +40,12 @@ export function butlerPrincipal(orgId: string): string {
 /** 默认超时：一轮唤醒 60s 已经远超"演示期一次模型调用"的耗时。 */
 export const DEFAULT_WAKE_TIMEOUT_MS = 60_000;
 
+/** 一轮跑完但模型没给正文：显式失败码，不许静默当成功。 */
+export const WAKE_EMPTY_REPLY = 'WAKE_EMPTY_REPLY';
+
 /* ───────────────────────────── 端口 ───────────────────────────── */
 
-/** 会话面：开/续接 + 写回一轮对话。真实现接 `session` 服务；单测给替身。 */
+/** 会话面：开/续接 + 跑一轮。真实现接 `session` 服务；单测给替身。 */
 export interface WakeSessionPort {
   openOrResume(input: { orgId: string; principal: string; triggerEventId: string }): Promise<{
     sessionId: string;
@@ -45,28 +56,20 @@ export interface WakeSessionPort {
     /** 本轮绑定的预设 id。 */
     presetId: string;
   }>;
+  /**
+   * 把 prompt 当 user 轮跑一轮，返回这一轮模型的正文（`stream.done.text`）。
+   *
+   * **只有一个方向：user**。平台内部 turns 端点语义是「跑一轮」，assistant 消息没法追加
+   * （构建 #16 真机 `MISSING_INPUT` 即此），故端口不再收 `role`，避免下一个人再传 assistant。
+   * 空串由调用方判 `WAKE_EMPTY_REPLY`，本端口不吞、不造默认值。
+   */
   appendTurn(input: {
     sessionId: string;
     orgId: string;
     principal: string;
-    role: 'user' | 'assistant';
     content: string;
     triggerEventId: string;
-  }): Promise<void>;
-}
-
-/**
- * 模型面：经 facade 走一轮对话。**服务令牌由实现方带**（`Authorization: Bearer <平台令牌>`，
- * `act=service`、`scope` 至少含 `session:read`），本文件只管把 prompt 递过去并判结果。
- */
-export interface FacadeChatPort {
-  chat(input: {
-    principal: string;
-    sessionId: string;
-    orgId: string;
-    prompt: string;
-    triggerEventId: string;
-  }): Promise<{ ok: true; content: string } | { ok: false; status: number; code?: string; message?: string }>;
+  }): Promise<{ replyText: string }>;
 }
 
 /** 记账面：`wake_log` 的 start/finish（I42 的 `WakeLogRepository` 天然满足）。 */
@@ -79,9 +82,9 @@ export interface WakeLogPort {
       sessionId?: string | null;
       /** 上游失败码 + message（仅失败落账；成功或无上游细节时为 NULL）。 */
       reason?: string | null;
-      /** 归属 agent id；本轮链路尚无来源，恒为 NULL（I45b 接通会话装配后回填）。 */
+      /** 归属 agent id；会话装配成功后回填，open 之前失败为 NULL。 */
       agentId?: string | null;
-      /** 归属 preset id；同上，恒为 NULL。 */
+      /** 归属 preset id；同上。 */
       presetId?: string | null;
     },
   ): Promise<unknown>;
@@ -89,14 +92,13 @@ export interface WakeLogPort {
 
 export interface WakeRunnerOptions {
   session: WakeSessionPort;
-  facade: FacadeChatPort;
   wakeLog: WakeLogPort;
   /** 事件 → prompt。缺省 `buildWakePrompt`（含 org/type/event_id/发生时间/主体）。 */
   buildPrompt?: (input: WakeRoundInput) => string;
   /** 单轮超时；超时按 `failed` + `retryable:true` 回（模型慢不等于令牌错）。 */
   timeoutMs?: number;
   /** 观测：失败只记一行，不抛。 */
-  onError?: (error: Error, context: { phase: 'wake-log' | 'session' | 'facade' | 'write-back'; orgId: string }) => void;
+  onError?: (error: Error, context: { phase: 'wake-log' | 'session'; orgId: string }) => void;
 }
 
 /* ───────────────────────────── prompt ───────────────────────────── */
@@ -151,7 +153,7 @@ function truncateReason(text: string): string {
   return `${text.slice(0, MAX_WAKE_REASON_LENGTH)}…(truncated)`;
 }
 
-/** 超时包装：不取消下层的模型调用（那由 facade 自己管），只保证本条不会永远挂着。 */
+/** 超时包装：不取消下层调用（那由会话面自己管），只保证本条不会永远挂着。 */
 async function withTimeout<T>(task: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -177,7 +179,7 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
   }
   const buildPrompt = options.buildPrompt ?? buildWakePrompt;
 
-  const notify = (error: unknown, phase: 'wake-log' | 'session' | 'facade' | 'write-back', orgId: string): void => {
+  const notify = (error: unknown, phase: 'wake-log' | 'session', orgId: string): void => {
     try {
       options.onError?.(asError(error), { phase, orgId });
     } catch {
@@ -214,7 +216,6 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
           outcome,
           sessionId,
           reason: persistedReason === undefined ? null : truncateReason(persistedReason),
-          // agent_id / preset_id：由会话装配结果带出；open 未成功则保持 null。
           agentId: openedAgentId,
           presetId: openedPresetId,
         });
@@ -224,10 +225,15 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
       }
       return outcome === 'ok'
         ? { outcome: 'ok', ...(sessionId === null ? {} : { detail: `session=${sessionId}` }) }
-        : { outcome: 'failed', reason: resultReason ?? 'wake-failed', retryable: retryableOf(resultReason) };
+        : {
+            outcome: 'failed',
+            reason: resultReason ?? 'wake-failed',
+            // 重投判定看**整条 reason**（含上游码）：`session-write-failed:BUTLER_SESSION_UNAUTHORIZED:…` 不重投
+            retryable: retryableOf(`${resultReason ?? ''}:${persistedReason ?? ''}`),
+          };
     };
 
-    /* ② 开/续接管家会话 */
+    /* ② 开/续接管家会话（I45a/I45b：此时已解析到管家专属 agent 与预设） */
     let sessionId: string;
     try {
       const opened = await withTimeout(
@@ -249,81 +255,23 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
       );
     }
 
-    /* ③ 把本轮 prompt 作为用户轮写进会话（模型侧要能看到"这次为什么被叫醒"） */
+    /* ③ 跑一轮：prompt 作 user 轮，模型结论从这一轮的 stream.done.text 取（唯一一次模型调用） */
+    let replyText: string;
     try {
-      await options.session.appendTurn({
-        sessionId,
-        orgId: input.orgId,
-        principal,
-        role: 'user',
-        content: prompt,
-        triggerEventId: input.triggerEventId,
-      });
-    } catch (error) {
-      notify(error, 'write-back', input.orgId);
-      const upstream = describeUpstream(error);
-      return await finish(
-        'failed',
-        sessionId,
-        'session-write-failed',
-        `session-write-failed:${upstream.code}:${upstream.message}`,
-      );
-    }
-
-    /* ④ 经 facade 跑一轮 */
-    let reply: string;
-    try {
-      const result = await withTimeout(
-        options.facade.chat({
-          principal,
+      const turn = await withTimeout(
+        options.session.appendTurn({
           sessionId,
           orgId: input.orgId,
-          prompt,
+          principal,
+          content: prompt,
           triggerEventId: input.triggerEventId,
         }),
         timeoutMs,
-        'facade.chat',
+        'session.appendTurn',
       );
-      if (!result.ok) {
-        // 401/403 是"令牌不对"，重试不会变对 → retryable:false（这就是不死循环的实现点）
-        const tag = `facade-${String(result.status)}${result.code === undefined ? '' : `-${result.code}`}`;
-        const upstreamMessage = result.message === undefined || result.message === '' ? undefined : result.message;
-        return await finish(
-          'failed',
-          sessionId,
-          tag,
-          upstreamMessage === undefined ? undefined : `${tag}:${upstreamMessage}`,
-        );
-      }
-      reply = result.content;
+      replyText = turn.replyText;
     } catch (error) {
-      notify(error, 'facade', input.orgId);
-      const upstream = describeUpstream(error);
-      return await finish(
-        'failed',
-        sessionId,
-        'facade-error',
-        `facade-error:${upstream.code}:${upstream.message}`,
-      );
-    }
-
-    if (reply.trim() === '') {
-      // 空回复当失败：写回一条空助手消息会让下一次唤醒看不出"上次其实没结论"
-      return await finish('failed', sessionId, 'facade-empty-reply');
-    }
-
-    /* ⑤ 写回助手轮 */
-    try {
-      await options.session.appendTurn({
-        sessionId,
-        orgId: input.orgId,
-        principal,
-        role: 'assistant',
-        content: reply,
-        triggerEventId: input.triggerEventId,
-      });
-    } catch (error) {
-      notify(error, 'write-back', input.orgId);
+      notify(error, 'session', input.orgId);
       const upstream = describeUpstream(error);
       return await finish(
         'failed',
@@ -331,6 +279,11 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
         'session-write-failed',
         `session-write-failed:${upstream.code}:${upstream.message}`,
       );
+    }
+
+    // 空正文当失败：会话里有一轮 user 但没有结论，下一轮唤醒会"看不出上次发生了什么"
+    if (replyText.trim() === '') {
+      return await finish('failed', sessionId, WAKE_EMPTY_REPLY, WAKE_EMPTY_REPLY);
     }
 
     return await finish('ok', sessionId);
@@ -338,11 +291,10 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
 }
 
 /**
- * 哪些失败值得重投：**令牌/权限类一律不重投**，模型侧 5xx 与网络类重投。
- * reason 形如 `facade-401-UNAUTHORIZED`、`facade-503-UPSTREAM_UNAVAILABLE`、`facade-error`。
+ * 哪些失败值得重投：**令牌/权限类一律不重投**，其余（5xx、网络、写回、空回复、超时）可重投。
+ * reason 形如 `session-write-failed:BUTLER_SESSION_UNAUTHORIZED:…`。
  */
 export function retryableOf(reason: string | undefined): boolean {
   if (reason === undefined) return true;
-  // 只有"令牌/权限不对"这类重试不会变对的失败不重投，其余（5xx、网络、写回、空回复、超时）都可重投
-  return !(reason.startsWith('facade-401') || reason.startsWith('facade-403'));
+  return !reason.includes('BUTLER_SESSION_UNAUTHORIZED');
 }

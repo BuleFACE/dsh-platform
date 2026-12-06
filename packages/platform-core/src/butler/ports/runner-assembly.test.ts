@@ -106,12 +106,24 @@ describe('assembleButlerRunner · 守卫用例', () => {
     expect(warns.join('\n')).toContain('不得**再起第二个');
   });
 
-  it('I45b：session/facade 令牌齐备但缺绑 agent 服务 → 装配工厂返回 null（fail-closed，不造无预设会话）', async () => {
+  it('I45b：有 session 内部令牌但缺绑 agent 服务 → 装配工厂返回 null（fail-closed，不造无预设会话）', async () => {
     const assembly = assembleButlerRunner({
-      config: baseConfig({ internalToken: 'int-secret', facadeServiceToken: 'svc-secret' }),
+      config: baseConfig({ internalToken: 'int-secret' }),
       wakeLog: { finish: async () => undefined } as never,
     });
     expect(assembly).toBeNull();
+  });
+
+  it('I49：facade 服务令牌为空也不再挡装配（runner 只挂 session 一面）', () => {
+    const assembly = assembleButlerRunner({
+      config: baseConfig({ internalToken: 'int-secret', facadeServiceToken: '' }),
+      wakeLog: { start: async () => ({ wakeId: 'w-1' }), finish: async () => undefined },
+      butlerAgentService: stubAgentService,
+    });
+    expect(assembly).not.toBeNull();
+    expect(typeof assembly?.runner).toBe('function');
+    // 只剩 session 一个端口：旧 facade 端口不在装配结果里（I49 把②④⑤三件收敛成一次跑一轮）
+    expect(Object.keys(assembly ?? {})).toEqual(['session', 'runner']);
   });
 });
 
