@@ -99,3 +99,53 @@ B30 批次在调试期用过一批一次性手搓脚本（位于开发机 `D:\Do
 - 不修改 `docs/issues/B31.md` / `B31.json` 等批次台账（台账由批负责人统一回填）；
 - 不拉取镜像、不占用根盘空间；同步前如需确认磁盘余量，另行 `df -h /`；
 - 不处理 IM（im-bridge / agentd）相关部署。
+
+## gitea-seed.mjs：B31 业务用户 / 仓库种子（幂等）
+
+把 B31 依赖的两个仓库形状在测试机 Gitea 上种出来：`<uid>/dsh-config`（配置仓三文件）
+与 `<uid>/proj-demo`（项目仓，`outputs/` 平铺占位 + `.gitattributes` LFS 规则）。
+脚本零三方依赖，只用 node 内置 `fetch` 与 `child_process` 调 git；种子本体放在
+`scripts/b31/seeds/`，脚本启动前预检齐全，缺一则不发任何请求。
+
+### 前置条件
+
+- 在测试 VM 上执行（管理员凭据文件 `~/.dsh-secrets/gitea.env` 在本机可读）；
+- Gitea 栈已起（见 `deploy/gitea/README.md`），HTTP 端点默认 `http://127.0.0.1:3300`；
+- node ≥ 18（内置 `fetch`）；本机 git 可用。
+
+### 用法
+
+```bash
+# 默认 uid=dsh-user-1，端点 127.0.0.1:3300
+node scripts/b31/gitea-seed.mjs
+
+# 覆盖 uid / 端点
+node scripts/b31/gitea-seed.mjs --uid dsh-user-1 --gitea-url http://192.168.66.10:3300
+```
+
+环境变量均可覆盖默认值：`SEED_UID`、`GITEA_URL`、`GITEA_ENV_FILE`。
+
+### 输出契约
+
+- `SEED_CREATE <item>` / `SEED_SKIP <item>`：每步一条（用户、仓库、仓内文件）；
+- `SEED_FAIL <step> <reason>`：失败并以退出码 1 退出；
+- 成功收尾：`SEED_OK repos=2 files=4`。`files` 口径＝从 `seeds/` 落库的实质种子文件数；
+  `outputs/.gitkeep` 与 `README.md` 是脚本内生成的脚手架，不计入 `files`。
+
+### 幂等与不覆盖口径
+
+- 用户 / 仓库已存在 → 跳过，不重建；
+- 仓内目标文件已存在且内容与种子一致 → 跳过；
+- 已存在但内容不一致 → **保留现状、不覆盖**（`SEED_SKIP ... preserved-content-differs`）；
+- 二次运行对仓库 `ls-remote` 的 sha 应与首次完全一致（零改动）。
+
+### 凭据纪律
+
+- 管理员账号 / 口令只从 `gitea.env` 读，脚本与日志一律不回显明文；
+- 业务用户口令随机生成、不落盘、不打印；本条不建 deploy key（凭据形态归 I06/I07）。
+
+### 边界（本脚本不做的事）
+
+- 不建 deploy key、不配置仓库级分支保护规则；
+- 不改动 `dsh-b30` 及其他在跑容器；不做 `compose down` / `down -v`；
+- 不改批次台账 `docs/issues/B31.*`；不处理 IM（im-bridge / agentd）。
