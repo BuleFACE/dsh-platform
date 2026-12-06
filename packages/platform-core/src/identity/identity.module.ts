@@ -44,6 +44,7 @@ import {
 import { AuthTokenController, agentCredentialServicePort } from './service-auth.controller.js';
 import { AGENTS_PATH, AgentController, staticAgentTokenAuth } from './agents.controller.js';
 import { IdentityRepository } from './identity.repository.js';
+import { createButlerAgentService, type ButlerAgentService } from './butler-agent.service.js';
 import { PortalAuthAdapter } from './portal-auth.adapter.js';
 import { PgRevocationStore, RevocationService } from './revocation.service.js';
 import { TokenService } from './token.service.js';
@@ -59,6 +60,7 @@ export const IDENTITY_PORTAL_ADAPTER = 'IDENTITY_PORTAL_ADAPTER';
 export const IDENTITY_AUTH_CONTROLLER = 'IDENTITY_AUTH_CONTROLLER';
 export const IDENTITY_SERVICE_AUTH_CONTROLLER = 'IDENTITY_SERVICE_AUTH_CONTROLLER';
 export const IDENTITY_AGENTS_CONTROLLER = 'IDENTITY_AGENTS_CONTROLLER';
+export const BUTLER_AGENT_SERVICE = 'BUTLER_AGENT_SERVICE';
 
 /** 三个面的路由（装配日志与挂载点都读这份，别在别处手写字符串）。 */
 export const IDENTITY_ROUTES = ['/v1/auth/exchange', '/v1/auth/token', AGENTS_PATH] as const;
@@ -108,6 +110,8 @@ export interface IdentityRuntime {
   tokenService?: TokenService;
   revocationService?: RevocationService;
   portalAdapter?: PortalAuthAdapter;
+  /** B30-I45a：管家绑 agent 服务（休眠时 undefined；I45b 装配链消费）。 */
+  butlerAgentService?: ButlerAgentService;
   authController: IdentityHttpEndpoint;
   serviceAuthController: IdentityHttpEndpoint;
   agentsController: IdentityHttpEndpoint;
@@ -196,6 +200,15 @@ export function createIdentityRuntime(
   const repository = new IdentityRepository(pool);
   // B30-I19：agent 绑定预设时的存在性探针（与 PresetController 同一仓储口径）。
   const presetRepository = new PresetRepository(pool);
+  // B30-I45a：管家绑 agent 服务；配置（显式预设 id / 预设名）从 env 归一后注入，服务本身不直读 env。
+  const butlerAgentService = createButlerAgentService({
+    agents: repository,
+    presets: presetRepository,
+    config: {
+      explicitPresetId: read(env, 'BUTLER_AGENT_PRESET') || undefined,
+      presetName: read(env, 'BUTLER_AGENT_PRESET_NAME') || undefined,
+    },
+  });
   const revocationService = new RevocationService(new PgRevocationStore(pool), now === undefined ? {} : { now });
   const tokenService = new TokenService({
     privateKeyPem,
@@ -266,6 +279,7 @@ export function createIdentityRuntime(
     tokenService,
     revocationService,
     ...(portalAdapter === undefined ? {} : { portalAdapter }),
+    butlerAgentService,
     authController,
     serviceAuthController,
     agentsController,
@@ -335,6 +349,11 @@ export class IdentityBootstrap implements OnModuleInit {
       inject: [IDENTITY_RUNTIME],
       useFactory: (runtime: IdentityRuntime): IdentityHttpEndpoint => runtime.agentsController,
     },
+    {
+      provide: BUTLER_AGENT_SERVICE,
+      inject: [IDENTITY_RUNTIME],
+      useFactory: (runtime: IdentityRuntime): ButlerAgentService | undefined => runtime.butlerAgentService,
+    },
     IdentityBootstrap,
   ],
   exports: [
@@ -347,6 +366,7 @@ export class IdentityBootstrap implements OnModuleInit {
     IDENTITY_AUTH_CONTROLLER,
     IDENTITY_SERVICE_AUTH_CONTROLLER,
     IDENTITY_AGENTS_CONTROLLER,
+    BUTLER_AGENT_SERVICE,
   ],
 })
 export class IdentityModule {}
