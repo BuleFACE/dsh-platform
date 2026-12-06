@@ -1,0 +1,3 @@
+[probe-mcp] list=[{"name":"echo","configured":true,"status":{"state":"connected","toolCount":0,"connectedAt":1796579444366}}]
+[probe-mcp] resolve OK resolved=Bearer s3cr3t-echo-123
+[probe-mcp] probe result={"ok":true,"serverInfo":{"name":"fake-mcp","version":"0.0.1"},"toolNames":[],"truncated":false,"durationMs":8,"closeConfirmed":true}

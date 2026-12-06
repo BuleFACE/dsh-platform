@@ -1,0 +1,16 @@
+  name: '@deepseek-ai/dsh-tool-cordis'
+# == @deepseek-ai/dsh-sdk-app, patched by /h/profiles/sdk/cordis.patch.yml
+- id: mcp-manager
+  name: '@deepseek-ai/dsh-mcp-manager'
+  inject:
+    - credentials
+  config:
+    servers:
+      echo:
+        enabled: true
+        transport: streamable-http
+        url: http://127.0.0.1:8899/mcp
+        headers:
+          Authorization: Bearer ${credential:ECHO_TOKEN}
+# == /h/profiles/sdk/cordis.patch.yml
+- id: probe-mcp

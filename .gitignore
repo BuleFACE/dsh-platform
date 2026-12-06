@@ -27,6 +27,7 @@ config/*.local.yaml
 *.p12
 secrets/
 **/secrets.yaml
+.credentials.yaml
 
 # 门户源码（独立仓库 librechat-dsh，体积大，不入本仓库）
 # 仅保留二开必需的配置文件，便于复现
