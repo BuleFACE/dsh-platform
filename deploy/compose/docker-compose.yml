@@ -238,6 +238,12 @@ services:
       DSH_PRESET_SOURCE_TIMEOUT_MS: ${DSH_PRESET_SOURCE_TIMEOUT_MS:-5000}
       # 渲染产物落盘目录：容器内可写、同容器子进程可读；每次（预设×路由）覆盖写
       DSH_PATCH_DIR: ${DSH_PATCH_DIR:-/tmp/dsh-patches}
+      # B30-I39：回声调试档开关（I27 在桥进程内解析：DSH_ECHO_PROVIDER=1 → provider=dsh-echo）。
+      # **缺省 false**：测试开关不许在生产口径里默开。e2e 由驱动侧导出 DSH_ECHO_PROVIDER=1，
+      # 经 compose 插值进容器（compose 对同键的 shell 变量优先于 .env）。
+      # 缺这条转发时桥内 DSH_SDK_PROVIDER 为空 → I22 兜底路由回落 deepseek-official →
+      # 无 key/URL → 真机 INITIALIZE_FAILED: Invalid URL（构建 #14 取证）。
+      DSH_ECHO_PROVIDER: ${DSH_ECHO_PROVIDER:-false}
       # 子进程出站模型凭据透传名单；凭据值本身不在此出现
       DSH_BRIDGE_PASSTHROUGH_ENV: "DEEPSEEK_API_KEY,DEEPSEEK_BASE_URL"
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY}
