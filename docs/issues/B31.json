@@ -1,6 +1,6 @@
 {
   "batch": "B31",
-  "generated_at": "2026-12-06T00:00:00+08:00",
+  "generated_at": "2026-12-07",
   "source": "docs/baseline/概要与详细设计说明书-v1.9.md（BL-D01/D02/D05/D06/D09/C17/C18、9.3.4、10.6.7）+ docs/baseline/设计基线-v1.md",
   "plan_doc": "docs/reviews/B31-拆解草案.md",
   "base_branch": "batch/31",
@@ -21,121 +21,203 @@
       "title": "VM 树同步固化 scripts/b31/sync-vm.sh",
       "wave": 1,
       "depends_on": [],
-      "files": ["scripts/b31/sync-vm.sh", "scripts/b31/README.md"],
+      "files": [
+        "scripts/b31/sync-vm.sh",
+        "scripts/b31/README.md"
+      ],
       "criteria": "一条命令完成 git archive(LF)+上传+解包+C7 六行原位回填，打印 SYNC_OK ref/sha/files/diff=0；负向改一处文件后 verify 必红",
-      "status": "planned",
-      "notes": "C4 的最小可行版：先保证『验的是哪版代码』可复验"
+      "status": "merged",
+      "notes": "真机 SYNC_OK ref=2ff0e37 files=1091 c7=6 / VERIFY_OK drift=0；负向 DRIFT files=1 RC=1",
+      "pr": 205,
+      "merge_sha": "5dc27b1",
+      "head_sha": "5dc27b1"
     },
     {
       "id": "B31-I02",
       "title": "三业务镜像装 git",
       "wave": 1,
       "depends_on": [],
-      "files": ["deploy/docker/dsh-runtime.Dockerfile", "deploy/docker/engine-bridge.Dockerfile", "deploy/docker/platform-core.Dockerfile"],
+      "files": [
+        "deploy/docker/dsh-runtime.Dockerfile",
+        "deploy/docker/engine-bridge.Dockerfile",
+        "deploy/docker/platform-core.Dockerfile"
+      ],
       "criteria": "三业务镜像内 git --version 非 MISSING；体积增量留痕；镜像不含凭据与 .git",
-      "status": "planned",
-      "notes": "真机实测四镜像全无 git；构建走 GitHub Actions。范围按事实收为三业务镜像：base-node:24-bookworm-slim 不在本仓构建（deploy/pipeline/手动交付三步-runbook.md:120 记其手工交付），改它要动仓外交付链。base-node 仍无 git，若将来 base 层需要 git 操作，另立。"
+      "status": "merged",
+      "notes": "三业务镜像（base-node 不在本仓）；真机验到 git version 2.39.5（镜像 engine-bridge-test:b30-fdbd8b0）",
+      "pr": 207,
+      "merge_sha": "be4d272",
+      "head_sha": "be4d272"
     },
     {
       "id": "B31-I03",
       "title": "起真 Gitea（独立 compose + SQLite + LFS）",
       "wave": 1,
       "depends_on": [],
-      "files": ["deploy/gitea/docker-compose.yml", "deploy/gitea/README.md"],
+      "files": [
+        "deploy/gitea/docker-compose.yml",
+        "deploy/gitea/README.md"
+      ],
       "criteria": "GET /api/v1/version 200；GITEA__server__LFS_START_SERVER=true 生效（推 1MB 文件后 data/git/lfs 非空）；不接 b30-pg；起栈前 df 留痕",
-      "status": "planned",
-      "notes": "端口错开，独立 compose 项目"
+      "status": "merged",
+      "notes": "/api/v1/version 200（1.24.1）；LFS 落盘 1.1M",
+      "pr": 206,
+      "merge_sha": "a997aac",
+      "head_sha": "a997aac"
     },
     {
       "id": "B31-I11",
       "title": "B30 遗留三条合并清理",
       "wave": 1,
       "depends_on": [],
-      "files": ["scripts/b30/butler-smoke/**", "packages/platform-core/src/butler/butler.module.ts", "packages/platform-core/src/butler/ports/runner-assembly.ts", "docs/reviews/B31-I11-绑定失效设计.md"],
+      "files": [
+        "scripts/b30/butler-smoke/**",
+        "packages/platform-core/src/butler/butler.module.ts",
+        "packages/platform-core/src/butler/ports/runner-assembly.ts",
+        "docs/reviews/B31-I11-绑定失效设计.md"
+      ],
       "criteria": "①butler-smoke 拆 BUTLER_SMOKE_C7_TOKEN 且真机 04 步 PASS、错令牌文案可辨；②facadeServiceToken/facadeBasePath 删净、grep 零残留、tsc+单测绿；③旧 session_binding 失效只出设计（判定口径/清理策略/回滚面）",
-      "status": "planned",
-      "notes": "③ 不写代码"
+      "status": "merged",
+      "notes": "C7 令牌两槽拆分；facadeServiceToken/BasePath 删净；旧绑定失效只出设计",
+      "pr": 210,
+      "merge_sha": "0177feb",
+      "head_sha": "0177feb"
     },
     {
       "id": "B31-I04",
       "title": "Gitea 种子（幂等）",
       "wave": 2,
-      "depends_on": ["B31-I03"],
-      "files": ["scripts/b31/gitea-seed.mjs"],
+      "depends_on": [
+        "B31-I03"
+      ],
+      "files": [
+        "scripts/b31/gitea-seed.mjs"
+      ],
       "criteria": "<uid>/dsh-config 三文件 + <uid>/proj-<slug>（outputs/ 平铺、LFS 规则）存在；二次跑零 diff；deploy key 幂等",
-      "status": "planned"
+      "status": "merged",
+      "pr": 211,
+      "merge_sha": "14844d3",
+      "head_sha": "14844d3",
+      "notes": "三轮幂等 SEED_OK repos=2 files=4；口令 0 命中"
     },
     {
       "id": "B31-I05",
       "title": "git 执行器端口",
       "wave": 2,
-      "depends_on": ["B31-I02"],
-      "files": ["packages/shared/src/vcs/**"],
+      "depends_on": [
+        "B31-I02"
+      ],
+      "files": [
+        "packages/shared/src/vcs/**"
+      ],
       "criteria": "clone/pull/add/commit/push + 不可达 fail-closed(VCS_UNAVAILABLE)、非快进 VCS_CONFLICT、超时 VCS_TIMEOUT；日志不含凭据",
-      "status": "planned"
+      "status": "merged",
+      "pr": 212,
+      "merge_sha": "90a0a44",
+      "head_sha": "90a0a44",
+      "notes": "runGit 数组 spawn + 错误码闭集 + redact + cloneOrFetch；真 git 冒烟待真机"
     },
     {
       "id": "B31-I06",
       "title": "profile 物化（引擎启动前三文件）",
       "wave": 3,
-      "depends_on": ["B31-I03", "B31-I04", "B31-I05"],
-      "files": ["packages/engine-bridge/src/profile-materialize.ts"],
+      "depends_on": [
+        "B31-I03",
+        "B31-I04",
+        "B31-I05"
+      ],
+      "files": [
+        "packages/engine-bridge/src/profile-materialize.ts"
+      ],
       "criteria": "三文件物化幂等；本地手改 PROFILE_DIRTY 不覆盖；仓不可达 PROFILE_MATERIALIZE_UNAVAILABLE 且不退回本地生成；与 profile-store 受管区段共存",
       "status": "merged",
       "merge_sha": "382f81e",
       "pr": 219,
-      "notes": "CI 三绿（engine-bridge 335 passed，新增 12 例）；真机全链待批次头构建"
+      "notes": "CI 三绿（335 passed，新增 12）；真机全链待构建（D8）",
+      "head_sha": "382f81e"
     },
     {
       "id": "B31-I07",
       "title": "workspace 物化（仓根=/workspace/<sid>）",
       "wave": 3,
-      "depends_on": ["B31-I03", "B31-I04", "B31-I05"],
-      "files": ["packages/engine-bridge/src/workspace-checkout.ts"],
+      "depends_on": [
+        "B31-I03",
+        "B31-I04",
+        "B31-I05"
+      ],
+      "files": [
+        "packages/engine-bridge/src/workspace-checkout.ts"
+      ],
       "criteria": "仓根等于 cwd；work/in/out 走 .git/info/exclude；空目录才 clone、非空复用；clone 失败 open 失败留错码",
       "status": "merged",
       "merge_sha": "5fb7149",
       "pr": 220,
-      "notes": "CI 三绿（新增 11 例）；legacy DSH_LEGACY_HEADLESS=1 通道未接物化守卫（非默认路径）；真机全链待批次头构建"
+      "notes": "CI 三绿（新增 11）；真机待构建；legacy 通道未接守卫（D7）",
+      "head_sha": "5fb7149"
     },
     {
       "id": "B31-I08",
       "title": "轮末 checkin",
       "wave": 4,
-      "depends_on": ["B31-I07"],
-      "files": ["packages/engine-bridge/src/workspace-checkin.ts"],
+      "depends_on": [
+        "B31-I07"
+      ],
+      "files": [
+        "packages/engine-bridge/src/workspace-checkin.ts"
+      ],
       "criteria": "git add -f outputs/ + commit + push；push 成功才 ready；失败留 pending 不阻断轮次；先 git 后 archive；时间戳由 L2 生成；禁 force push",
-      "status": "in_progress",
-      "issue": 221
+      "status": "merged",
+      "issue": 221,
+      "pr": 223,
+      "merge_sha": "85a2fc0",
+      "head_sha": "85a2fc0",
+      "notes": "CI 三绿（新增 9）；真机未验证"
     },
     {
       "id": "B31-I09a",
       "title": "workspace emptyDir 补 sizeLimit",
       "wave": 3,
       "depends_on": [],
-      "files": ["deploy/k8s/24-engine-real.yaml"],
+      "files": [
+        "deploy/k8s/24-engine-real.yaml"
+      ],
       "criteria": "只改 24-engine-real.yaml 一处；workspace emptyDir 含 sizeLimit: 2Gi 且注释写明依据（BL-C18、§8.4.3 :1077、§8.5.3 :1093、§9.2.24 :1278）；kubectl apply --dry-run=server 输出可见 sizeLimit",
-      "status": "pr-open",
+      "status": "merged",
       "pr": 218,
-      "merge_sha": null,
-      "notes": "2026-12-07 范围收窄：撤掉 warmpool-deployment.yaml 改动（该文件是定案待删的暖池残留，见 doc_debt D6），不碰 packages/scheduler/**。取值 2Gi 由批负责人定；sizeLimit 压满仍为未测项（§8.5.5 :1097）"
+      "merge_sha": "6cb335f",
+      "notes": "server dry-run EXIT=0，输出含 sizeLimit: 2Gi；暖池半边已撤（§5）；压满未测（D2）",
+      "head_sha": "6cb335f"
     },
     {
       "id": "B31-I10",
       "title": "C5 最小凭据重放（只写一个 echo 凭据）",
       "wave": 3,
-      "depends_on": ["B31-I03", "B31-I05"],
-      "files": ["packages/engine-bridge/src/credentials-materialize.ts", "docs/reviews/B31-I10-回执.md"],
+      "depends_on": [
+        "B31-I03",
+        "B31-I05"
+      ],
+      "files": [
+        "packages/engine-bridge/src/credentials-materialize.ts",
+        "docs/reviews/B31-I10-回执.md"
+      ],
       "criteria": "按闭包 dsh-credentials-local 的读取口径写 <DSH_HOME>/.credentials.yaml（version: 1 + refs:），权限 0600，启动前完成；真机判据＝引擎读到且会话能用该凭据；日志不打印凭据值（复用 redact()）",
-      "status": "waiting",
-      "notes": "G1 定丙。最小版范围卡死：只写一个 echo 凭据，不做凭据存储后端/多凭据/轮换/加密。格式调研已完成，写入方实现须待用户确认口径后开工（不许猜格式）"
+      "status": "pr-open",
+      "notes": "PR #222 open，head fdbd8b0，CI 三绿（355 passed，新增 9）；真机四段原始输出进行中，未取得前不合",
+      "pr": 222,
+      "head_sha": "fdbd8b0"
     },
     {
       "id": "B31-I09b",
       "title": "dsh-home hostPath → emptyDir",
       "wave": 5,
-      "depends_on": ["B31-I06", "B31-I07", "B31-I10"],
-      "files": ["deploy/k8s/24-engine-real.yaml"],
+      "depends_on": [
+        "B31-I06",
+        "B31-I07",
+        "B31-I10"
+      ],
+      "files": [
+        "deploy/k8s/24-engine-real.yaml"
+      ],
       "criteria": "删 Pod 重建后 profile 从 Gitea 重建、凭据重放、会话能起来（唯一判据，必须真机；过不了不合）",
       "status": "blocked",
       "notes": "BL-D01/D05；G1 定丙后解封，等待 I06/I07/I10 三条前置落地"
@@ -159,4 +241,3 @@
     "D10 暖池残留定性连带结论：I09a 不给 warmpool-deployment.yaml 补 sizeLimit（给待删文件做增强），只改 24-engine-real.yaml 一处。"
   ]
 }
-
