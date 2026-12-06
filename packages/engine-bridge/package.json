@@ -12,6 +12,7 @@
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "dependencies": {
+    "@dsh/shared": "workspace:*",
     "nats": "2.29.3"
   },
   "devDependencies": {
