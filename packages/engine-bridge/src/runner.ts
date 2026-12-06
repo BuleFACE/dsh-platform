@@ -28,6 +28,8 @@ import {
 } from './events/store.js';
 import { RunSupervisor, RunSupervisorError, type RunState } from './run-supervisor.js';
 import { PresetSourceError } from './preset-resolver-http.js';
+import { VCS_FAILED, VcsError } from '@dsh/shared';
+import { checkoutWorkspace, type CheckoutOutcome } from './workspace-checkout.js';
 import { compactCanonicalPayload } from './canonical-payload.js';
 import {
   SdkHostError,
@@ -402,6 +404,8 @@ export class EngineRunner {
   private presetResolver: PresetManifestResolver | null = null;
   private presetPatchDir: string | null = null;
   private readonly sdkBridges = new Map<string, SdkEntryBridge>();
+  /** B31-I07：会话工作区物化任务（open 起步，子进程拉起前 await；lite 模式立即 resolve）。 */
+  private readonly checkoutTasks = new Map<string, Promise<CheckoutOutcome>>();
   version = 'unknown';
 
   constructor(
@@ -616,6 +620,7 @@ export class EngineRunner {
         return existing;
       }
       const cwd = this.resolveCwd(req.cwd, req.sessionId);
+      this.beginCheckout(cwd, req.sessionId);
       this.ensureDirs(cwd);
       // 24 批 24b：客户端 sid 恒作桥侧会话/事件键（NATS subject、C7 归键）；仅显式 resume=true
       // 才置 dshSid 走 --session-id 磁盘续接，否则引擎会话新建（dshSid 由引擎 session 事件回填，
@@ -635,6 +640,7 @@ export class EngineRunner {
 
     const sessionId = `session-${randomUUID()}`;
     const cwd = this.resolveCwd(req.cwd, sessionId);
+    this.beginCheckout(cwd, sessionId);
     this.ensureDirs(cwd);
     // 不做自动清扫：close 后登记移除但目录保留；新会话 open 不删除其他会话目录，
     // 避免误删回到同一 Pod 的粘滞会话。空间回收靠显式 purge 与 Pod 重建（emptyDir 生命周期）。
@@ -793,6 +799,23 @@ export class EngineRunner {
     for (const sub of ['work', 'out', 'in']) {
       mkdirSync(path.join(cwd, sub), { recursive: true });
     }
+  }
+
+  /** B31-I07：起步工作区物化任务（Gitea checkout 到仓根）；不阻塞 open 注册。 */
+  private beginCheckout(cwd: string, sessionId: string): void {
+    this.checkoutTasks.set(sessionId, checkoutWorkspace({ cwd }));
+  }
+
+  /** 子进程拉起前等待物化完成；未起步直接放行；失败按 I05 闭集码上抛。 */
+  private async awaitCheckout(sessionId: string): Promise<void> {
+    const task = this.checkoutTasks.get(sessionId);
+    if (task === undefined) return;
+    await task;
+  }
+
+  /** 物化失败错误码：复用 I05 闭集；非 VcsError 兜底 VCS_FAILED，本条不另造码表。 */
+  private checkoutFailureCode(err: unknown): string {
+    return err instanceof VcsError ? err.code : VCS_FAILED;
   }
 
   /** 是否存在尚未收尾的活动 turn（BLK-9：同 session 在途并发拦截）。 */
@@ -1302,6 +1325,13 @@ export class EngineRunner {
   }
 
   private async runSdkTurn(record: SessionRecord, input: string, turn: ActiveTurn): Promise<void> {
+    // B31-I07：子进程拉起前等待工作区物化完成；失败不常驻进程、不进 turn。
+    try {
+      await this.awaitCheckout(record.sessionId);
+    } catch (err) {
+      this.failSdkTurn(turn, this.checkoutFailureCode(err), errorMessage(err));
+      return;
+    }
     const host = this.sdkHost;
     const opts = this.sdkOptions;
     if (host === null || opts === null) {
@@ -1431,6 +1461,8 @@ export class EngineRunner {
       };
       this.sessions.set(sessionId, record);
     }
+    // 惰性登记路径补起步物化任务（open 路径已起步的不重复起）。
+    if (!this.checkoutTasks.has(sessionId)) this.beginCheckout(record.cwd, sessionId);
 
     const runId = `run_${randomUUID()}`;
     const turnId = `turn_${randomUUID()}`;
@@ -1605,7 +1637,6 @@ export class EngineRunner {
     }
     return { sessionId, runId, turnId };
   }
-
   private captureSessionId(record: SessionRecord, line: string): void {
     if (record.dshSid) return;
     try {
