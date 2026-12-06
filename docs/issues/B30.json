@@ -329,6 +329,103 @@
       ],
       "receipt": "docs/reviews/B30-I18-回执.md",
       "merge_sha": "31786a2"
+    },
+    {
+      "id": "I43",
+      "title": "e2e 07 事件白名单对齐 EngineEvent 闭集 + 08 续聊改 history=+2 硬断言",
+      "status": "merged",
+      "branch": "issue/30-I43",
+      "pr": 190,
+      "receipt": "docs/reviews/B30-I43-回执.md",
+      "merge_sha": "de86bae",
+      "whitelist": [
+        "scripts/b30/e2e/**"
+      ]
+    },
+    {
+      "id": "I44",
+      "title": "butler-smoke 02 探针 ESM 化 + 03 步等终态（ok 才 PASS，dead 判红）",
+      "status": "merged",
+      "branch": "issue/30-I44",
+      "pr": 191,
+      "receipt": "docs/reviews/B30-I44-回执.md",
+      "merge_sha": "87516fb",
+      "whitelist": [
+        "scripts/b30/butler-smoke/**"
+      ]
+    },
+    {
+      "id": "I46",
+      "title": "wake_log 记账收敛到 runner + reason/agent_id/preset_id 三列",
+      "status": "merged",
+      "branch": "issue/30-I46",
+      "pr": 192,
+      "receipt": "docs/reviews/B30-I46-回执.md",
+      "merge_sha": "85736f7",
+      "whitelist": [
+        "packages/platform-core/src/butler/**"
+      ]
+    },
+    {
+      "id": "I45a",
+      "title": "管家专属 agent + 预设数据层（ensureButlerAgent 三级预设来源）",
+      "status": "merged",
+      "branch": "issue/30-I45a",
+      "pr": 194,
+      "receipt": "docs/reviews/B30-I45a-回执.md",
+      "merge_sha": "1ac9f8f",
+      "whitelist": [
+        "packages/platform-core/src/identity/**",
+        "packages/platform-core/src/org/preset.repository.ts"
+      ]
+    },
+    {
+      "id": "I45b",
+      "title": "管家会话装配 metadata.agentPreset + 预设 model 四级取值",
+      "status": "merged",
+      "branch": "issue/30-I45b",
+      "pr": 195,
+      "receipt": "docs/reviews/B30-I45b-回执.md",
+      "merge_sha": "c88ec78",
+      "whitelist": [
+        "packages/platform-core/src/butler/**",
+        "packages/platform-core/src/identity/butler-agent.*",
+        "deploy/compose/docker-compose.yml"
+      ]
+    },
+    {
+      "id": "I47",
+      "title": "平台层丢弃 resume 标志，跨进程续聊未验证",
+      "status": "open",
+      "branch": null,
+      "pr": 188,
+      "receipt": null,
+      "merge_sha": null,
+      "note": "只立 issue 未开工；B31 C4 硬前置"
+    },
+    {
+      "id": "I48",
+      "title": "003 管家唯一索引收敛为 butler 单例（member 不进唯一键）",
+      "status": "merged",
+      "branch": "issue/30-I48",
+      "pr": 197,
+      "receipt": "docs/reviews/B30-I48-回执.md",
+      "merge_sha": "9d24488",
+      "whitelist": [
+        "packages/platform-core/src/identity/migrations/**"
+      ]
+    },
+    {
+      "id": "I49",
+      "title": "管家唤醒改「一次唤醒一次模型调用」：③ 取流式结果，删 ④ facade + ⑤ 助手写回",
+      "status": "merged",
+      "branch": "issue/30-I49",
+      "pr": 199,
+      "receipt": "docs/reviews/B30-I49-回执.md",
+      "merge_sha": "2ff0e37",
+      "whitelist": [
+        "packages/platform-core/src/butler/**"
+      ]
     }
   ],
   "progress": [
@@ -345,7 +442,14 @@
     "2026-12-05 18:25 · 新增 I16：PUT /v1/presets/:id + GET /v1/agents/:id + 契约冻结",
     "2026-12-05 20:05 · I16 merged 70186d9 (#118)；batch/30=70186d9（15/16）",
     "2026-12-05 21:20 · I15 merged f92e3dc (#117)；batch/30=f92e3dc（16/16 全部合入）",
-    "2026-12-05 21:20 · I15 merged f92e3dc (#117)；batch/30=f92e3dc（16/16 全部合入）"
+    "2026-12-05 21:20 · I15 merged f92e3dc (#117)；batch/30=f92e3dc（16/16 全部合入）",
+    "2026-12-06 · 构建 #14 b30-abb0a24 真机 FAIL（五条修复 I38–I42）",
+    "2026-12-06 · 构建 #15 b30-f92e3dc 真机 FAIL（四条修复 I43–I47，I47 只立）",
+    "2026-12-06 · 构建 #16 b30-c88ec78：E2E PASS 13/0/2，BUTLER_SMOKE FAIL（残留绑定 + MISSING_INPUT）；I48 合入 9d24488",
+    "2026-12-06 · I49 合入 2ff0e37（PR #199）：唤醒六步→四步，删 ④ facade 与 ⑤ 助手写回",
+    "2026-12-06 · 构建 #17 b30-2ff0e37 真机 PASS：E2E_RESULT=PASS passed=13 failed=0 skipped=2 + BUTLER_SMOKE=OK passed=4；B30 收口判据达成"
   ],
-  "status": "merged"
+  "status": "closeout",
+  "head": "2ff0e37",
+  "note": "本文件自 I18 起未维护，于 B30 收口时一次性回填 I43–I49；回填条目只写可核实字段（wave/effort 未落，不臆造）。"
 }
