@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 文档版本 | v1（B30 · I16 端点补齐与契约冻结；I19 增补 agent ↔ preset 最小绑定；I21 增补内部读预设口） |
+| 文档版本 | v1（B30 · I16 端点补齐与契约冻结；I19 增补 agent ↔ preset 最小绑定；I21 增补内部读预设口；I37a 增补内部读 agent 口） |
 | 基线 | `batch/30` @ `2a5120d` |
 | 基线契约 | `docs/contracts/b29-api-v1.md`（B29 v1.1.0） |
 | 枚举口径 | 本文件每条端点均从 `packages/platform-core` 现行代码枚举；代码未挂出的路径不写成已实现 |
@@ -223,6 +223,20 @@ OpenAI 兼容门面入口（SSE 流式）。
 | 成功响应 | `200`：`{ "presetId": string, "name": string, "orgId": string \| null, "state": "draft" \| "published", "manifest": object }`。`state` 即仓储 `status`；`manifest` 原样回带，不裁剪、不改结构；不回 `version` / `digest` / 时间戳等公开视图字段 |
 | 错误码 | `401 UNAUTHORIZED`（内部令牌缺失 / 无效）；`404 PRESET_NOT_FOUND`（预设不存在，错误码沿用既有预设端点）；`503 UPSTREAM_UNAVAILABLE`（PG 未配置 / 仓储休眠） |
 | 备注 | 与 §3.3 `GET /v1/presets/:id` 是两条独立路径：公开面走平台令牌 + scope + 跨组织 `403` 口径；本内部口只验内部令牌，不做组织 / draft 可见性过滤 |
+
+### 6.3 `GET /internal/agents/:agentId`（B30-I37a 新增）
+
+引擎桥按 `agentId` 解析其绑定的 `presetId`：SDK 契约把 agentId 经 `metadata.agentPreset` 下传，桥侧需先解析成 presetId 再 mount 预设；平台侧此前只有 I21 的 preset 读口，本口补 agentId → presetId 的内部解析出口。数据与 I24 门面 agent→preset 解析同一份 `agent_identity` 仓储，是该数据的第二个出口，不另写绑定逻辑。
+
+| 项 | 内容 |
+| --- | --- |
+| 方法 / 路径 | `GET /internal/agents/:agentId` |
+| 用途 | 桥内部按 agentId 读取其绑定的 presetId（连同 orgId / status）；**仅供桥调用，不对外** |
+| 鉴权 | `X-Internal-Token`（与 `internal/sessions` 同一套 `archive.internalToken`；不复用 `facade.apiKey`） |
+| 请求体 | 无 |
+| 成功响应 | `200`：`{ "agentId": string, "orgId": string, "presetId": string \| null, "status": "active" \| "suspended" \| "retired" }`。`presetId` 未绑定时显式 `null`（不省略字段、不回空串） |
+| 错误码 | `401 UNAUTHORIZED`（内部令牌缺失 / 无效）；`404 AGENT_NOT_FOUND`（agent 不存在，错误码沿用既有 agent 端点）；`503 UPSTREAM_UNAVAILABLE`（PG 未配置 / 仓储休眠） |
+| 备注 | 与 §2.3 `GET /v1/agents/:id` 是两条独立路径：公开面走平台令牌 + scope + 跨组织 `403` 口径；本内部口只验内部令牌，不做组织 / 状态可见性过滤 |
 
 ---
 
