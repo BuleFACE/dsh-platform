@@ -177,6 +177,32 @@ export class PresetRepository {
     return rows.map((row) => mapRow(row));
   }
 
+  /**
+   * 按名查预设（B30-I45a 管家二级来源）：可见口径同 `listByOrg`（本组织 + 平台通用），
+   * 默认只认 published；组织自有优先于平台通用，同名时取组织自有那条。
+   */
+  async findByName(
+    orgId: string,
+    name: string,
+    opts?: { includeDraft?: boolean },
+  ): Promise<Preset | null> {
+    if (typeof orgId !== 'string' || orgId === '') {
+      throw new Error('preset.findByName 失败：orgId 不能为空');
+    }
+    const presetName = typeof name === 'string' ? name.trim() : '';
+    if (presetName === '') throw new Error('preset.findByName 失败：name 不能为空');
+    const includeDraft = opts?.includeDraft === true;
+    const statusClause = includeDraft ? '' : ` AND status = 'published'`;
+    const { rows } = await this.pool.query(
+      `SELECT ${PRESET_COLUMNS} FROM preset
+        WHERE (org_id = $1 OR org_id IS NULL) AND name = $2${statusClause}
+        ORDER BY org_id IS NULL ASC, preset_id ASC
+        LIMIT 1`,
+      [orgId, presetName],
+    );
+    return rows.length === 0 ? null : mapRow(rows[0]);
+  }
+
   /** 只改 draft 的 manifest：published 一律拒（见文件头"为什么"）。 */
   async updateManifest(presetId: string, manifest: Record<string, unknown>): Promise<Preset> {
     assertManifest(manifest);

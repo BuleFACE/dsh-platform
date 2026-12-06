@@ -28,6 +28,17 @@ const scrypt = promisify(scryptCb) as (
 export const AGENT_STATUSES = ['active', 'suspended', 'retired'] as const;
 export type AgentStatus = (typeof AGENT_STATUSES)[number];
 
+/** agent 归属类别：`member` 普通注册 agent；`butler` 组织管家（B30-I45a，同组织唯一）。 */
+export const AGENT_KINDS = ['member', 'butler'] as const;
+export type AgentKind = (typeof AGENT_KINDS)[number];
+
+/** 管家类别常量：ensure 查找 / 创建都走它，别在别处散落魔法串。 */
+export const BUTLER_AGENT_KIND: AgentKind = 'butler';
+
+export function isAgentKind(value: unknown): value is AgentKind {
+  return typeof value === 'string' && (AGENT_KINDS as readonly string[]).includes(value);
+}
+
 export const CREDENTIAL_STATUSES = ['active', 'revoked'] as const;
 export type CredentialStatus = (typeof CREDENTIAL_STATUSES)[number];
 
@@ -143,6 +154,8 @@ export interface AgentIdentity {
   createdAt: string;
   /** 绑定的预设 ID；未绑定为 `null`。B30-I19 最小绑定：1 agent : 0..1 preset，不做组织 / 权限语义。 */
   presetId: string | null;
+  /** 归属类别（B30-I45a）：`member` 普通注册 agent；`butler` 组织管家。 */
+  agentKind: AgentKind;
 }
 
 /** 对外可见的凭据视图：**不含 secret_hash**。 */
@@ -167,13 +180,14 @@ export type CredentialVerification =
 
 export const IDENTITY_REPOSITORY = 'IDENTITY_REPOSITORY';
 
-const AGENT_COLUMNS = 'agent_id, org_id, display_name, responsible_id, status, preset_id, created_at';
+const AGENT_COLUMNS = 'agent_id, org_id, display_name, responsible_id, status, preset_id, agent_kind, created_at';
 const CREDENTIAL_COLUMNS = 'credential_id, agent_id, secret_hash, status, expires_at, created_at';
 
 function mapAgent(row: Record<string, unknown> | undefined): AgentIdentity {
   if (row === undefined) throw new Error('agent_identity 查询返回空行');
   const status = row.status;
   if (!isAgentStatus(status)) throw new Error(`agent_identity 状态非法：${String(status)}`);
+  const agentKind = isAgentKind(row.agent_kind) ? row.agent_kind : 'member';
   return {
     agentId: String(row.agent_id),
     orgId: String(row.org_id),
@@ -181,6 +195,7 @@ function mapAgent(row: Record<string, unknown> | undefined): AgentIdentity {
     responsibleId: String(row.responsible_id),
     status,
     presetId: row.preset_id === null || row.preset_id === undefined ? null : String(row.preset_id),
+    agentKind,
     createdAt: toIso(row.created_at, 'agent_identity.created_at'),
   };
 }
@@ -231,6 +246,7 @@ export class IdentityRepository {
     responsibleId: string;
     agentId?: string;
     presetId?: string | null;
+    agentKind?: AgentKind;
   }): Promise<AgentIdentity> {
     if (input.orgId === '') throw new Error('identity.createAgent：orgId 不能为空');
     if (input.displayName === '') throw new Error('identity.createAgent：displayName 不能为空');
@@ -239,6 +255,7 @@ export class IdentityRepository {
       input.presetId === undefined || input.presetId === null || input.presetId.trim() === ''
         ? null
         : input.presetId.trim();
+    const agentKind: AgentKind = input.agentKind ?? 'member';
     let agentId = input.agentId;
     if (agentId === undefined) {
       agentId = `agt_${generateUlid()}`;
@@ -247,16 +264,32 @@ export class IdentityRepository {
     }
     try {
       const { rows } = await this.pool.query(
-        `INSERT INTO agent_identity (agent_id, org_id, display_name, responsible_id, preset_id)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO agent_identity (agent_id, org_id, display_name, responsible_id, preset_id, agent_kind)
+         VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING ${AGENT_COLUMNS}`,
-        [agentId, input.orgId, input.displayName, input.responsibleId, presetId],
+        [agentId, input.orgId, input.displayName, input.responsibleId, presetId, agentKind],
       );
       return mapAgent(rows[0]);
     } catch (error) {
       if (isUniqueViolation(error)) throw new IdentityConflictError(`agent 已存在：${agentId}`);
       throw error;
     }
+  }
+
+  /**
+   * 按组织 + 类别取未退役 agent（B30-I45a 管家幂等查找）。
+   * 部分唯一索引 `uq_agent_identity_org_kind` 保证同组织同 kind 至多一条非 retired；命中返回第一条。
+   */
+  async findActiveByKind(orgId: string, kind: AgentKind): Promise<AgentIdentity | null> {
+    if (orgId === '') throw new Error('identity.findActiveByKind：orgId 不能为空');
+    const { rows } = await this.pool.query(
+      `SELECT ${AGENT_COLUMNS} FROM agent_identity
+        WHERE org_id = $1 AND agent_kind = $2 AND status <> 'retired'
+        ORDER BY created_at DESC, agent_id DESC
+        LIMIT 1`,
+      [orgId, kind],
+    );
+    return rows.length === 0 ? null : mapAgent(rows[0]);
   }
 
   async getAgent(agentId: string): Promise<AgentIdentity | null> {

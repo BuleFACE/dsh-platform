@@ -165,7 +165,7 @@ describe('createAgent', () => {
     const params = pool.lastCall.params as Array<string | null>;
     expect(params[0].startsWith('agt_')).toBe(true);
     expect(isUlid(params[0].slice(4))).toBe(true);
-    expect(params.slice(1)).toEqual(['org-1', '运维管家', 'u-1', null]);
+    expect(params.slice(1)).toEqual(['org-1', '运维管家', 'u-1', null, 'member']);
     expect(agent.status).toBe('active');
     expect(agent.presetId).toBeNull();
   });
@@ -181,7 +181,7 @@ describe('createAgent', () => {
       presetId: '  ps-1  ',
     });
     const boundParams = boundPool.lastCall.params as Array<string | null>;
-    expect(boundParams.slice(1)).toEqual(['org-1', '绑定管家', 'u-1', 'ps-1']);
+    expect(boundParams.slice(1)).toEqual(['org-1', '绑定管家', 'u-1', 'ps-1', 'member']);
     expect(bound.presetId).toBe('ps-1');
 
     const plainPool = new FakePool().enqueue({ rows: [agentRow()] });
@@ -191,7 +191,7 @@ describe('createAgent', () => {
       responsibleId: 'u-1',
     });
     const plainParams = plainPool.lastCall.params as Array<string | null>;
-    expect(plainParams.slice(1)).toEqual(['org-1', '裸管家', 'u-1', null]);
+    expect(plainParams.slice(1)).toEqual(['org-1', '裸管家', 'u-1', null, 'member']);
     expect(plain.presetId).toBeNull();
   });
 
