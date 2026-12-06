@@ -7,13 +7,13 @@
   "base_sha": "a5b537a",
   "pr_target": "batch/31",
   "merge_to_main": "本批收口时一次性合 main",
-  "total_issues": 9,
+  "total_issues": 12,
   "waves": {
     "1": "I01 / I02 / I03 / I11（并行 4 条）",
     "2": "I04 / I05",
-    "3": "I06 / I07",
+    "3": "I06 / I07 / I09a / I10（并行 4 条，文件互斥）",
     "4": "I08",
-    "5": "I09a；I09b 暂缓（C5 凭据重放零代码，待拍板）"
+    "5": "I09b（←I06/I07/I10；G1 定丙后解封）"
   },
   "issues": [
     {
@@ -34,7 +34,7 @@
       "files": ["deploy/docker/dsh-runtime.Dockerfile", "deploy/docker/engine-bridge.Dockerfile", "deploy/docker/platform-core.Dockerfile"],
       "criteria": "三业务镜像内 git --version 非 MISSING；体积增量留痕；镜像不含凭据与 .git",
       "status": "planned",
-      "notes": "真机实测四镜像全无 git；构建走 GitHub Actions"
+      "notes": "真机实测四镜像全无 git；构建走 GitHub Actions。范围按事实收为三业务镜像：base-node:24-bookworm-slim 不在本仓构建（deploy/pipeline/手动交付三步-runbook.md:120 记其手工交付），改它要动仓外交付链。base-node 仍无 git，若将来 base 层需要 git 操作，另立。"
     },
     {
       "id": "B31-I03",
@@ -104,29 +104,45 @@
     {
       "id": "B31-I09a",
       "title": "workspace emptyDir 补 sizeLimit",
-      "wave": 5,
+      "wave": 3,
       "depends_on": [],
-      "files": ["deploy/k8s/24-engine-real.yaml"],
-      "criteria": "清单含 sizeLimit；Pod 起来后 emptyDir 生效；超限写失败可观测",
-      "status": "planned",
-      "notes": "BL-C18；VM 只证清单语义，不证生产"
+      "files": ["deploy/k8s/24-engine-real.yaml", "deploy/scheduler/warmpool-deployment.yaml"],
+      "criteria": "两份清单的 workspace emptyDir 含 sizeLimit: 2Gi 且注释写明依据（BL-C18、§8.4.3 :1077、§8.5.3 :1093、§9.2.24 :1278）；kubectl apply --dry-run=server 输出可见 sizeLimit",
+      "status": "in_progress",
+      "notes": "取值 2Gi 由批负责人定：/workspace/<sid> 装 checkout+work/out/in，节点可用盘约 21G，单 Pod 取 ≈10%；sizeLimit 压满仍为未测项（§8.5.5 :1097）"
+    },
+    {
+      "id": "B31-I10",
+      "title": "C5 最小凭据重放（只写一个 echo 凭据）",
+      "wave": 3,
+      "depends_on": ["B31-I03", "B31-I05"],
+      "files": ["packages/engine-bridge/src/credentials-materialize.ts", "docs/reviews/B31-I10-回执.md"],
+      "criteria": "按闭包 dsh-credentials-local 的读取口径写 <DSH_HOME>/.credentials.yaml（version: 1 + refs:），权限 0600，启动前完成；真机判据＝引擎读到且会话能用该凭据；日志不打印凭据值（复用 redact()）",
+      "status": "waiting",
+      "notes": "G1 定丙。最小版范围卡死：只写一个 echo 凭据，不做凭据存储后端/多凭据/轮换/加密。格式调研已完成，写入方实现须待用户确认口径后开工（不许猜格式）"
     },
     {
       "id": "B31-I09b",
       "title": "dsh-home hostPath → emptyDir",
       "wave": 5,
-      "depends_on": ["B31-I06", "B31-I07", "C5-credential-replay"],
+      "depends_on": ["B31-I06", "B31-I07", "B31-I10"],
       "files": ["deploy/k8s/24-engine-real.yaml"],
-      "criteria": "删 Pod 重建后 profile 从 Gitea 重建、凭据重放、会话能起来",
+      "criteria": "删 Pod 重建后 profile 从 Gitea 重建、凭据重放、会话能起来（唯一判据，必须真机；过不了不合）",
       "status": "blocked",
-      "notes": "BL-D01/D02；C5 凭据重放当前零代码，待拍板（甲增补 I10 / 乙推 B32 / 丙最小闭环）"
+      "notes": "BL-D01/D05；G1 定丙后解封，等待 I06/I07/I10 三条前置落地"
     }
   ],
   "open_decisions": [
-    "G1：C5 凭据重放是否在 B31 增补 I10，或 dsh-home→emptyDir 推 B32（倾向乙）",
+    "G1（已定 2026-12-07）：定丙 —— B31 增补 I10（C5 最小凭据重放，只写一个 echo 凭据），I09b 依赖 I06/I07/I10。理由：现 dsh-home hostPath 本身违反 BL-D05（凭据落持久卷），推到 B32 等于让违规横跨整个 IM 网关周期；C5 又是 home 改 emptyDir 的硬前置。乙（推 B32）否决。",
     "G2：profile-store 受管段是否入配置仓（写回），本轮不做，记 B32",
     "G3：schedule 域外置 KV（BL-D13），B31 不碰，记 B32",
-    "G4：基线 8.5.2『工作区本体不在 emptyDir 内』措辞需回改为『不在 home emptyDir 内』（BL-F10 实测）"
+    "G4（文档欠账，B32 统一回改，本轮不改基线文档）：基线 8.5.2（:1091）『工作区本体不在 emptyDir 内』应回改为『工作区本体不在 home emptyDir 内』（BL-F10 / v1.8 实测 :1095 效力覆盖 v1.5 表述）"
+  ],
+  "doc_debt": [
+    "基线 §8.5.2（概要与详细设计说明书-v1.9.md:1091）：『工作区本体不在 emptyDir 内』→『工作区本体不在 home emptyDir 内』。依据 v1.8 实测 §8.5.4（:1095）『emptyDir 挂 /workspace 即工作区根』；本轮不改基线文档，避免污染批次 diff。",
+    "基线 §8.5.5（:1097）/§13：emptyDir sizeLimit 压满、medium: Memory(tmpfs)、SIGKILL 强杀路径仍为未测项，B31 只证清单语义。",
+    "base-node:24-bookworm-slim 仍无 git（不在本仓构建），若将来 base 层需要 git 操作，另立。",
+    "C5 凭据只做 echo 单条最小闭环：凭据存储后端、多凭据、轮换、加密均未做，记后续批次。"
   ]
 }
 
