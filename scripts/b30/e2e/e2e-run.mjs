@@ -272,11 +272,6 @@ function printPlan(cmd, args) {
   console.log(`  $ ${cmd} ${args.join(' ')}`);
 }
 
-const ALLOWED_EVENT_TYPES = new Set([
-  'status', 'thinking', 'text', 'tool_call', 'tool_result', 'final', 'error',
-  'subagent_started', 'subagent_finished',
-]);
-
 const cfg = readConfig(parseArgv(process.argv.slice(2)), process.env);
 const dryRun = cfg.mode !== 'run';
 
@@ -742,8 +737,8 @@ step('replay-assert', '回放断言：sessionId 一致、seq 连续无洞、回�
   };
 });
 
-// 08 第二轮续接（I26 判据 3：history 计数后者 > 前者）
-step('08-round-2-resume', '同一会话续接第二轮，断言 history 计数递增（后者 > 前者）', async () => {
+// 08 第二轮续接（B30-I43：history 计数严格 = 第一轮 + 2；不再断言回带第一轮标记词）
+step('08-round-2-resume', '同一会话续接第二轮，断言 history 计数 = 第一轮 + 2', async () => {
   const out = path.join(cfg.workDir, 'round2.json');
   const args = driverArgs('resume', ['--session-id', ctx.sessionId || '<session-id>', '--message', ROUND2_MESSAGE, '--out', out]);
   if (dryRun) {
@@ -770,34 +765,45 @@ step('08-round-2-resume', '同一会话续接第二轮，断言 history 计数�
   if (!summary) return { status: 'FAIL', detail: 'driver 输出解析不到汇总 JSON' };
   ctx.round2 = summary;
 
-  // history 计数：优先 driver 汇总；汇总缺失时回读落盘的轮次 JSON。
+  // history 计数：第一轮取 driver 汇总；汇总缺失时回读落盘的轮次 JSON。
   const round1File = readSummaryJson(path.join(cfg.workDir, 'round1.json'));
   const round2File = readSummaryJson(out);
   const history1 = ctx.round1?.historyCount ?? historyCountFromSummary(round1File);
-  const history2 = summary.historyCount ?? historyCountFromSummary(round2File);
+
+  // B30-I43：第二轮 history 计数从本轮 finalText 正则取 `history=<n>`；
+  // 取不到（finalText 无 history 标记）报独立码 HISTORY_MARKER_UNPARSEABLE，
+  // 与「取到了但没涨到 +2」的 HISTORY_NOT_INCREMENTED 分开，不混报。
+  const history2Text = String(summary.finalText || round2File?.finalText || '');
+  const history2 = parseHistoryCount(history2Text);
 
   const problems = [];
   if (history1 === null || history1 === undefined) {
     problems.push({ code: CHECK_CODE.HISTORY_MISSING, message: '第一轮取不到 history=<n> 计数（回声帧未带 history 标记）' });
   }
-  if (history2 === null || history2 === undefined) {
-    problems.push({ code: CHECK_CODE.HISTORY_MISSING, message: '第二轮取不到 history=<n> 计数（回声帧未带 history 标记）' });
+  if (history2 === null) {
+    problems.push({ code: CHECK_CODE.HISTORY_MARKER_UNPARSEABLE, message: '第二轮 finalText 解析不到 history=<n> 计数（回声帧未带 history 标记）' });
   }
-  if (problems.length === 0 && !(Number(history2) > Number(history1))) {
+  if (problems.length === 0 && Number(history2) !== Number(history1) + 2) {
     problems.push({
       code: CHECK_CODE.HISTORY_NOT_INCREMENTED,
-      message: `history 未递增：round1=${history1} round2=${history2}（要求后者 > 前者）`,
+      message: `history 未按 +2 递增：round1=${history1} round2=${history2}（要求 history2 === history1 + 2）`,
     });
   }
-  const continued = String(summary.finalText || '').includes(MARKER);
-  if (!continued) problems.push({ code: 'MARKER_MISSING', message: '第二轮回复未回带第一轮标记词，上下文未延续' });
+
+  // B30-I43：已删除「第二轮回复回带第一轮标记词」判据（原 MARKER_MISSING）。
+  // 依据：`packages/engine-bridge/driver/llm-echo.mjs:41-51,76` 按契约只回声最后一条
+  // 真实 user 输入（`lastRealUserInput` 尾向前取最后一条 role=user 且非 `<system-reminder>`），
+  // 第二轮回复文本只回带第二轮 user 消息本身，**永远不可能**含第一轮下发的标记词；
+  // 用标记词回带判上下文延续，在回声契约下必然 FAIL，属判据选错证据，不是续接失败。
+  // 上下文延续改由 history 计数严格 +2 佐证：第二轮 messages = 第一轮 messages +
+  // 第一轮 assistant 回复 + 第二轮 user 消息，消息总数恰好多 2。
 
   if (problems.length > 0) {
     return { status: 'FAIL', code: problems[0].code, detail: problems.map((p) => p.message).join('；') };
   }
   return {
     status: 'PASS',
-    detail: `history1=${history1} history2=${history2}（后者 > 前者）；第二轮回带标记词，上下文延续成立`,
+    detail: `history1=${history1} history2=${history2}（history2 === history1 + 2）；续接上下文由 history 计数 +2 佐证`,
   };
 });
 

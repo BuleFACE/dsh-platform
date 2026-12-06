@@ -151,7 +151,7 @@ node scripts/b30/e2e/e2e-run.mjs --run
 | `07-round-1` | driver 退出码 0 且汇总 JSON 可解析；事件数 > 0、类型全在白名单；出现收尾事件（`final` / `stream.done` / `turn/end`）；桥容器 `/tmp/dsh-patches/*.yml` 至少列出一份产物；桥日志命中 `预设解析命中 via=agent` / `via=direct` / `mount=skipped reason=platform-id`。**mount 成功不再是判据**（I42：平台标识跳过引擎 mount、只走 patch 渲染），桥返回的 mount 状态文本只在 detail 如实带出，不参与判定 | 无可用 Python 解释器 → `NO_PYTHON`；driver 非零退出 / 汇总 JSON 不可解析；无事件 / 未知事件类型 / 缺收尾事件；产物目录列不出 yml → `DUMP_PATCH_DIR_MISSING`；桥日志未命中预设链路 → `BRIDGE_PRESET_LOG_MISSING` | — |
 | `event-stream`（I26′） | `DSH_SESSIONS` 流内可取到本会话事件（回放事件数 > 0，且至少一条 `sessionId` 与 07 一致） | 流内取不到本会话事件 / 404 / 空流 → `EVENT_STREAM_EMPTY`；无会话 ID 同样判 FAIL，不降级 SKIP | — |
 | `replay-assert`（I26′） | 末条 `sessionId` 一致；业务 `sequence` 从 0 连续无洞；回放含本轮收尾标记（`run.finished` / `turn/end` / `status.phase=turn_end` / `step.finished:phase=final` / legacy `final`） | `SESSION_MISMATCH` 归属不一致；`SESSION_SEQ_GAP` seq 断洞；`TURN_END_MISSING` 看不到收尾；`EVENT_STREAM_EMPTY` 回放为空 | — |
-| `08-round-2-resume` | 打印两轮 `history` 计数且后者 > 前者；第二轮回带第一轮标记词 | `HISTORY_MISSING` 某轮取不到 `history=<n>`；`HISTORY_NOT_INCREMENTED` 未递增；`MARKER_MISSING` 未回带标记词 | 第一轮无 sessionId |
+| `08-round-2-resume` | 打印两轮 `history` 计数，且第二轮**严格等于第一轮 + 2**（B30-I43：第二轮 messages = 第一轮 messages + 第一轮 assistant 回复 + 第二轮 user 消息）。**不再断言第二轮回带第一轮标记词**——回声 provider 按契约只回声最后一条真实 user 输入，该判据必然 FAIL，属证据选错 | `HISTORY_MISSING` 第一轮取不到 `history=<n>`；`HISTORY_MARKER_UNPARSEABLE` 第二轮 `finalText` 取不到计数；`HISTORY_NOT_INCREMENTED` 两轮都有计数但未按 +2 | 第一轮无 sessionId |
 | `dump-selfcheck`（I26） | 渲染产物喂闭包 `--dump-config`，四标记全部命中并逐条打印命中行 | 产物目录 / 文件不存在或投递失败 → `DUMP_PATCH_DIR_MISSING`；任一标记缺失 → `DUMP_MARK_MISSING:<标记名>`（不是 SKIP、不是 warn）；无 docker / 闭包路径 → `DUMP_CHECK_UNAVAILABLE` | — |
 
 ### 4.4 退出码
@@ -189,9 +189,9 @@ node scripts/b30/e2e/e2e-run.mjs --run
 | `SESSION_MISMATCH` | 回放事件会话归属与 07 会话不一致，或末条 sessionId 不符 | `replay-assert` |
 | `SESSION_SEQ_GAP` | 业务 `sequence` 断洞（非从 0 连续） | `replay-assert` |
 | `TURN_END_MISSING` | 回放事件中看不到本轮收尾标记 | `replay-assert` |
-| `HISTORY_MISSING` | 某一轮回声帧取不到 `history=<n>` 计数 | `08-round-2-resume` |
-| `HISTORY_NOT_INCREMENTED` | `history` 计数未递增（后者必须 > 前者） | `08-round-2-resume` |
-| `MARKER_MISSING` | 第二轮回复未回带第一轮标记词，上下文未延续 | `08-round-2-resume` |
+| `HISTORY_MISSING` | 第一轮回声帧取不到 `history=<n>` 计数 | `08-round-2-resume` |
+| `HISTORY_MARKER_UNPARSEABLE` | 第二轮 `finalText` 解析不到 `history=<n>` 计数（B30-I43 新增，与「取到了但没涨到 +2」分开报） | `08-round-2-resume` |
+| `HISTORY_NOT_INCREMENTED` | 两轮都取到计数，但 `history2 !== history1 + 2`（B30-I43 收紧为严格 +2） | `08-round-2-resume` |
 | `NO_PYTHON` | 07 / 08 探测不到可用 Python 解释器（`DSH_PYTHON` → `python3` → `python` 均不可用）；detail 列出探测过的候选 | `07-round-1` / `08-round-2-resume` |
 | `BRIDGE_PRESET_LOG_MISSING` | 桥日志未命中预设链路（`via=agent` / `via=direct` / `mount=skipped reason=platform-id` 均未见），或桥日志不可取 | `07-round-1` |
 | `DUMP_CHECK_UNAVAILABLE` | 执行手段不可用：本机无 docker 且未配置本地闭包路径，dump 自检无法起闭包（区别于产物目录缺失） | `dump-selfcheck` |
