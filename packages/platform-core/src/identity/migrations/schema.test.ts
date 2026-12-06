@@ -140,15 +140,17 @@ describe('003 管家业务键结构（B30-I45a）', () => {
     expect(AGENT_BUTLER_KEY_DDL).toContain("CHECK (agent_kind IN ('member','butler'))");
   });
 
-  it('部分唯一索引：同组织同 kind 只许一条非 retired', () => {
-    expect(AGENT_BUTLER_KEY_DDL).toContain('uq_agent_identity_org_kind');
-    expect(AGENT_BUTLER_KEY_DDL).toContain('ON agent_identity (org_id, agent_kind)');
-    expect(AGENT_BUTLER_KEY_DDL).toContain("WHERE status <> 'retired'");
+  it('部分唯一索引：只锁管家单例（member 可多实例，不进唯一键）', () => {
+    expect(AGENT_BUTLER_KEY_DDL).toContain('uq_agent_identity_org_butler');
+    expect(AGENT_BUTLER_KEY_DDL).toContain('ON agent_identity (org_id)');
+    expect(AGENT_BUTLER_KEY_DDL).toContain("WHERE agent_kind = 'butler' AND status <> 'retired'");
+    // I48：member 侧不许进唯一键（B30 真机：org 内 10 个 member 撞 (org_id, agent_kind) 全量唯一）
+    expect(AGENT_BUTLER_KEY_DDL).not.toContain('ON agent_identity (org_id, agent_kind)');
   });
 
   it('回滚先撤索引再撤列（列不存在时空转）', () => {
     const down = normalize(AGENT_BUTLER_KEY_DDL_DOWN);
-    const idx = down.indexOf('DROP INDEX IF EXISTS uq_agent_identity_org_kind');
+    const idx = down.indexOf('DROP INDEX IF EXISTS uq_agent_identity_org_butler');
     const col = down.indexOf('DROP COLUMN IF EXISTS agent_kind');
     expect(idx).toBeGreaterThan(-1);
     expect(col).toBeGreaterThan(idx);

@@ -92,29 +92,29 @@ ALTER TABLE agent_identity DROP COLUMN IF EXISTS preset_id;
 `;
 
 /**
- * 003（B30-I45a）增量：`agent_identity` 增 `agent_kind` 列 + 管家部分唯一索引。与 `003_butler_agent_key.up.sql`
+ * 003（B30-I45a/I48）增量：`agent_identity` 增 `agent_kind` 列 + 管家部分唯一索引（只锁 butler 单例，member 可多实例）。与 `003_butler_agent_key.up.sql`
  * 逐字一致；同组织内一种 kind 只许一条非 retired agent，并发 ensure 撞 23505 后重读既有行。
  */
-export const AGENT_BUTLER_KEY_DDL = `-- B30-I45a · agent ↔ butler 业务键增量：agent_identity 增 agent_kind 列 + 管家部分唯一索引（幂等）。
+export const AGENT_BUTLER_KEY_DDL = `-- B30-I45a/I48 · agent ↔ butler 业务键增量：agent_identity 增 agent_kind 列 + 管家部分唯一索引（幂等）。
 -- 权威 DDL 同步位：packages/platform-core/src/identity/migrations/schema.ts
 --   AGENT_BUTLER_KEY_DDL（本增量）。
--- 口径：agent_kind 缺省 'member'；管家 agent 写 'butler'；同一组织内一种 kind 只许一条非 retired agent，
--- 并发两路 ensure 由部分唯一索引兜底（撞 23505 后重读既有行）。retired 终态不占唯一键，便于退役后重建。
+-- 口径：agent_kind 缺省 'member'（组织内成员 agent 不唯一，可多条）；管家 agent 写 'butler'，
+-- **同一组织内只许一条非 retired 管家**，并发两路 ensure 由部分唯一索引兜底（撞 23505 后重读既有行）。
+-- 索引只覆盖 agent_kind='butler'：member 侧无唯一约束（B30 真机实证：org 内多名 member agent 属正常形态，
+-- 早期的 (org_id, agent_kind) 组合唯一键在既有数据上直接建不起来）。retired 终态不占唯一键，便于退役后重建。
 
 ALTER TABLE agent_identity
   ADD COLUMN IF NOT EXISTS agent_kind TEXT NOT NULL DEFAULT 'member'
   CHECK (agent_kind IN ('member','butler'));
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_identity_org_kind
-  ON agent_identity (org_id, agent_kind)
-  WHERE status <> 'retired';
-`;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_identity_org_butler
+  ON agent_identity (org_id)
+  WHERE agent_kind = 'butler' AND status <> 'retired';`;
 
 /** 003 回滚：撤下管家业务键索引与列。与 `003_butler_agent_key.down.sql` 逐字一致（不存在时空转）。 */
-export const AGENT_BUTLER_KEY_DDL_DOWN = `-- B30-I45a 回滚：撤下管家业务键索引与列（不存在时空转，幂等）。
-DROP INDEX IF EXISTS uq_agent_identity_org_kind;
-ALTER TABLE agent_identity DROP COLUMN IF EXISTS agent_kind;
-`;
+export const AGENT_BUTLER_KEY_DDL_DOWN = `-- B30-I45a/I48 回滚：撤下管家业务键索引与列（不存在时空转，幂等）。
+DROP INDEX IF EXISTS uq_agent_identity_org_butler;
+ALTER TABLE agent_identity DROP COLUMN IF EXISTS agent_kind;`;
 
 /** 001 文件头（注释块，随 up.sql 一起入库，便于直读文件的人看到口径）。 */
 const IDENTITY_HEADER = `-- B29-I09 · identity 三表 DDL（v2 §4.1）：agent_identity / agent_credential / revocation_epoch。
