@@ -30,6 +30,7 @@ import { RunSupervisor, RunSupervisorError, type RunState } from './run-supervis
 import { PresetSourceError } from './preset-resolver-http.js';
 import { VCS_FAILED, VcsError } from '@dsh/shared';
 import { checkoutWorkspace, type CheckoutOutcome } from './workspace-checkout.js';
+import { checkinWorkspace } from './workspace-checkin.js';
 import { compactCanonicalPayload } from './canonical-payload.js';
 import {
   SdkHostError,
@@ -685,12 +686,40 @@ export class EngineRunner {
     }
   }
 
-  /** turn 自然结束/异常收尾后异步触发归档与产物上传；不阻塞响应，失败只记日志。 */
-  private triggerAfterTurn(record: SessionRecord): void {
-    if (!this.archivist) return;
-    void this.archivist.afterTurn(record.sessionId, record.cwd).catch((error: unknown) => {
-      console.warn(`[bridge] afterTurn 归档钩子异常 ${record.sessionId}: ${error instanceof Error ? error.message : String(error)}`);
-    });
+  /**
+   * turn 自然结束/异常收尾后的异步收尾管线；不阻塞响应，失败只记日志。
+   * 顺序（B31-I08，先 git 后 archive）：先跑轮末 checkin 把 `outputs/` 推回真相源；
+   * checkin 内部兜底，失败只置 `pending`、不改本轮 outcome；git 收口（成功或失败）后
+   * 再走既有 archive 路径，git 失败不阻塞归档与产物上传。
+   */
+  private triggerAfterTurn(record: SessionRecord, turn?: ActiveTurn): void {
+    void this.runAfterTurnPipeline(record, turn);
+  }
+
+  private async runAfterTurnPipeline(record: SessionRecord, turn?: ActiveTurn): Promise<void> {
+    // 先 git：checkin 失败收敛为 pending 结果，不向上抛；日志/错误串经模块内 redact 脱敏。
+    try {
+      const checkin = await checkinWorkspace({
+        cwd: record.cwd,
+        sessionId: record.sessionId,
+        turnId: turn?.turnId,
+      });
+      if (checkin.state === 'pending') {
+        console.warn(
+          `[bridge] checkin 未推回（pending）session=${record.sessionId} ` +
+            `code=${checkin.errorCode ?? 'VCS_FAILED'} ${checkin.message ?? ''}`,
+        );
+      }
+    } catch (error) {
+      console.warn(`[bridge] checkin 异常 ${record.sessionId}: ${errorMessage(error)}`);
+    }
+
+    // 后 archive：无论 git 是否推回，既有归档基线 / 增量产物上传路径照常执行。
+    if (this.archivist !== null) {
+      await this.archivist.afterTurn(record.sessionId, record.cwd).catch((error: unknown) => {
+        console.warn(`[bridge] afterTurn 归档钩子异常 ${record.sessionId}: ${errorMessage(error)}`);
+      });
+    }
   }
 
   /**
@@ -1885,7 +1914,7 @@ export class EngineRunner {
           }
         }
       }
-      if (record !== undefined && runAfterTurn) this.triggerAfterTurn(record);
+      if (record !== undefined && runAfterTurn) this.triggerAfterTurn(record, turn);
     }).finally(() => {
       // canonical 落库可能失败，也必须释放 run -> turn 映射与活动登记。
       this.turnsByRun.delete(turn.runId);
