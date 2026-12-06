@@ -1,0 +1,53 @@
+# B31-I03 · 测试机 Gitea（B31 配置仓 / 项目仓后端）
+#
+# 口径（docs/issues/B31.md I03）：
+#   - 独立 compose 项目 `dsh-gitea`：项目名 / 默认网络 / 数据目录均与 `dsh-b30` 完全隔离；
+#     不接 `b30-pg` / `dsh-postgres`，不挂 dsh-b30 任何卷，不加入 dsh-net。
+#   - 单服务 + 内嵌 SQLite（GITEA__database__DB_TYPE=sqlite3）；外部 PG / 备份 / TLS 等
+#     生产形态另立 issue，不在本条。
+#   - LFS 显式开启：GITEA__server__LFS_START_SERVER=true。该开关默认 false，无仓库级
+#     开关，全平台一刀切。
+#   - 管理员账号 / 口令只从 VM 上 `~/.dsh-secrets/gitea.env` 读（env_file；不入库、不打印明文）。
+#   - 数据卷落宿主 `/home/raticat/dsh-gitea/data`；端口 HTTP `3300:3000`、SSH `2222:22`
+#     （避开既占的 3000 / 3001 / 222）。
+#
+# 前置：起栈前先 `df -h /`（根盘可用 <21G 即 kubelet 驱逐线，先清理再拉镜像）。
+# 起栈：  cd /home/raticat/dsh-gitea && docker compose up -d
+# 停栈：  docker compose down        # 禁止 `down -v`（/data 绑定卷内数据保留）
+
+name: dsh-gitea
+
+services:
+  gitea:
+    image: ${GITEA_IMAGE:-gitea/gitea:1.24.1}
+    container_name: dsh-gitea
+    restart: unless-stopped
+    env_file:
+      # 管理员账号 / 口令（GITEA_ADMIN_USER / GITEA_ADMIN_PASSWORD / GITEA_ADMIN_EMAIL）：
+      # VM 本机文件，权限 600；不进仓库、不回显明文。官方镜像不据此 env 自动建号，
+      # 管理员初始化一次性命令见同目录 README.md「管理员初始化」。
+      - /home/raticat/.dsh-secrets/gitea.env
+    environment:
+      # 数据库：内嵌 SQLite，不接任何外部 PostgreSQL
+      GITEA__database__DB_TYPE: "sqlite3"
+      # LFS 服务端显式开启（默认 false；无仓库级开关，全平台一刀切）
+      GITEA__server__LFS_START_SERVER: "true"
+      # 对外访问地址（测试 VM 局域网口径）
+      GITEA__server__ROOT_URL: "http://192.168.66.10:3300/"
+      GITEA__server__DOMAIN: "192.168.66.10"
+      GITEA__server__SSH_DOMAIN: "192.168.66.10"
+      # 容器内 sshd 监听 22，宿主映射 2222:22；克隆 URL 对外公布的 SSH 端口为 2222
+      GITEA__server__SSH_PORT: "2222"
+      # 跳过 Web 安装向导；配置由本文件 env 注入
+      GITEA__security__INSTALL_LOCK: "true"
+    ports:
+      - "3300:3000"
+      - "2222:22"
+    volumes:
+      - /home/raticat/dsh-gitea/data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/v1/version"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
