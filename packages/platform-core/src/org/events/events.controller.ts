@@ -258,12 +258,31 @@ async function readBody(req: IncomingMessage, limit: number): Promise<string | n
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/**
+ * 取请求体（B30-I40 真机修复，与 I17 `readMountBody` 同一把尺子）。
+ *
+ * Nest/Express 的 `express.json()` 先于本中间件把请求流读完、结果填进 `req.body`；
+ * 薄壳再 `for await (const chunk of req)` 读到的是空串 → `parsed={}` → `org_id` 落空，
+ * `application/json` 恒 400（`text/plain` 不经 json parser、走读流路径所以正常——真机同令牌同 body
+ * 换 content-type 复现过）。
+ *
+ * 口径：`req.body` 已解析就直接用——对象 `JSON.stringify`、字符串原样；`undefined` 才读原始流。
+ * 超限判定两条路径都在**归一后的字符串**字节数上做（> limit → `null` → 既有 400 信封），
+ * 读流阶段的早期中断兜不住 `req.body` 路径。不改 body-parser 挂载，不引第二套解析器。
+ */
+async function readEventsBody(req: IncomingMessage, limit: number): Promise<string | null> {
+  const parsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (parsed === undefined) return readBody(req, limit);
+  const text = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+  return Buffer.byteLength(text, 'utf8') > limit ? null : text;
+}
+
 export function createEventsNodeHandler(
   controller: EventsController,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     void (async () => {
-      const body = await readBody(req, controller.maxBodyBytes);
+      const body = await readEventsBody(req, controller.maxBodyBytes);
       if (body === null) {
         const error = eventsError(400, 'INVALID_ARGUMENT', `body 超过上限 ${controller.maxBodyBytes} 字节`);
         res.statusCode = error.status;
