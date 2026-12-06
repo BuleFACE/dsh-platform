@@ -1,5 +1,6 @@
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -113,6 +114,7 @@ function createFakeSpawn(configs: FakeConfig[] = []): { spawn: GitSpawn; calls: 
       if (config.hold) return;
       if (config.fixtures !== undefined) {
         const target = args[args.length - 1] as string;
+        mkdirSync(target, { recursive: true });
         for (const [file, content] of Object.entries(config.fixtures)) {
           writeFileSync(join(target, file), content);
         }
