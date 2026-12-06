@@ -50,6 +50,10 @@ import {
   parseHistoryCount,
   historyCountFromSummary,
   analyzeReplay,
+  resolveAgentSuffix,
+  resolveAgentName,
+  pickAgentByName,
+  classifyDumpStage,
 } from './selfcheck-lib.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -106,7 +110,11 @@ function readConfig(opts, env) {
     composeProject: opts['compose-project'] || env.DSH_COMPOSE_PROJECT || 'dsh-b30',
     composeSkip: truthy(env.DSH_COMPOSE_SKIP),
     org: opts.org || env.DSH_ORG || 'org-a',
-    agentName: opts['agent-name'] || env.DSH_AGENT_NAME || 'e2e-agent',
+    // B30-I35：`DSH_AGENT_NAME` / `--agent-name` 全量覆盖；缺省名按 `e2e-agent-b30-<suffix>` 组装，
+    // suffix 解析顺序见 `resolveAgentSuffix`（显式 → IMAGE_TAG 前 7 位 → HEAD 短 sha → local）。
+    agentNameOverride: opts['agent-name'] || env.DSH_AGENT_NAME || '',
+    agentSuffix: env.DSH_AGENT_SUFFIX || '',
+    imageTag: env.IMAGE_TAG || '',
     fromTemplate: opts.from || env.DSH_AGENT_FROM || 'tool-assisted',
     pluginName: opts['plugin-name'] || env.DSH_PLUGIN_NAME || 'mcp-kb',
     pluginPackage: opts['plugin-package'] || env.DSH_PLUGIN_PACKAGE || '@deepseek-ai/dsh-mcp-client',
@@ -180,6 +188,30 @@ async function httpGet(url, timeoutMs, headers) {
   }
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 有界轮询健康端点：`intervalMs` 间隔、`timeoutMs` 上限；超时仍按 FAIL 收口（判据不放宽，
+ * 只是把「重启后探一次」改成「轮询到 200 或 30s 上限」）。
+ * @param {string} url
+ * @param {{ intervalMs?: number, timeoutMs?: number, perRequestTimeoutMs?: number }} opts
+ */
+async function pollHealth(url, { intervalMs = 200, timeoutMs = 30000, perRequestTimeoutMs } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let last = { ok: false, status: 0, body: '' };
+  let attempts = 0;
+  do {
+    last = await httpGet(url, perRequestTimeoutMs);
+    attempts += 1;
+    if (last.ok) return { ok: true, status: last.status, attempts };
+    if (Date.now() + intervalMs >= deadline) break;
+    await sleep(intervalMs);
+  } while (Date.now() < deadline);
+  return { ok: false, status: last.status, attempts };
+}
+
 function extractJson(text) {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -211,6 +243,19 @@ const ALLOWED_EVENT_TYPES = new Set([
 
 const cfg = readConfig(parseArgv(process.argv.slice(2)), process.env);
 const dryRun = cfg.mode !== 'run';
+
+/** 探测仓内 HEAD 短 sha（前 7 位）；无 `.git` / git 不可用时返回空串，suffix 回落 `local`。 */
+function detectHeadShortSha() {
+  const gitDir = path.join(HERE, '..', '..', '..', '.git');
+  if (!existsSync(gitDir)) return '';
+  const probe = sh('git', ['rev-parse', '--short=7', 'HEAD']);
+  return probe.code === 0 ? probe.stdout.trim() : '';
+}
+
+// dry-run 不拉起任何子进程：此模式下不取 git sha，suffix 按 env / local 解析。
+const headSha = dryRun ? '' : detectHeadShortSha();
+cfg.agentSuffixResolved = resolveAgentSuffix({ suffix: cfg.agentSuffix, imageTag: cfg.imageTag, headSha });
+cfg.agentName = resolveAgentName({ override: cfg.agentNameOverride, prefix: 'e2e-agent-b30', suffix: cfg.agentSuffixResolved });
 
 // ───────────────────────────── 步骤登记 ─────────────────────────────
 
@@ -291,15 +336,32 @@ step('02b-login', '`dsh login`：服务凭据换平台令牌落本地', async ()
   return { status: 'PASS', detail: `已落平台令牌（client=${cfg.clientId}；scope=${cfg.scope}）` };
 });
 
-// 03 建服务账号 / 预设
-step('03-agent-create', '`dsh agent create` 建服务账号（绑定模板预设）', async () => {
-  const args = [...cfg.cliArgs, 'agent', 'create', '--name', cfg.agentName, '--org', cfg.org,
+// 03 建服务账号 / 预设（B30-I35 幂等：先按同名探测，存在复用 agentId，不存在才创建）
+step('03-agent-create', '建服务账号：同名复用（AGENT_REUSED），否则创建（AGENT_CREATED）', async () => {
+  // 平台契约（`agents.controller.ts` `parseAgentListQuery`）只认 `orgId` / `status` / `limit` / `cursor`，
+  // **不支持 `?name=`**；故按 `orgId` 取回列表后在内存按 `name` 精确匹配，不臆造查询参数。
+  const lsArgs = [...cfg.cliArgs, 'agent', 'ls', '--org', cfg.org, '--json', '--base-url', cfg.baseUrl];
+  const createArgs = [...cfg.cliArgs, 'agent', 'create', '--name', cfg.agentName, '--org', cfg.org,
     '--from', cfg.fromTemplate, '--json', '--base-url', cfg.baseUrl];
   if (dryRun) {
-    printPlan(cfg.cliBin, args);
-    return { status: 'PLANNED', detail: 'dry-run：不调用平台' };
+    printPlan(cfg.cliBin, lsArgs);
+    printPlan(cfg.cliBin, createArgs);
+    return { status: 'PLANNED', detail: `dry-run：先 ls 同名探测，存在复用、不存在创建；agentName=${cfg.agentName} suffix=${cfg.agentSuffixResolved}` };
   }
-  const run = sh(cfg.cliBin, args);
+  const ls = sh(cfg.cliBin, lsArgs);
+  if (ls.code !== 0) {
+    return { status: 'FAIL', detail: `agent ls 同名探测退出码 ${ls.code}；${ls.stderr.trim().slice(-300)}` };
+  }
+  const listPayload = extractJson(ls.stdout);
+  const existing = pickAgentByName(listPayload?.items, cfg.agentName);
+  if (existing) {
+    ctx.agentId = existing.agentId;
+    if (!ctx.agentId) {
+      return { status: 'FAIL', detail: '同名复用命中条目，但响应里没有 agentId' };
+    }
+    return { status: 'PASS', detail: `AGENT_REUSED=${ctx.agentId}；name=${cfg.agentName} 已存在，跳过创建（presetId 待 03b 详情回读）` };
+  }
+  const run = sh(cfg.cliBin, createArgs);
   if (run.code !== 0) {
     return { status: 'FAIL', detail: `agent create 退出码 ${run.code}；${run.stderr.trim().slice(-300)}` };
   }
@@ -310,7 +372,7 @@ step('03-agent-create', '`dsh agent create` 建服务账号（绑定模板预设
   if (!ctx.agentId) {
     return { status: 'FAIL', detail: '创建响应里没有 agentId' };
   }
-  return { status: 'PASS', detail: `agentId=${ctx.agentId}；presetId 待 03b 详情回读` };
+  return { status: 'PASS', detail: `AGENT_CREATED=${ctx.agentId}；presetId 待 03b 详情回读` };
 });
 
 // 03b 读回 agent 详情：GET /v1/agents/:agentId，断言详情回带绑定预设且 agentId 一致（B30-I19）
@@ -389,22 +451,30 @@ step('05-restart-pool', 'restart-required：按池键重启常驻进程（非热
     return { status: 'SKIP', detail: 'compose 编排已跳过；进程重启在既有栈内由桥 restarter 口径承担，外部脚本不重复操作' };
   }
   const composeArgs = ['compose', '-f', cfg.composeFile, '-p', cfg.composeProject];
+  // B30-I35：重启后有界轮询 /healthz（200ms 间隔、30s 上限）；真机实测 restart→200 约 778ms，
+  // 单次必竞态。超时仍 FAIL（判据不放宽），只把「探一次」改成「轮询到 200 或上限」。
+  const HEALTH_POLL_INTERVAL_MS = 200;
+  const HEALTH_POLL_TIMEOUT_MS = 30000;
   if (dryRun) {
     printPlan('docker', [...composeArgs, 'restart', 'engine-bridge']);
-    printPlan('curl', ['-fsS', `${cfg.bridgeUrl}/healthz`]);
+    printPlan('curl', [`-fsS --retry-connrefused --retry 150 --retry-delay 0 ${cfg.bridgeUrl}/healthz（脚本内 200ms 间隔 / 30s 上限轮询）`]);
     return { status: 'PLANNED', detail: 'dry-run：不重启进程' };
   }
   const restart = sh('docker', [...composeArgs, 'restart', 'engine-bridge']);
   if (restart.code !== 0) {
     return { status: 'FAIL', detail: `bridge 重启退出码 ${restart.code}；${restart.stderr.trim().slice(-300)}` };
   }
-  const health = await httpGet(`${cfg.bridgeUrl}/healthz`, cfg.timeoutMs);
+  const health = await pollHealth(`${cfg.bridgeUrl}/healthz`, {
+    intervalMs: HEALTH_POLL_INTERVAL_MS,
+    timeoutMs: HEALTH_POLL_TIMEOUT_MS,
+    perRequestTimeoutMs: cfg.timeoutMs,
+  });
   if (!health.ok) {
-    return { status: 'FAIL', detail: `重启后 bridge 健康探测非 200：${health.status}` };
+    return { status: 'FAIL', detail: `重启后 bridge 健康探测 30s 上限内非 200：最后状态码 ${health.status}（共探测 ${health.attempts} 次）` };
   }
   return {
     status: 'PASS',
-    detail: 'bridge 已重启；池键 (profile, modelRoute) 常驻进程下次 acquire 冷启动读新 patch。'
+    detail: `bridge 已重启；轮询 ${health.attempts} 次后 /healthz 200（间隔 ${HEALTH_POLL_INTERVAL_MS}ms / 上限 ${HEALTH_POLL_TIMEOUT_MS}ms）。池键 (profile, modelRoute) 常驻进程下次 acquire 冷启动读新 patch。`
       + ' 进程内 restarter 回执 restarted/not-in-pool 属桥内部观测面，外部脚本不可见；not-in-pool 不旁路拉起（I10 口径）。',
   };
 });
@@ -636,6 +706,9 @@ function dockerAvailable() {
 async function resolvePatchProduct() {
   // 1) 显式指定的产物文件（本机路径）。
   if (cfg.patchFile) {
+    if (!existsSync(cfg.patchFile)) {
+      return { source: 'patch-file', missingDir: cfg.patchFile, text: '', hostPath: '', containerPath: '' };
+    }
     const text = readFileSync(cfg.patchFile, 'utf8');
     const containerPath = `/tmp/dsh-e2e/${path.basename(cfg.patchFile)}`;
     return { source: 'patch-file', text, hostPath: cfg.patchFile, containerPath };
@@ -645,11 +718,12 @@ async function resolvePatchProduct() {
     const list = sh('docker', ['exec', cfg.bridgeContainer, 'sh', '-c',
       "ls -t /tmp/dsh-patches/*.yml 2>/dev/null | head -1"]);
     const containerPath = list.stdout.trim().split(/\r?\n/)[0] || '';
-    if (containerPath) {
-      const cat = sh('docker', ['exec', cfg.bridgeContainer, 'cat', containerPath]);
-      if (cat.code === 0) {
-        return { source: 'bridge-patch-dir', text: cat.stdout, hostPath: '', containerPath };
-      }
+    if (!containerPath) {
+      return { source: 'bridge-patch-dir', missingDir: '/tmp/dsh-patches', text: '', hostPath: '', containerPath: '' };
+    }
+    const cat = sh('docker', ['exec', cfg.bridgeContainer, 'cat', containerPath]);
+    if (cat.code === 0) {
+      return { source: 'bridge-patch-dir', text: cat.stdout, hostPath: '', containerPath };
     }
   }
   // 3) 兜底：按 I25 形状合成（仅验证 dump 自检机制；不冒充真机渲染结果）。
@@ -676,22 +750,23 @@ function markBrokenVariant(text, missingMark) {
 
 /** 在桥容器内跑闭包 `--dump-config`；返回 dump 输出与调用形态。 */
 function runDumpConfig(product) {
-  if (dockerAvailable()) {
-    // 宿主侧产物先拷进容器；桥侧目录产物已在容器内。
-    if (product.hostPath) {
-      const cp = sh('docker', ['cp', product.hostPath, `${cfg.bridgeContainer}:${product.containerPath}`]);
-      if (cp.code !== 0) {
-        return { invoked: 'unavailable', code: cp.code, stdout: '', stderr: `docker cp 失败：${cp.stderr.trim().slice(-200)}` };
-      }
-    }
-    const inner = [
-      `DSH_HOME=${cfg.dumpHome}`, 'node', '/app/runtime/dsh/lib/bin.js',
-      '--profile', 'sdk', '--patch', product.containerPath, '--dump-config',
-    ].join(' ');
-    const run = sh('docker', ['exec', cfg.bridgeContainer, 'sh', '-c', inner]);
-    return { invoked: 'docker-exec', code: run.code, stdout: run.stdout, stderr: run.stderr };
+  if (!dockerAvailable()) {
+    return { invoked: 'unavailable', code: 1, stdout: '', stderr: '本机无 docker，且未配置本地闭包路径；dump 自检只能在真机栈内跑' };
   }
-  return { invoked: 'unavailable', code: 1, stdout: '', stderr: '本机无 docker，且未配置本地闭包路径；dump 自检只能在真机栈内跑' };
+  // 宿主侧产物先拷进容器；桥侧目录产物已在容器内。cp 失败单独归类为「产物投递目录缺失」，
+  // 不与「执行手段不可用」混报（B30-I35 失败码拆分）。
+  if (product.hostPath) {
+    const cp = sh('docker', ['cp', product.hostPath, `${cfg.bridgeContainer}:${product.containerPath}`]);
+    if (cp.code !== 0) {
+      return { invoked: 'cp-failed', code: cp.code, stdout: '', stderr: `docker cp 失败：${cp.stderr.trim().slice(-200)}` };
+    }
+  }
+  const inner = [
+    `DSH_HOME=${cfg.dumpHome}`, 'node', '/app/runtime/dsh/lib/bin.js',
+    '--profile', 'sdk', '--patch', product.containerPath, '--dump-config',
+  ].join(' ');
+  const run = sh('docker', ['exec', cfg.bridgeContainer, 'sh', '-c', inner]);
+  return { invoked: 'docker-exec', code: run.code, stdout: run.stdout, stderr: run.stderr };
 }
 
 step('dump-selfcheck', 'dump-config 四标记自检：渲染产物喂闭包 dump，grep 四标记（缺一即 FAIL）', async () => {
@@ -701,6 +776,14 @@ step('dump-selfcheck', 'dump-config 四标记自检：渲染产物喂闭包 dump
     return { status: 'PLANNED', detail: 'dry-run：不跑闭包 dump' };
   }
   const product = await resolvePatchProduct();
+  // 产物目录 / 文件不存在：独立码 `DUMP_PATCH_DIR_MISSING`，不与「目录在但缺标记」混报。
+  if (product.missingDir) {
+    return {
+      status: 'FAIL',
+      code: CHECK_CODE.DUMP_PATCH_DIR_MISSING,
+      detail: `产物目录 / 文件不存在：${product.missingDir}（source=${product.source}）`,
+    };
+  }
   const productText = cfg.selfcheckMissingMark
     ? markBrokenVariant(product.text, cfg.selfcheckMissingMark)
     : product.text;
@@ -716,16 +799,29 @@ step('dump-selfcheck', 'dump-config 四标记自检：渲染产物喂闭包 dump
 
   const dump = runDumpConfig(feed);
   if (dump.invoked === 'unavailable') {
-    return { status: 'FAIL', code: 'DUMP_CHECK_UNAVAILABLE', detail: dump.stderr };
+    return { status: 'FAIL', code: CHECK_CODE.DUMP_CHECK_UNAVAILABLE, detail: dump.stderr };
+  }
+  if (dump.invoked === 'cp-failed') {
+    return {
+      status: 'FAIL',
+      code: CHECK_CODE.DUMP_PATCH_DIR_MISSING,
+      detail: `产物投递失败（容器内产物目录缺失）：${dump.stderr}`,
+    };
   }
   const result = checkDumpMarks(dump.stdout);
   const hitLines = result.hits.map((h) => `[${h.mark}] ${h.line}`);
   const detail = [`source=${feed.source} invoked=${dump.invoked} dumpExit=${dump.code}`, ...hitLines].join('\n');
 
-  if (result.missing.length > 0) {
+  const stageCode = classifyDumpStage({
+    dockerAvailable: true,
+    productSourceMissing: false,
+    cpFailed: false,
+    missingMarks: result.missing,
+  });
+  if (stageCode === CHECK_CODE.DUMP_MARK_MISSING) {
     return {
       status: 'FAIL',
-      code: CHECK_CODE.DUMP_MARK_MISSING,
+      code: stageCode,
       detail: `${detail}\n缺失标记：${result.missing.join(', ')}`,
     };
   }
@@ -763,6 +859,45 @@ function runSelfTest() {
   const broken = checkDumpMarks(brokenDump);
   record('dump-marks-missing-is-red', !broken.ok && broken.missing.includes('dsh-mcp-client'),
     `missing=${broken.missing.join(',')}`);
+
+  // B30-I35：agent 名解析 / 同名复用 / dump 失败阶段归类（纯函数级，不连真机）。
+  record('agent-suffix-explicit-wins',
+    resolveAgentSuffix({ suffix: 'xyz', imageTag: 'b30-d1fda7b', headSha: 'deadbeef' }) === 'xyz');
+  record('agent-suffix-from-image-tag',
+    resolveAgentSuffix({ suffix: '', imageTag: 'b30-d1fda7b', headSha: '' }) === 'd1fda7b');
+  record('agent-suffix-tag-no-prefix',
+    resolveAgentSuffix({ suffix: '', imageTag: 'abc123456', headSha: '' }) === 'abc1234');
+  record('agent-suffix-from-head-sha',
+    resolveAgentSuffix({ suffix: '', imageTag: '', headSha: 'a1b2c3d' }) === 'a1b2c3d');
+  record('agent-suffix-fallback-local',
+    resolveAgentSuffix({ suffix: '', imageTag: '', headSha: '' }) === 'local');
+  record('agent-name-override-wins',
+    resolveAgentName({ override: 'custom-name', prefix: 'e2e-agent-b30', suffix: 'local' }) === 'custom-name');
+  record('agent-name-default-composed',
+    resolveAgentName({ override: '', prefix: 'e2e-agent-b30', suffix: 'd1fda7b' }) === 'e2e-agent-b30-d1fda7b');
+
+  const lsItems = [
+    { agentId: 'agt_aaa', name: 'e2e-agent-b30-d1fda7b' },
+    { agentId: 'agt_bbb', name: 'other-agent' },
+  ];
+  const reuseHit = pickAgentByName(lsItems, 'e2e-agent-b30-d1fda7b');
+  record('agent-reuse-pick-hit', reuseHit !== null && reuseHit.agentId === 'agt_aaa');
+  record('agent-reuse-pick-miss', pickAgentByName(lsItems, 'nope') === null);
+
+  record('dump-stage-dir-missing',
+    classifyDumpStage({ dockerAvailable: true, productSourceMissing: true, cpFailed: false, missingMarks: [] })
+      === CHECK_CODE.DUMP_PATCH_DIR_MISSING);
+  record('dump-stage-cp-failed-is-dir-missing',
+    classifyDumpStage({ dockerAvailable: true, productSourceMissing: false, cpFailed: true, missingMarks: [] })
+      === CHECK_CODE.DUMP_PATCH_DIR_MISSING);
+  record('dump-stage-mark-missing',
+    classifyDumpStage({ dockerAvailable: true, productSourceMissing: false, cpFailed: false, missingMarks: ['llm-echo.mjs'] })
+      === CHECK_CODE.DUMP_MARK_MISSING);
+  record('dump-stage-unavailable',
+    classifyDumpStage({ dockerAvailable: false, productSourceMissing: false, cpFailed: false, missingMarks: [] })
+      === CHECK_CODE.DUMP_CHECK_UNAVAILABLE);
+  record('dump-stage-ok',
+    classifyDumpStage({ dockerAvailable: true, productSourceMissing: false, cpFailed: false, missingMarks: [] }) === 'OK');
 
   record('history-parse', parseHistoryCount('[dsh-echo] history=5 echo: hi') === 5);
   record('history-from-summary', historyCountFromSummary({ finalText: '[dsh-echo] history=7' }) === 7);

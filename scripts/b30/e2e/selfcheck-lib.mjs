@@ -21,6 +21,8 @@ export const DUMP_MARKS = Object.freeze([
 /** 自检 / 断言错误码（回执与 README 判读表同源）。 */
 export const CHECK_CODE = Object.freeze({
   DUMP_MARK_MISSING: 'DUMP_MARK_MISSING',
+  DUMP_PATCH_DIR_MISSING: 'DUMP_PATCH_DIR_MISSING',
+  DUMP_CHECK_UNAVAILABLE: 'DUMP_CHECK_UNAVAILABLE',
   EVENT_STREAM_EMPTY: 'EVENT_STREAM_EMPTY',
   SESSION_MISMATCH: 'SESSION_MISMATCH',
   SESSION_SEQ_GAP: 'SESSION_SEQ_GAP',
@@ -215,4 +217,81 @@ export function analyzeReplay(events, expectedSessionId) {
     seqRange: { first: Number(sorted[0]?.sequence ?? -1), last: Number(lastEvent?.sequence ?? -1), count: sorted.length },
     endMarker,
   };
+}
+
+// ───────────────────────────── B30-I35 · agent 名解析 / 同名复用 / dump 阶段归类 ─────────────────────────────
+
+/**
+ * 从镜像 tag 取 suffix：去掉 `b30-` 前缀后取前 7 位；无前缀则直接取前 7 位。
+ * @param {string} imageTag 形如 `b30-d1fda7b`
+ * @returns {string} 空串表示取不到
+ */
+export function suffixFromImageTag(imageTag) {
+  const raw = String(imageTag ?? '').trim();
+  if (raw === '') return '';
+  const stripped = raw.startsWith('b30-') ? raw.slice(4) : raw;
+  return stripped.slice(0, 7);
+}
+
+/**
+ * suffix 解析顺序（issue #165）：
+ * `DSH_AGENT_SUFFIX` 显式值 → `IMAGE_TAG` 去 `b30-` 前缀前 7 位 → 仓内 HEAD 短 sha → `local`。
+ * 本函数不读环境、不拉起子进程；sha 由调用方探测后注入，便于纯函数自检。
+ *
+ * @param {{ suffix?: string, imageTag?: string, headSha?: string }} sources
+ * @returns {string}
+ */
+export function resolveAgentSuffix({ suffix, imageTag, headSha } = {}) {
+  const explicit = String(suffix ?? '').trim();
+  if (explicit !== '') return explicit;
+  const fromTag = suffixFromImageTag(imageTag);
+  if (fromTag !== '') return fromTag;
+  const sha = String(headSha ?? '').trim();
+  if (sha !== '') return sha;
+  return 'local';
+}
+
+/**
+ * 组装 agent 名：`DSH_AGENT_NAME` / `--agent-name` 全量覆盖；否则 `<prefix>-<suffix>`。
+ * @param {{ override?: string, prefix: string, suffix: string }} args
+ * @returns {string}
+ */
+export function resolveAgentName({ override, prefix, suffix } = {}) {
+  const ov = String(override ?? '').trim();
+  if (ov !== '') return ov;
+  return `${prefix}-${suffix}`;
+}
+
+/**
+ * 在列表项里按 `name` 精确匹配同名 agent（平台 `GET /v1/agents` 契约只认
+ * `orgId` / `status` / `limit` / `cursor`，不支持 `?name=`，取回后在内存匹配）。
+ *
+ * @param {Array<{agentId?: string, name?: string}> | null | undefined} items
+ * @param {string} name
+ * @returns {{agentId: string, name: string} | null}
+ */
+export function pickAgentByName(items, name) {
+  const target = String(name ?? '');
+  if (!Array.isArray(items) || target === '') return null;
+  const hit = items.find((it) => it && String(it.name ?? '') === target);
+  return hit ? { agentId: String(hit.agentId ?? ''), name: String(hit.name ?? '') } : null;
+}
+
+/**
+ * dump-selfcheck 失败阶段归类（把「执行手段不可用」「产物目录缺失」「产物在但缺标记」三码拆开，不得混报）。
+ *
+ * @param {{
+ *   dockerAvailable: boolean,
+ *   productSourceMissing?: boolean,
+ *   cpFailed?: boolean,
+ *   missingMarks?: string[],
+ * }} args
+ * @returns {string} `CHECK_CODE.DUMP_CHECK_UNAVAILABLE` / `CHECK_CODE.DUMP_PATCH_DIR_MISSING` /
+ *   `CHECK_CODE.DUMP_MARK_MISSING` / `'OK'`
+ */
+export function classifyDumpStage({ dockerAvailable, productSourceMissing, cpFailed, missingMarks } = {}) {
+  if (!dockerAvailable) return CHECK_CODE.DUMP_CHECK_UNAVAILABLE;
+  if (productSourceMissing || cpFailed) return CHECK_CODE.DUMP_PATCH_DIR_MISSING;
+  if ((missingMarks ?? []).length > 0) return CHECK_CODE.DUMP_MARK_MISSING;
+  return 'OK';
 }
