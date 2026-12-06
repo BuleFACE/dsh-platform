@@ -141,6 +141,14 @@ function safeEventId(id) {
   return typeof id === 'string' && /^[A-Za-z0-9]+$/.test(id);
 }
 
+/** 报错文本取首条非空行：末段截断会把真正的 ReferenceError / 模块名截掉，reason 只留可判读第一行。 */
+function firstLine(text) {
+  return String(text ?? '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)[0] ?? '';
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // ───────────────────────────── 结果登记 ─────────────────────────────
@@ -180,12 +188,12 @@ async function lookupViaBundledClient(cfg, eventId) {
   const cp = runCmd(['docker', 'cp', probeLocal, `${cfg.platformContainer}:${probeRemote}`]);
   if (cp.code !== 0) {
     rmSync(probeDir, { recursive: true, force: true });
-    return { ok: false, reason: `DOCKER_CP_FAIL:${cp.stderr.trim().slice(-120)}` };
+    return { ok: false, reason: `DOCKER_CP_FAIL:${firstLine(cp.stderr) || firstLine(cp.stdout)}` };
   }
   try {
     const r = runCmd(['docker', 'exec', cfg.platformContainer, 'node', probeRemote, eventId, cfg.natsUrlInternal]);
     if (r.code !== 0) {
-      return { ok: false, reason: `PROBE_EXIT_${String(r.code)}:${r.stderr.trim().slice(-120)}` };
+      return { ok: false, reason: `PROBE_EXIT_${String(r.code)}:${firstLine(r.stderr) || firstLine(r.stdout)}` };
     }
     let parsed = null;
     try {
@@ -201,26 +209,51 @@ async function lookupViaBundledClient(cfg, eventId) {
   }
 }
 
-/** 容器内探针源码：连本机 NATS，拉取 ORG_EVENTS 最近一批消息，按 event_id 比对。 */
+/**
+ * 容器内探针源码（ESM，`.mjs` 由 node 直接执行）：连本机 NATS，拉取 ORG_EVENTS 最近消息，
+ * 按 event_id 比对。
+ *
+ * 2.29.3 客户端口径（构建 #15 真机实证）：
+ *   - `jetstream()` 上没有 `consumers.create` / `streams.info`，流与消费者元信息一律走
+ *     `connection.jetstreamManager()`（`manager.streams.info` / `manager.consumers.add`）；
+ *   - `consumer.fetch()` 在这版返回的批次不可靠地暴露为 async iterable，逐条用
+ *     `consumer.next({ expires })` 取更稳；
+ *   - nats 包是 CJS 形态，ESM 探针内经 `createRequire` 取 `/app/node_modules/nats`。
+ */
 const BUNDLED_PROBE_JS = `
-const nats = require('/app/node_modules/nats');
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { connect } = require('/app/node_modules/nats');
+
+const eventId = process.argv[2];
+const servers = process.argv[3];
+const STREAM_NAME = ${JSON.stringify(STREAM_NAME)};
+
 (async () => {
-  const eventId = process.argv[2];
-  const servers = process.argv[3];
   let nc;
   try {
-    nc = await nats.connect({ servers, timeout: 5000, waitOnFirstConnect: false, maxReconnectAttempts: 1 });
+    nc = await connect({ servers, timeout: 5000, waitOnFirstConnect: false, maxReconnectAttempts: 1 });
+    const manager = await nc.jetstreamManager();
+    await manager.streams.info(STREAM_NAME);
     const js = nc.jetstream();
-    const consumer = await js.consumers.create(${JSON.stringify(STREAM_NAME)}, { ack_policy: 'explicit', max_deliver: 1 });
-    const msgs = await consumer.fetch({ max_messages: 300, expires: 6000 });
+    const info = await manager.consumers.add(STREAM_NAME, {
+      filter_subject: '>',
+      ack_policy: 'explicit',
+      max_deliver: 1,
+      inactive_threshold: 60_000 * 1_000_000,
+    });
+    const consumer = await js.consumers.get(STREAM_NAME, info.name);
     let found = false;
     let subject = '';
-    for (const m of msgs) {
+    for (let i = 0; i < 300 && !found; i += 1) {
+      const msg = await consumer.next({ expires: 4000 });
+      if (msg === null) break;
       try {
-        const j = JSON.parse(new TextDecoder().decode(m.data));
-        if (j.event_id === eventId) { found = true; subject = m.subject; break; }
+        const j = JSON.parse(new TextDecoder().decode(msg.data));
+        if (j.event_id === eventId) { found = true; subject = msg.subject; break; }
       } catch (_) { /* 非 JSON 帧跳过 */ }
-      m.ack();
+      msg.ack();
     }
     console.log(JSON.stringify({ found, subject }));
     await nc.close();
@@ -262,9 +295,9 @@ function queryWakeLog(cfg, eventId) {
   if (r.code !== 0) {
     const err = r.stderr || r.stdout;
     if (/relation .*wake_log.* does not exist|UndefinedTable/.test(err)) {
-      return { error: 'WAKE_LOG_TABLE_MISSING', detail: err.trim().slice(-160) };
+      return { error: 'WAKE_LOG_TABLE_MISSING', detail: firstLine(err) };
     }
-    return { error: 'PSQL_FAIL', detail: err.trim().slice(-160) };
+    return { error: 'PSQL_FAIL', detail: firstLine(err) };
   }
   const rows = r.stdout
     .split(/\r?\n/)
@@ -324,38 +357,70 @@ async function step02StreamLookup(cfg, eventId) {
   return false;
 }
 
+/** `started_at`（PG timestamptz / ISO 串）到现在的整秒数；解析不出返回 null。 */
+function elapsedSeconds(startedAt) {
+  const t = Date.parse(startedAt);
+  if (Number.isNaN(t)) return null;
+  return Math.max(0, Math.round((Date.now() - t) / 1000));
+}
+
+/** 终态失败 detail：带行数、耗时（started_at 至今秒数）与定位字段。 */
+function terminalFailDetail(rows, latest) {
+  const elapsed = elapsedSeconds(latest.startedAt);
+  const elapsedText = elapsed === null ? 'elapsed=?' : `elapsed=${String(elapsed)}s`;
+  return `rows=${String(rows.length)} ${elapsedText} wake_id=${latest.wakeId} session_id=${latest.sessionId ?? '-'} started_at=${latest.startedAt}`;
+}
+
 async function step03WakeLog(cfg, eventId) {
   const deadline = Date.now() + cfg.waitMs;
   let lastRows = [];
-  let firstError = null;
+  let queryError = null;
+  // 轮询到终态：`ok` 才算成功；`failed` / `dead` 是终态失败；`running` 继续等到超时上限。
   for (;;) {
     const q = queryWakeLog(cfg, eventId);
     if (q.error) {
-      firstError = q;
+      queryError = q;
       if (q.error === 'WAKE_LOG_TABLE_MISSING') {
         record('03-wake-log', 'FAIL', `wake_log 表不存在（旧镜像未含 I28a 迁移）：${q.detail}`);
         return { terminal: false, sessionId: null };
       }
-      // 瞬时库错：继续轮询到超时；首轮就记一笔原因。
-      if (!lastRows.length) record('03-wake-log', 'FAIL', `查询失败：${q.error} ${q.detail ?? ''}`);
-      break;
+      // 瞬时库错：继续轮询到超时；原因留到超时收口时带出。
+      if (Date.now() >= deadline) break;
+      await sleep(cfg.pollMs);
+      continue;
     }
     lastRows = q.rows;
-    if (lastRows.length > 0) break;
-    if (Date.now() >= deadline) break;
-    await sleep(cfg.pollMs);
+    if (lastRows.length === 0) {
+      if (Date.now() >= deadline) break;
+      await sleep(cfg.pollMs);
+      continue;
+    }
+    const latest = lastRows[lastRows.length - 1];
+    if (!TERMINAL_OUTCOMES.has(latest.outcome)) {
+      // 仍在 `running`（或其他非终态）：继续轮询到超时。
+      if (Date.now() >= deadline) break;
+      await sleep(cfg.pollMs);
+      continue;
+    }
+    if (latest.outcome === 'ok') {
+      record('03-wake-log', 'PASS', `outcome=ok wake_id=${latest.wakeId} session_id=${latest.sessionId ?? '-'} ended_at=${latest.endedAt ?? '-'}`);
+      return { terminal: true, sessionId: latest.sessionId };
+    }
+    if (latest.outcome === 'failed') {
+      record('03-wake-log', 'FAIL', `code=BUTLER_WAKE_FAILED outcome=failed ${terminalFailDetail(lastRows, latest)}`);
+      return { terminal: true, sessionId: latest.sessionId };
+    }
+    record('03-wake-log', 'FAIL', `code=BUTLER_WAKE_DEAD outcome=dead ${terminalFailDetail(lastRows, latest)}`);
+    return { terminal: true, sessionId: latest.sessionId };
   }
 
   if (lastRows.length === 0) {
-    record('03-wake-log', 'FAIL', `超时 ${String(cfg.waitMs)}ms 内 wake_log 无 trigger_event_id=${eventId} 的记录（消费者未唤醒 / 未装配）`);
+    const errText = queryError ? ` 查询失败：${queryError.error} ${queryError.detail ?? ''}` : '';
+    record('03-wake-log', 'FAIL', `超时 ${String(cfg.waitMs)}ms 内 wake_log 无 trigger_event_id=${eventId} 的记录（消费者未唤醒 / 未装配）${errText}`);
     return { terminal: false, sessionId: null };
   }
   const latest = lastRows[lastRows.length - 1];
-  if (TERMINAL_OUTCOMES.has(latest.outcome)) {
-    record('03-wake-log', 'PASS', `outcome=${latest.outcome} wake_id=${latest.wakeId} session_id=${latest.sessionId ?? '-'} ended_at=${latest.endedAt ?? '-'}`);
-    return { terminal: true, sessionId: latest.sessionId };
-  }
-  record('03-wake-log', 'FAIL', `停在非终态 outcome=${latest.outcome}（终态集 ok/failed/dead） wake_id=${latest.wakeId} started_at=${latest.startedAt}`);
+  record('03-wake-log', 'FAIL', `停在非终态 outcome=${latest.outcome}（终态集 ok/failed/dead） ${terminalFailDetail(lastRows, latest)}`);
   return { terminal: false, sessionId: latest.sessionId };
 }
 
@@ -429,8 +494,8 @@ async function main() {
     }
     console.log('BUTLER_SMOKE_DRYRUN=OK planned=4');
     console.log(`  01 POST ${cfg.baseUrl}/v1/events (org=${cfg.org}, events-token=***)`);
-    console.log(`  02 查 ${STREAM_NAME} 流（宿主/容器 nats CLI → bundled nats client 探针）`);
-    console.log(`  03 只读 SELECT wake_log（容器 ${cfg.pgContainer}，轮询上限 ${String(cfg.waitMs)}ms）`);
+    console.log(`  02 查 ${STREAM_NAME} 流（宿主/容器 nats CLI 落空时，由平台容器 bundled nats client 探针独立兜底）`);
+    console.log(`  03 只读 SELECT wake_log（容器 ${cfg.pgContainer}，轮询到终态 ok/failed/dead，上限 ${String(cfg.waitMs)}ms）`);
     console.log(`  04 GET /v1/sessions/:sid/agui/events（X-Internal-Token=***）`);
     return EXIT_OK;
   }
