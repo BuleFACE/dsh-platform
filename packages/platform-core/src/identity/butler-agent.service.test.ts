@@ -105,7 +105,8 @@ function setup(config?: ButlerAgentConfig) {
   const service = createButlerAgentService({
     agents: agents as unknown as IdentityRepository,
     presets: presets as unknown as PresetRepository,
-    config,
+    // 缺省回声档：既有用例不钉模型取值；模型四级另起 describe 逐条钉。
+    config: { echoProvider: true, ...config },
   });
   return { agents, presets, service };
 }
@@ -341,6 +342,43 @@ describe('ensureButlerAgent（B30-I45a）', () => {
     const { service } = setup();
     await expect(service.ensureButlerAgent({ orgId: '   ' })).rejects.toMatchObject({
       code: 'BUTLER_AGENT_UNRESOLVED',
+    });
+  });
+});
+
+describe('管家预设 model 四级取值（B30-I45b 追加）', () => {
+  async function lazyManifestModel(config: ButlerAgentConfig): Promise<Record<string, unknown>> {
+    const { presets, service } = setup(config);
+    await service.ensureButlerAgent({ orgId: 'org-a' });
+    expect(presets.created).toHaveLength(1);
+    return presets.created[0]?.manifest ?? {};
+  }
+
+  it('一级：显式 BUTLER_AGENT_MODEL（config.model）命中即用', async () => {
+    const manifest = await lazyManifestModel({ model: 'deepseek-qwen-flash' });
+    expect(manifest.model).toBe('deepseek-qwen-flash');
+  });
+
+  it('二级：无显式模型时回部署默认模型（config.defaultModel 非空即用）', async () => {
+    const manifest = await lazyManifestModel({ defaultModel: 'deploy-default-01' });
+    expect(manifest.model).toBe('deploy-default-01');
+  });
+
+  it('三级：显式与默认都空、回声档开启 → 用 dsh-echo', async () => {
+    const manifest = await lazyManifestModel({ echoProvider: true });
+    expect(manifest.model).toBe('dsh-echo');
+  });
+
+  it('显式模型覆盖回声档：model 非空时不走 dsh-echo', async () => {
+    const manifest = await lazyManifestModel({ model: 'deepseek-qwen-flash', echoProvider: true });
+    expect(manifest.model).toBe('deepseek-qwen-flash');
+  });
+
+  it('四级全空：ensure 即抛 BUTLER_AGENT_MODEL_UNRESOLVED，不把空 model 拖到渲染期', async () => {
+    const { service } = setup({ model: '', defaultModel: '', echoProvider: false });
+    await expect(service.ensureButlerAgent({ orgId: 'org-a' })).rejects.toMatchObject({
+      code: 'BUTLER_AGENT_MODEL_UNRESOLVED',
+      message: expect.stringContaining('未配置 BUTLER_AGENT_MODEL 且无部署默认模型'),
     });
   });
 });

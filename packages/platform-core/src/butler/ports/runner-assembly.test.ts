@@ -11,6 +11,9 @@
  */
 
 import { describe, expect, it } from 'vitest';
+
+import type { ButlerAgentService } from '../../identity/butler-agent.service.js';
+import { assembleButlerRunner } from './runner-assembly.js';
 import {
   ButlerRuntime,
   parseButlerConfig,
@@ -19,6 +22,12 @@ import {
   type ButlerLogger,
   type ButlerRuntimeDeps,
 } from '../butler.module.js';
+
+const stubAgentService: ButlerAgentService = {
+  async ensureButlerAgent() {
+    return { agentId: 'agt_test', presetId: 'ps_test' };
+  },
+};
 
 function baseConfig(over: Partial<ButlerConfig> = {}): ButlerConfig {
   return {
@@ -64,6 +73,7 @@ function runtimeHarness(withTokens: boolean) {
     ensureStream: async () => ({ action: 'unchanged', name: 'ORG_EVENTS' }),
     pool: { query: async () => ({ rows: [] }) } as never,
     logger,
+    butlerAgentService: stubAgentService,
     wakeLoopStarter: async () => {
       state.started += 1;
       return { durableName: 'org-wake', stop: () => undefined, done: async () => undefined, stats: () => ({}) };
@@ -94,6 +104,14 @@ describe('assembleButlerRunner · 守卫用例', () => {
     expect(runtime.status()).toMatchObject({ wakeLoop: 'not-assembled', durableName: null });
     expect(runtime.status().reason).toBe('wake-runner-not-assembled');
     expect(warns.join('\n')).toContain('不得**再起第二个');
+  });
+
+  it('I45b：session/facade 令牌齐备但缺绑 agent 服务 → 装配工厂返回 null（fail-closed，不造无预设会话）', async () => {
+    const assembly = assembleButlerRunner({
+      config: baseConfig({ internalToken: 'int-secret', facadeServiceToken: 'svc-secret' }),
+      wakeLog: { finish: async () => undefined } as never,
+    });
+    expect(assembly).toBeNull();
   });
 });
 

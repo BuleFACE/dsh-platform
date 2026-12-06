@@ -11,6 +11,12 @@
  *   3. 惰性创建「管家预设-<orgId>」，manifest 取 `./butler-agent.preset.ts` 内置声明，create 后立即 publish
  *      （composer 只吃 published，挂 draft 管家依旧起不来）。
  *
+ * 模型四级取值（只在惰性预设 manifest 的 `model` 上生效；前一级命中即用，最后一级 fail-fast）：
+ *   1. `config.model`（env `BUTLER_AGENT_MODEL`，显式模型 id）；
+ *   2. `config.defaultModel`（部署默认模型，`facade.models[0].id` 口径，非空时）；
+ *   3. `config.echoProvider` 为真（`DSH_ECHO_PROVIDER=1`）→ `dsh-echo`（回声测试形态，配 local-echo 插件闭环）；
+ *   4. 全空 → 抛 `BUTLER_AGENT_MODEL_UNRESOLVED`，**不在渲染期才变 `missing-model`**。
+ *
  * 边界：本文件只做 identity + preset 两仓储之上的编排，不直读 env、不碰 butler 域 / wake-loop / wake-runner；
  * 配置由装配侧归一后经 `config` 传入。
  */
@@ -33,12 +39,14 @@ export const BUTLER_AGENT_PRESET_NOT_FOUND = 'BUTLER_AGENT_PRESET_NOT_FOUND';
 export const BUTLER_AGENT_PRESET_INVALID = 'BUTLER_AGENT_PRESET_INVALID';
 export const BUTLER_AGENT_STORE_UNAVAILABLE = 'BUTLER_AGENT_STORE_UNAVAILABLE';
 export const BUTLER_AGENT_UNRESOLVED = 'BUTLER_AGENT_UNRESOLVED';
+export const BUTLER_AGENT_MODEL_UNRESOLVED = 'BUTLER_AGENT_MODEL_UNRESOLVED';
 
 export type ButlerAgentErrorCode =
   | typeof BUTLER_AGENT_PRESET_NOT_FOUND
   | typeof BUTLER_AGENT_PRESET_INVALID
   | typeof BUTLER_AGENT_STORE_UNAVAILABLE
-  | typeof BUTLER_AGENT_UNRESOLVED;
+  | typeof BUTLER_AGENT_UNRESOLVED
+  | typeof BUTLER_AGENT_MODEL_UNRESOLVED;
 
 /** 管家 agent 落库的责任主体（NOT NULL、无外键；可辨识为系统管家，不冒用人类管理员）。 */
 export const BUTLER_AGENT_RESPONSIBLE_ID = 'system:butler';
@@ -61,6 +69,9 @@ export class ButlerAgentResolveError extends Error {
 
 /* ───────────────────────────── 形状 ───────────────────────────── */
 
+/** 回声档模型 id：`llm-echo.mjs` 的 `resolveModel` 对任意非空 model 都返回 `{ id: model }`，配 local-echo 插件闭环。 */
+export const BUTLER_AGENT_ECHO_MODEL_ID = 'dsh-echo';
+
 export interface ButlerAgentConfig {
   /** 一级：显式指定的 `ps_` 预设 id。 */
   explicitPresetId?: string;
@@ -68,6 +79,12 @@ export interface ButlerAgentConfig {
   presetName?: string;
   /** 覆盖默认责任主体；缺省 `system:butler`。 */
   systemResponsibleId?: string;
+  /** 模型一级：显式模型 id（env `BUTLER_AGENT_MODEL`）。 */
+  model?: string;
+  /** 模型二级：部署默认模型 id（`facade.models[0].id` 口径，非空时兜底）。 */
+  defaultModel?: string;
+  /** 模型三级：回声档开关（`DSH_ECHO_PROVIDER=1`）；为真时回 `dsh-echo`。 */
+  echoProvider?: boolean;
 }
 
 export interface ButlerAgentRef {
@@ -109,6 +126,19 @@ function storeUnavailable(error: unknown, phase: string): ButlerAgentResolveErro
 export function createButlerAgentService(deps: ButlerAgentServiceDeps): ButlerAgentService {
   const config = deps.config ?? {};
   const responsibleId = config.systemResponsibleId?.trim() || BUTLER_AGENT_RESPONSIBLE_ID;
+
+  /** 模型四级取值：显式模型 → 部署默认模型 → 回声档；全空 fail-fast（不拖到渲染期才变 `missing-model`）。 */
+  function resolveModel(): string {
+    const explicit = config.model?.trim() ?? '';
+    if (explicit !== '') return explicit;
+    const fallback = config.defaultModel?.trim() ?? '';
+    if (fallback !== '') return fallback;
+    if (config.echoProvider === true) return BUTLER_AGENT_ECHO_MODEL_ID;
+    throw new ButlerAgentResolveError(
+      BUTLER_AGENT_MODEL_UNRESOLVED,
+      '未配置 BUTLER_AGENT_MODEL 且无部署默认模型',
+    );
+  }
 
   /** 校验命中的预设可用于管家：published、且属于本组织或平台通用。 */
   function assertUsable(preset: Preset, orgId: string, detail: Record<string, unknown>): void {
@@ -182,7 +212,7 @@ export function createButlerAgentService(deps: ButlerAgentServiceDeps): ButlerAg
       return publishIfDraft(existing);
     }
 
-    const manifest = buildButlerAgentManifest(orgId);
+    const manifest = buildButlerAgentManifest(orgId, resolveModel());
     let preset: Preset;
     try {
       preset = await deps.presets.create({ name, orgId, manifest });

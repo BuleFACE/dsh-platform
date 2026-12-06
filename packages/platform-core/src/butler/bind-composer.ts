@@ -7,8 +7,10 @@
  * 令牌必须与会话/主体/插件/server 四元对齐。两者之间缺一段「把意图翻译成凭据」的装配，就是本条。
  *
  * 三条硬口径（评审 D-1 / BL-2）：
- *   1. **只走 headless + patch 通道**：产物是 `/bind` 请求体（`BindRequestEntry[]`），不是 `agentPreset`。
- *      `agentPreset` 通道是 stub 模型、无 MCP，永远不承载管家。
+ *   1. **patch/bind 通道只承载 MCP 片段**：本文件产物是 `/bind` 请求体（`BindRequestEntry[]`），
+ *      不是 `agentPreset`。注意 B29 旧口径「agentPreset 通道是 stub 模型、永远不承载管家」已作废：
+ *      自 B30-I45b 起管家会话走 `metadata.agentPreset` 绑定专属 agent + 预设（见 butler-session.adapter）；
+ *      本合成器仍只负责把预设里的 MCP 授权意图翻译成 `/bind` 凭据，两条通道互不替代。
  *   2. **明文令牌只出一次、只在 `entry.token` 里**：`token` 是本次 `/bind` 的校验凭据，校验通过后
  *      `BindService` 只落 `tokenId` 与 `tokenRef`。本文件的返回值里**除了 `entries[].token` 没有任何位置**
  *      出现明文（`meta`/`skipped` 都不带），避免有人把整个结果打进日志。

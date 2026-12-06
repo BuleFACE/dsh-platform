@@ -59,6 +59,9 @@ import { TICKER_INTERVAL_MS, TickerScheduler } from '../org/ticker/ticker.schedu
 import { TICKER_FIRE_PATH, TickerController, createTickerNodeHandler, staticTickerTokenAuth } from '../org/ticker/ticker.controller.js';
 import type { PgPoolLike } from '../session/session-binding.js';
 import { assembleButlerRunner } from './ports/runner-assembly.js';
+import { createButlerAgentService, type ButlerAgentService } from '../identity/butler-agent.service.js';
+import { IdentityRepository } from '../identity/identity.repository.js';
+import { PresetRepository } from '../org/preset.repository.js';
 import type { FacadeChatPort, WakeSessionPort } from './wake-runner.js';
 import { WakeLogRepository } from './wake-log.repository.js';
 
@@ -94,6 +97,10 @@ export interface ButlerConfig {
   facadeServiceToken: string;
   /** 出站模型 id；留空由 facade/引擎侧兜底。 */
   facadeModel: string;
+  /** 模型一级：显式模型 id（env `BUTLER_AGENT_MODEL`；空串 = 未配）。 */
+  butlerAgentModel: string;
+  /** 模型三级：回声档开关（`DSH_ECHO_PROVIDER=1`）；为真时管家预设回 `dsh-echo`。 */
+  echoProvider: boolean;
   /** 端口单次请求超时（毫秒）。 */
   portTimeoutMs: number;
 }
@@ -149,6 +156,8 @@ export function parseButlerConfig(env: Record<string, string | undefined> = proc
     internalToken: (env.DSH__ARCHIVE__INTERNALTOKEN ?? env.DSH_INTERNAL_TOKEN ?? '').trim(),
     facadeServiceToken: (env.BUTLER_FACADE_SERVICE_TOKEN ?? env.DSH__FACADE__APIKEY ?? '').trim(),
     facadeModel: (env.BUTLER_FACADE_MODEL ?? '').trim(),
+    butlerAgentModel: (env.BUTLER_AGENT_MODEL ?? '').trim(),
+    echoProvider: bool(env.DSH_ECHO_PROVIDER, false),
     portTimeoutMs: posInt(env.BUTLER_PORT_TIMEOUT_MS, 30_000, 'BUTLER_PORT_TIMEOUT_MS'),
   };
 }
@@ -184,6 +193,8 @@ export interface ButlerRuntimeDeps {
   sessionPort?: WakeSessionPort;
   /** I28a：模型面端口替身（测试用）；给了就不造 HTTP facade adapter。 */
   facadePort?: FacadeChatPort;
+  /** I45b：管家绑 agent 服务；透传给 session adapter，开会话前先 ensure 专属 agent/预设。 */
+  butlerAgentService?: ButlerAgentService;
   /** 唤醒循环启动器（默认 `startWakeLoop`；测试注入替身用）。**全文件只许一处调用**。 */
   wakeLoopStarter?: typeof startWakeLoop;
   deadLetterSink?: DeadLetterSink;
@@ -353,6 +364,20 @@ export class ButlerRuntime {
       onError: (error) => this.logger.warn(`[butler] 死信记账失败：${error.message}`),
     });
 
+    /* ⑥.6 I45b：管家绑 agent 服务。测试替身 `deps.butlerAgentService` 优先；生产由本运行时按本池仓储
+       自建一份（与 ScheduleRepository 等同池同口径），模型取值由服务内部四级兜底。 */
+    const butlerAgentService =
+      this.deps.butlerAgentService ??
+      createButlerAgentService({
+        agents: new IdentityRepository(pool),
+        presets: new PresetRepository(pool),
+        config: {
+          model: this.config.butlerAgentModel,
+          defaultModel: this.config.facadeModel,
+          echoProvider: this.config.echoProvider,
+        },
+      });
+
     /* ⑥.5 I28a：装配生产 runner——session / facade 两端口的 HTTP adapter 接既有 wake_log 仓储。
        显式 `deps.wakeRunner` 优先；未给则按配置组装，缺料（内部令牌 / facade 服务令牌为空）
        返回 `null`，走下面的「未装配」守卫：不挂空 runner、不静默起第二个 org-wake 消费者。 */
@@ -362,6 +387,7 @@ export class ButlerRuntime {
       pool,
       ...(this.deps.sessionPort === undefined ? {} : { sessionPort: this.deps.sessionPort }),
       ...(this.deps.facadePort === undefined ? {} : { facadePort: this.deps.facadePort }),
+      butlerAgentService,
     });
     const wakeRunner: WakeRunner | undefined = this.deps.wakeRunner ?? assembly?.runner;
 
