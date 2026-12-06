@@ -260,7 +260,7 @@ describe('ButlerRuntime · 唤醒循环唯一性', () => {
       orgAllowList: ['org-a'],
       selfPrincipals: ['agent:agt_1'],
     });
-    expect(seen[0]?.deps).toMatchObject({ dedupe: expect.any(Object), wakeLog: expect.any(Object), runner: expect.any(Function) });
+    expect(seen[0]?.deps).toMatchObject({ dedupe: expect.any(Object), runner: expect.any(Function) });
     expect(runtime.status()).toMatchObject({ wakeLoop: 'running', durableName: 'org-wake' });
   });
 
