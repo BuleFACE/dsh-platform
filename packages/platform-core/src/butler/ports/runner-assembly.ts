@@ -9,8 +9,8 @@
  *   - 显式注入的 `sessionPort` 优先（单测替身 / 后续覆盖）；未注入才按配置造 HTTP adapter。
  *   - 内部令牌（session 面）为空，或管家绑 agent 服务缺省 → 不造 session adapter → 整体 `null`。
  *   - **B30-I49 删掉 facade 面**：唤醒只在会话里跑一轮、结论取 `stream.done.text`，不再二次调用
- *     facade（构建 #16 的 `MISSING_INPUT` 根因）。`facadeServiceToken` / `facadeBasePath` 从此不由
- *     runner 消费；字段暂留（部署 env 兼容），随 B31 装配收口一并清。
+ *     facade（构建 #16 的 `MISSING_INPUT` 根因）。B31-I11 进一步把 `facadeServiceToken` /
+ *     `facadeBasePath` 两个死字段从配置面删净；`facadeModel` 保留（模型兜底口径仍在用）。
  *   - 不在这里签发令牌、不验签；令牌签发口径归 identity 模块。
  */
 
@@ -24,9 +24,7 @@ import type { FetchLike } from './http.js';
 /** 装配所需的端口侧配置（由 `parseButlerConfig` 从 env 归一）。 */
 export interface ButlerRunnerConfig {
   platformUrl: string;
-  facadeBasePath: string;
   internalToken: string;
-  facadeServiceToken: string;
   facadeModel: string;
   portTimeoutMs: number;
 }
