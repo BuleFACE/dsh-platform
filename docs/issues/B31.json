@@ -201,10 +201,11 @@
         "docs/reviews/B31-I10-回执.md"
       ],
       "criteria": "按闭包 dsh-credentials-local 的读取口径写 <DSH_HOME>/.credentials.yaml（version: 1 + refs:），权限 0600，启动前完成；真机判据＝引擎读到且会话能用该凭据；日志不打印凭据值（复用 redact()）",
-      "status": "pr-open",
-      "notes": "PR #222 open，head fdbd8b0，CI 三绿（355 passed，新增 9）；真机四段原始输出进行中，未取得前不合",
+      "status": "merged",
+      "notes": "CI 三绿（355 passed，新增 9）+ 真机四段全通过：①写前 MCP_CREDENTIAL_NOT_FOUND ②写后 status=written、600、Bearer 透传到假 MCP 端点 ③0644 被拒 ④0600 恢复；原始记录 docs/reviews/assets/B31-I10/",
       "pr": 222,
-      "head_sha": "fdbd8b0"
+      "head_sha": "f325de5",
+      "merge_sha": "6be03a3"
     },
     {
       "id": "B31-I09b",
@@ -220,7 +221,7 @@
       ],
       "criteria": "删 Pod 重建后 profile 从 Gitea 重建、凭据重放、会话能起来（唯一判据，必须真机；过不了不合）",
       "status": "blocked",
-      "notes": "BL-D01/D05；G1 定丙后解封，等待 I06/I07/I10 三条前置落地"
+      "notes": "BL-D01/D05；I06/I07/I10 代码均已合入，但唯一判据是「删 Pod 重建后 profile 重建 + 凭据重放 + 会话能起」，必须真机 k8s；当前测试 VM 尚未用新镜像在 k3s 里跑过完整一 Pod 周期 → 仍阻塞"
     }
   ],
   "open_decisions": [
