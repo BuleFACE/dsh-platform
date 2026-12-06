@@ -187,6 +187,8 @@ services:
       - ../../packages/platform-core/src/identity/migrations:/sql/10-identity:ro
       - ../../packages/platform-core/src/org/migrations:/sql/20-org:ro
       - ../../packages/platform-core/src/session/migrations:/sql/30-session:ro
+      # B30-I36：butler 唤醒日志 wake_log 由 bootstrap 迁移建立（只读挂载，不复制 DDL）；40- 前缀排在 identity/org/session 之后。
+      - ../../packages/platform-core/src/butler/migrations:/sql/40-butler:ro
 
   # ── engine-bridge（薄网关 = base 的 SDK 宿主）────────────────────────────────
   engine-bridge:
