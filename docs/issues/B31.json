@@ -81,7 +81,10 @@
       "depends_on": ["B31-I03", "B31-I04", "B31-I05"],
       "files": ["packages/engine-bridge/src/profile-materialize.ts"],
       "criteria": "三文件物化幂等；本地手改 PROFILE_DIRTY 不覆盖；仓不可达 PROFILE_MATERIALIZE_UNAVAILABLE 且不退回本地生成；与 profile-store 受管区段共存",
-      "status": "planned"
+      "status": "merged",
+      "merge_sha": "382f81e",
+      "pr": 219,
+      "notes": "CI 三绿（engine-bridge 335 passed，新增 12 例）；真机全链待批次头构建"
     },
     {
       "id": "B31-I07",
@@ -90,7 +93,10 @@
       "depends_on": ["B31-I03", "B31-I04", "B31-I05"],
       "files": ["packages/engine-bridge/src/workspace-checkout.ts"],
       "criteria": "仓根等于 cwd；work/in/out 走 .git/info/exclude；空目录才 clone、非空复用；clone 失败 open 失败留错码",
-      "status": "planned"
+      "status": "merged",
+      "merge_sha": "5fb7149",
+      "pr": 220,
+      "notes": "CI 三绿（新增 11 例）；legacy DSH_LEGACY_HEADLESS=1 通道未接物化守卫（非默认路径）；真机全链待批次头构建"
     },
     {
       "id": "B31-I08",
@@ -108,8 +114,10 @@
       "depends_on": [],
       "files": ["deploy/k8s/24-engine-real.yaml", "deploy/scheduler/warmpool-deployment.yaml"],
       "criteria": "两份清单的 workspace emptyDir 含 sizeLimit: 2Gi 且注释写明依据（BL-C18、§8.4.3 :1077、§8.5.3 :1093、§9.2.24 :1278）；kubectl apply --dry-run=server 输出可见 sizeLimit",
-      "status": "in_progress",
-      "notes": "取值 2Gi 由批负责人定：/workspace/<sid> 装 checkout+work/out/in，节点可用盘约 21G，单 Pod 取 ≈10%；sizeLimit 压满仍为未测项（§8.5.5 :1097）"
+      "status": "pr-open-blocked",
+      "pr": 218,
+      "merge_sha": null,
+      "notes": "取值 2Gi 由批负责人定：/workspace/<sid> 装 checkout+work/out/in，节点可用盘约 21G，单 Pod 取 ≈10%；sizeLimit 压满仍为未测项（§8.5.5 :1097）。PR #218 清单改动已过 test VM server dry-run，但 CI test 红：packages/scheduler/src/k8s/manifests.ts:32 生成模板仍 emptyDir:{}、manifests.test.ts:28/40 断言死等裸对象，需放宽白名单同步（待批）"
     },
     {
       "id": "B31-I10",
