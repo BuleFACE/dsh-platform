@@ -23,6 +23,12 @@ ENV NODE_ENV=production \
 ENV GIT_SHA=$GIT_SHA
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
+# B31-I02：runtime 阶段加装 git——C4 profile 物化 / C3 workspace checkout-checkin 均以 Pod 内 git 为前提；
+# 2026-12-06 真机实测本镜像与 base-node 基镜像内 git 均 MISSING。单条 RUN 完成 update→install→清索引，
+# root 身份执行（在 USER node 之前）；不引入凭据、不 COPY .env、不产生 .git 元数据。
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 USER node
 # 24 批裁决：ENV_CLEAN 断言烤进构建期
 RUN test ! -e /app/.env && echo ENV_CLEAN_BAKED
