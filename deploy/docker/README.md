@@ -43,7 +43,23 @@ docker run --rm <registry>/dsh-agent/base-node:24-bookworm-slim node -v
 - 本镜像只承载 dsh base 运行时；`engine-bridge.Dockerfile` 仍不内置运行时闭包，两者由 compose / k8s 清单编排到同一 Pod。
 - 本机不构建镜像；真实构建、`-test` 推送与 `docker run --rm <镜像> dsh --version` 冒烟属批次级验收（由 GitHub Actions 流水线执行，见下节）。
 
-## 4. 推送策略（B27-I03 追加范围；B30-I02 补测试镜像口径）
+## 4. 镜像内置 git（B31-I02）
+
+2026-12-06 真机实测：`dsh-engine-bridge` / `dsh-runtime` / `dsh-platform-core` 容器内 `git --version` 全部 MISSING，基镜像 `base-node:24-bookworm-slim` 同样没有。B31 C3（workspace checkout/checkin）与 C4（profile 物化）链路均以 Pod 内 git 为前提，故在三个业务镜像的 **runtime 阶段**补齐。
+
+| 项 | 口径 |
+|---|---|
+| 覆盖镜像 | `dsh-runtime`、`engine-bridge`、`platform-core`（build 阶段不装，git 不进最终镜像层） |
+| 版本来源 | Debian bookworm 官方 apt 源（与 `24-bookworm-slim` 同发行版）；`apt-get install -y --no-install-recommends git ca-certificates`，版本以构建期 bookworm 仓库快照为准 |
+| apt 层写法 | 单条 `RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*`；root 身份执行（在 `USER node` 之前） |
+| 体积增量预估 | **+40~50MB/镜像**（git 及依赖、ca-certificates）；实测待构建后以 `docker images` / 分层对比留痕 |
+| 离线构建影响 | 构建机需可达 Debian apt 源；纯离线环境需预置 apt 镜像源或本地包源，否则该层构建失败（见回执风险节） |
+
+**为什么不由 base-node 带**：`base-node:24-bookworm-slim` 基镜像**不在本仓构建**，属仓外手工交付产物，本仓无权改其 Dockerfile；本轮只在三个业务镜像 runtime 阶段补齐。若后续要把 git 下沉到基镜像，需在基镜像交付侧同步重新打包推 ACR，不在本条范围。
+
+**纪律重申**：apt 层不引入任何凭据、不 COPY `.env`、不产生 `.git` 元数据；运行配置仍一律部署期经 env / Secret 注入。
+
+## 5. 推送策略（B27-I03 追加范围；B30-I02 补测试镜像口径）
 
 - 触发：push 到 `main` 或 `feat/**`；另支持 `workflow_dispatch` 手动触发。
 - 仅 `main` 分支构建后推送 ACR（tag `v<github.run_number>`）；`feat/**` 及其他 ref 只构建核验，**不推送**。该既有口径未改。
@@ -51,6 +67,6 @@ docker run --rm <registry>/dsh-agent/base-node:24-bookworm-slim node -v
 - B30-I02 测试镜像口径：`workflow_dispatch` 提供 `push_test_image` 输入项；勾选后推送到**独立测试仓库名** `<镜像名>-test`，tag 为 `b30-<提交号前 7 位>`；发布仓库名与 `v<run_number>` 口径不变。隔离原因：同步器在清单缺失时按"最新创建"自动发现，测试镜像若落在发布仓库名下，会被误选为升级目标。
 - 凭据缺失或登录失败时，守卫步骤直接 `::error::` 退出，不静默超时。
 
-## 5. 回滚
+## 6. 回滚
 
 workflow 改动可 `git revert` 对应提交，回到单源版本。各 Dockerfile 的 `FROM` 行不在本 issue 范围内（换源属另一议题）。

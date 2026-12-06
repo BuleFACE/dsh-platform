@@ -28,6 +28,13 @@ RUN mkdir -p /tmp/npm-cache "${DSH_HOME}" \
  && npm cache clean --force \
  && rm -rf /tmp/npm-cache
 
+# B31-I02：runtime 阶段加装 git——C4 profile 物化 / C3 workspace checkout-checkin 均以 Pod 内 git 为前提；
+# 2026-12-06 真机实测本镜像与 base-node 基镜像内 git 均 MISSING。单条 RUN 完成 update→install→清索引，
+# root 身份执行（在 USER node 之前）；不引入凭据、不 COPY .env、不产生 .git 元数据。
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
 # 运行期可写目录（DSH_HOME 等）归非 root 用户 node；与同目录其他镜像的非 root 口径一致。
 RUN chown -R node:node /app
 USER node
