@@ -146,6 +146,7 @@ function makeHarness(
     spawn,
     maxProcesses: options.maxProcesses,
     ensureProfileDir: () => undefined,
+    materializeProfileDir: async () => undefined,
     onStdoutLine: (entry, line) => runner.feedSdkLine(entry, line),
     onStateChange: (entry, from, to) => runner.feedSdkStateChange(entry, from, to),
   });

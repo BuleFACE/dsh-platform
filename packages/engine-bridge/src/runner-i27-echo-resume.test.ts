@@ -151,6 +151,7 @@ function makeHarness(resume: ResumeBehavior): Harness {
 
   const host = new SdkHost({
     spawn,
+    materializeProfileDir: async () => undefined,
     onStdoutLine: (entry, line) => runner.feedSdkLine(entry, line),
     onStateChange: (entry, from, to) => runner.feedSdkStateChange(entry, from, to),
   });
