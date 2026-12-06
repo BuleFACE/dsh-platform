@@ -70,7 +70,16 @@ export interface WakeLogPort {
   start(input: { orgId: string; triggerEventId: string; sessionId?: string | null }): Promise<{ wakeId: string }>;
   finish(
     wakeId: string,
-    input: { outcome: 'ok' | 'failed' | 'dead'; sessionId?: string | null },
+    input: {
+      outcome: 'ok' | 'failed' | 'dead';
+      sessionId?: string | null;
+      /** 上游失败码 + message（仅失败落账；成功或无上游细节时为 NULL）。 */
+      reason?: string | null;
+      /** 归属 agent id；本轮链路尚无来源，恒为 NULL（I45b 接通会话装配后回填）。 */
+      agentId?: string | null;
+      /** 归属 preset id；同上，恒为 NULL。 */
+      presetId?: string | null;
+    },
   ): Promise<unknown>;
 }
 
@@ -116,6 +125,26 @@ export function buildWakePrompt(input: WakeRoundInput): string {
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
+}
+
+/**
+ * reason 落库长度上限：上游 message 可能很长（整段错误页 / 堆栈 / 转义 JSON），
+ * 截断避免一行 `wake_log` 被撑爆；截断尾标明确标出「被截过」，排查时不会误读全文。
+ */
+export const MAX_WAKE_REASON_LENGTH = 500;
+
+/** 从未知异常里拆出上游错误码与 message：适配器错误带独立 code；取不到码记 UNKNOWN。 */
+function describeUpstream(error: unknown): { code: string; message: string } {
+  const maybeCode = (error as { code?: unknown } | null)?.code;
+  const code = typeof maybeCode === 'string' && maybeCode.trim() !== '' ? maybeCode : 'UNKNOWN';
+  const message = error instanceof Error && error.message !== '' ? error.message : String(error);
+  return { code, message };
+}
+
+/** reason 落库前按上限截断（尾标 `…(truncated)`）。 */
+function truncateReason(text: string): string {
+  if (text.length <= MAX_WAKE_REASON_LENGTH) return text;
+  return `${text.slice(0, MAX_WAKE_REASON_LENGTH)}…(truncated)`;
 }
 
 /** 超时包装：不取消下层的模型调用（那由 facade 自己管），只保证本条不会永远挂着。 */
@@ -166,16 +195,29 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
       return { outcome: 'failed', reason: 'wake-log-start-failed', retryable: true };
     }
 
-    const finish = async (outcome: 'ok' | 'failed', sessionId: string | null, reason?: string): Promise<WakeRoundResult> => {
+    const finish = async (
+      outcome: 'ok' | 'failed',
+      sessionId: string | null,
+      resultReason?: string,
+      persistedReason?: string,
+    ): Promise<WakeRoundResult> => {
       try {
-        await options.wakeLog.finish(wakeId, { outcome, sessionId });
+        await options.wakeLog.finish(wakeId, {
+          outcome,
+          sessionId,
+          reason: persistedReason === undefined ? null : truncateReason(persistedReason),
+          // agent_id / preset_id：本轮链路尚无归属来源（待 I45b 从会话装配结果带出），
+          // 取不到就写 null，不造值、不猜。
+          agentId: null,
+          presetId: null,
+        });
       } catch (error) {
         // 记账失败不该掩盖真正的结论：结论照回，只记一行
         notify(error, 'wake-log', input.orgId);
       }
       return outcome === 'ok'
         ? { outcome: 'ok', ...(sessionId === null ? {} : { detail: `session=${sessionId}` }) }
-        : { outcome: 'failed', reason: reason ?? 'wake-failed', retryable: retryableOf(reason) };
+        : { outcome: 'failed', reason: resultReason ?? 'wake-failed', retryable: retryableOf(resultReason) };
     };
 
     /* ② 开/续接管家会话 */
@@ -189,7 +231,13 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
       sessionId = opened.sessionId;
     } catch (error) {
       notify(error, 'session', input.orgId);
-      return await finish('failed', null, 'session-open-failed');
+      const upstream = describeUpstream(error);
+      return await finish(
+        'failed',
+        null,
+        'session-open-failed',
+        `session-open-failed:${upstream.code}:${upstream.message}`,
+      );
     }
 
     /* ③ 把本轮 prompt 作为用户轮写进会话（模型侧要能看到"这次为什么被叫醒"） */
@@ -204,7 +252,13 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
       });
     } catch (error) {
       notify(error, 'write-back', input.orgId);
-      return await finish('failed', sessionId, 'session-write-failed');
+      const upstream = describeUpstream(error);
+      return await finish(
+        'failed',
+        sessionId,
+        'session-write-failed',
+        `session-write-failed:${upstream.code}:${upstream.message}`,
+      );
     }
 
     /* ④ 经 facade 跑一轮 */
@@ -223,13 +277,25 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
       );
       if (!result.ok) {
         // 401/403 是"令牌不对"，重试不会变对 → retryable:false（这就是不死循环的实现点）
-        const reason = `facade-${String(result.status)}${result.code === undefined ? '' : `-${result.code}`}`;
-        return await finish('failed', sessionId, reason);
+        const tag = `facade-${String(result.status)}${result.code === undefined ? '' : `-${result.code}`}`;
+        const upstreamMessage = result.message === undefined || result.message === '' ? undefined : result.message;
+        return await finish(
+          'failed',
+          sessionId,
+          tag,
+          upstreamMessage === undefined ? undefined : `${tag}:${upstreamMessage}`,
+        );
       }
       reply = result.content;
     } catch (error) {
       notify(error, 'facade', input.orgId);
-      return await finish('failed', sessionId, 'facade-error');
+      const upstream = describeUpstream(error);
+      return await finish(
+        'failed',
+        sessionId,
+        'facade-error',
+        `facade-error:${upstream.code}:${upstream.message}`,
+      );
     }
 
     if (reply.trim() === '') {
@@ -249,7 +315,13 @@ export function createWakeRunner(options: WakeRunnerOptions): WakeRunner {
       });
     } catch (error) {
       notify(error, 'write-back', input.orgId);
-      return await finish('failed', sessionId, 'session-write-failed');
+      const upstream = describeUpstream(error);
+      return await finish(
+        'failed',
+        sessionId,
+        'session-write-failed',
+        `session-write-failed:${upstream.code}:${upstream.message}`,
+      );
     }
 
     return await finish('ok', sessionId);

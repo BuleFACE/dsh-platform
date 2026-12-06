@@ -387,7 +387,6 @@ export class ButlerRuntime {
         {
           connection: connection as unknown as Pick<NatsConnection, 'jetstream' | 'jetstreamManager'>,
           dedupe,
-          wakeLog,
           runner: wakeRunner,
         },
       );

@@ -2,8 +2,11 @@
  * B29-I43 · 唤醒循环（v2 §4.2 / D-2）：按 org 过滤 → 每 org 串行队列 → 跑一轮 → ack/nak/term。
  *
  * 位置：ticker（I36）把「到期」翻成 `OrgEvent` 发进 `ORG_EVENTS`，本条把它消费掉、换成一个「唤醒」。
- * 「唤醒」本身（开会话、发 prompt、写回）是 I44 的 `WakeRunner`，本条只负责**调度与记账**：
+ * 「唤醒」本身（开会话、发 prompt、写回）是 I44 的 `WakeRunner`，本条只负责**调度与重试**：
  * 谁该醒、按什么顺序醒、醒完怎么 ack、失败了怎么重投。
+ *
+ * 记账（`wake_log` 的 start/finish）归 runner 独占：runner 手里才有 sessionId 与真实 outcome/上游错误，
+ * 队列层不再重复持久记账（I46 收口）；本条只透传结论给 ack/nak/term 语义。
  *
  * 四条硬口径：
  *   1. **每 org 串行、跨 org 并行**：同一组织的事件必须按顺序处理（组织内因果：先改任务状态再派活，
@@ -39,7 +42,6 @@ import {
 } from '../org/events/consumer.js';
 import { ORG_EVENTS_STREAM } from '../org/events/stream.js';
 import type { ProcessedEventRepository } from '../org/events/dedupe.repository.js';
-import type { WakeLogRepository } from './wake-log.repository.js';
 
 /** 默认 durable 名（`org-` 前缀由 I34 统一加）：`org-wake`。 */
 export const DEFAULT_WAKE_CONSUMER_NAME = 'wake';
@@ -87,8 +89,6 @@ export interface WakeLoopDeps {
   connection: Pick<NatsConnection, 'jetstream' | 'jetstreamManager'>;
   /** I33 的幂等表（`consumer` = durable 全名）。 */
   dedupe: Pick<ProcessedEventRepository, 'claim' | 'complete' | 'release'>;
-  /** I42 的唤醒日志；缺省则不记账（仅测试/降级用，生产必须给）。 */
-  wakeLog?: Pick<WakeLogRepository, 'start' | 'finish'>;
   /** I44 的唤醒执行。 */
   runner: WakeRunner;
 }
@@ -208,7 +208,7 @@ export async function startWakeLoop(options: WakeLoopOptions, deps: WakeLoopDeps
   const consumer = await stream.consumers.get(ORG_EVENTS_STREAM, ensure.config.durable_name as string);
   const messages: OrgEventMessagesLike = await consumer.consume({ max_messages: maxConcurrentOrgs * 2 });
 
-  /* ── 2) 单条：过滤 → 抢幂等位 → 排队跑 → 记日志 → 回结论 ── */
+  /* ── 2) 单条：过滤 → 抢幂等位 → 排队跑 → 回结论（记账归 runner） ── */
   const runOne = async (orgId: string, event: OrgEvent, deliveryCount: number): Promise<'ack' | 'retry' | 'drop'> => {
     const triggerEventId = event.event_id;
 
@@ -225,15 +225,6 @@ export async function startWakeLoop(options: WakeLoopOptions, deps: WakeLoopDeps
 
     return queue.run<'ack' | 'retry' | 'drop'>(orgId, async () => {
       stats.ran += 1;
-      let wakeId: string | null = null;
-      if (deps.wakeLog) {
-        try {
-          const started = await deps.wakeLog.start({ orgId, triggerEventId });
-          wakeId = started.wakeId;
-        } catch (error) {
-          notify(error instanceof Error ? error : new Error(String(error)), { orgId, eventId: triggerEventId });
-        }
-      }
 
       let result: WakeRoundResult;
       try {
@@ -242,24 +233,15 @@ export async function startWakeLoop(options: WakeLoopOptions, deps: WakeLoopDeps
         result = { outcome: 'failed', reason: error instanceof Error ? error.message : String(error) };
       }
 
-      const finishLog = async (outcome: 'ok' | 'failed'): Promise<void> => {
-        if (wakeId === null || !deps.wakeLog) return;
-        try {
-          await deps.wakeLog.finish(wakeId, { outcome });
-        } catch (error) {
-          notify(error instanceof Error ? error : new Error(String(error)), { orgId, eventId: triggerEventId });
-        }
-      };
-
+      // 记账（start/finish）在 runner 内部完成：队列层不重复持久记账（I46 收口）。
+      // 这里只按结果走幂等表与 ack/nak/term 语义，stats 口径保持不变。
       if (result.outcome === 'ok') {
         stats.ok += 1;
-        await finishLog('ok');
         await deps.dedupe.complete({ consumer: durableName, eventId: triggerEventId });
         return 'ack';
       }
 
       stats.failed += 1;
-      await finishLog('failed');
       // 失败释放占位：重投时能立刻重跑，而不是等 60s 租约过期
       await deps.dedupe.release({ consumer: durableName, eventId: triggerEventId });
       notify(new Error(`唤醒失败：${result.reason}`), { orgId, eventId: triggerEventId });

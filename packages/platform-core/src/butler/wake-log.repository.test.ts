@@ -43,6 +43,9 @@ function wakeRow(overrides: Partial<Record<string, unknown>> = {}): Record<strin
     ended_at: null,
     session_id: null,
     outcome: 'running',
+    reason: null,
+    agent_id: null,
+    preset_id: null,
     ...overrides,
   };
 }
@@ -156,6 +159,59 @@ describe('finish：running → 终态单向', () => {
     const pool = new FakePool();
     const repo = new WakeLogRepository(pool);
     await expect(repo.finish('', { outcome: 'ok' })).rejects.toThrow(/wakeId/);
+  });
+});
+
+describe('I46 扩列：reason / agent_id / preset_id 落账', () => {
+  it('finish 把 reason/agentId/presetId 写进 UPDATE 参数（顺序 $4/$5/$6）', async () => {
+    const pool = new FakePool();
+    const repo = new WakeLogRepository(pool);
+    pool.enqueue({ rows: [wakeRow({ outcome: 'failed', ended_at: '2026-12-04T01:00:09Z' })] });
+
+    await repo.finish('wk_1', {
+      outcome: 'failed',
+      reason: 'session-write-failed:INITIALIZE_FAILED:no adapter registered for provider "dsh-echo"',
+      agentId: 'agt_x',
+      presetId: 'ps_x',
+    });
+
+    const call = pool.lastCall;
+    expect(call.text).toContain('reason = COALESCE($4, reason)');
+    expect(call.text).toContain('agent_id = COALESCE($5, agent_id)');
+    expect(call.text).toContain('preset_id = COALESCE($6, preset_id)');
+    expect(call.params?.[3]).toBe(
+      'session-write-failed:INITIALIZE_FAILED:no adapter registered for provider "dsh-echo"',
+    );
+    expect(call.params?.[4]).toBe('agt_x');
+    expect(call.params?.[5]).toBe('ps_x');
+  });
+
+  it('三列不传时 COALESCE 保留原值（成功路径 reason 落 NULL，不覆盖既有值）', async () => {
+    const pool = new FakePool();
+    const repo = new WakeLogRepository(pool);
+    pool.enqueue({ rows: [wakeRow({ outcome: 'ok', ended_at: '2026-12-04T01:00:09Z' })] });
+    await repo.finish('wk_1', { outcome: 'ok' });
+    expect(pool.lastCall.params?.[3]).toBeNull();
+    expect(pool.lastCall.params?.[4]).toBeNull();
+    expect(pool.lastCall.params?.[5]).toBeNull();
+  });
+
+  it('mapRow 读出 reason/agentId/presetId（库里 NULL → null）', async () => {
+    const pool = new FakePool();
+    const repo = new WakeLogRepository(pool);
+    pool.enqueue({
+      rows: [
+        wakeRow({
+          reason: 'facade-503-UPSTREAM_UNAVAILABLE',
+          agent_id: 'agt_x',
+          preset_id: 'ps_x',
+        }),
+      ],
+    });
+    const row = await repo.get('wk_1');
+    expect(row?.reason).toBe('facade-503-UPSTREAM_UNAVAILABLE');
+    expect(row?.agentId).toBe('agt_x');
+    expect(row?.presetId).toBe('ps_x');
   });
 });
 

@@ -47,19 +47,30 @@ function harness(options: {
   startThrows?: boolean;
   hangChat?: boolean;
   timeoutMs?: number;
+  openError?: unknown;
+  appendError?: unknown;
 } = {}) {
   const calls: string[] = [];
   const turns: Array<{ role: string; content: string }> = [];
-  const finished: Array<{ wakeId: string; outcome: string; sessionId: string | null | undefined }> = [];
+  const finished: Array<{
+    wakeId: string;
+    outcome: string;
+    sessionId: string | null | undefined;
+    reason: string | null | undefined;
+    agentId: string | null | undefined;
+    presetId: string | null | undefined;
+  }> = [];
 
   const session: WakeSessionPort = {
     async openOrResume(input) {
       calls.push(`open:${input.orgId}:${input.principal}`);
+      if (options.openError !== undefined) throw options.openError;
       if (options.openThrows === true) throw new Error('PG down');
       return { sessionId: 's-butler-1', resumed: options.resumed ?? false };
     },
     async appendTurn(input) {
       calls.push(`append:${input.role}`);
+      if (options.appendError !== undefined) throw options.appendError;
       if (options.appendThrows === true) throw new Error('write failed');
       turns.push({ role: input.role, content: input.content });
     },
@@ -82,7 +93,14 @@ function harness(options: {
     },
     async finish(wakeId, input) {
       calls.push(`log:finish:${input.outcome}`);
-      finished.push({ wakeId, outcome: input.outcome, sessionId: input.sessionId });
+      finished.push({
+        wakeId,
+        outcome: input.outcome,
+        sessionId: input.sessionId,
+        reason: input.reason,
+        agentId: input.agentId,
+        presetId: input.presetId,
+      });
     },
   };
 
@@ -113,7 +131,14 @@ describe('createWakeRunner · 正常两路', () => {
     ]);
     expect(h.turns[0]?.role).toBe('user');
     expect(h.turns[1]).toEqual({ role: 'assistant', content: '今天不必行动。' });
-    expect(h.finished[0]).toEqual({ wakeId: 'wake-1', outcome: 'ok', sessionId: 's-butler-1' });
+    expect(h.finished[0]).toEqual({
+      wakeId: 'wake-1',
+      outcome: 'ok',
+      sessionId: 's-butler-1',
+      reason: null,
+      agentId: null,
+      presetId: null,
+    });
   });
 
   it('续接会话：resumed=true 时同样走完，且 sessionId 传给 facade', async () => {
@@ -202,7 +227,14 @@ describe('createWakeRunner · 各相位失败都落账', () => {
     const h = harness({ openThrows: true });
     const result = await h.runner(roundInput());
     expect(result).toEqual({ outcome: 'failed', reason: 'session-open-failed', retryable: true });
-    expect(h.finished[0]).toEqual({ wakeId: 'wake-1', outcome: 'failed', sessionId: null });
+    expect(h.finished[0]).toEqual({
+      wakeId: 'wake-1',
+      outcome: 'failed',
+      sessionId: null,
+      reason: 'session-open-failed:UNKNOWN:PG down',
+      agentId: null,
+      presetId: null,
+    });
   });
 
   it('写回失败 → session-write-failed，且不调 facade', async () => {
@@ -221,6 +253,58 @@ describe('createWakeRunner · 各相位失败都落账', () => {
       expect(result.reason).toBe('facade-error');
       expect(result.retryable).toBe(true);
     }
+  });
+});
+
+describe('I46：reason 落账 / 归属列留空 / 一次投递一行', () => {
+  const codedError = (code: string, message: string): Error & { code: string } => {
+    const error = new Error(message) as Error & { code: string };
+    error.code = code;
+    return error;
+  };
+
+  it('会话打开失败：wake_log.reason 含上游码与 message，返回结论仍用短标签', async () => {
+    const h = harness({ openError: codedError('INITIALIZE_FAILED', 'no adapter registered for provider "dsh-echo"') });
+    const result = await h.runner(roundInput());
+    expect(result).toEqual({ outcome: 'failed', reason: 'session-open-failed', retryable: true });
+    expect(h.finished[0]?.reason).toContain('INITIALIZE_FAILED');
+    expect(h.finished[0]?.reason).toContain('no adapter registered for provider "dsh-echo"');
+    expect(h.finished[0]?.agentId).toBeNull();
+    expect(h.finished[0]?.presetId).toBeNull();
+  });
+
+  it('写回失败：reason 带上游码与 message（BUTLER_SESSION_TURN_FAILED 之类）', async () => {
+    const h = harness({ appendError: codedError('BUTLER_SESSION_TURN_FAILED', '引擎流内错误：provider 未注册') });
+    const result = await h.runner(roundInput());
+    expect(result.outcome).toBe('failed');
+    expect(h.finished[0]?.reason).toContain('BUTLER_SESSION_TURN_FAILED');
+    expect(h.finished[0]?.reason).toContain('引擎流内错误：provider 未注册');
+  });
+
+  it('facade 非 2xx：reason 带上上游 message（码仍进短标签）', async () => {
+    const h = harness({
+      chat: async () => ({ ok: false, status: 503, code: 'UPSTREAM_UNAVAILABLE', message: 'engine busy' }),
+    });
+    const result = await h.runner(roundInput());
+    expect(result).toEqual({
+      outcome: 'failed',
+      reason: 'facade-503-UPSTREAM_UNAVAILABLE',
+      retryable: true,
+    });
+    expect(h.finished[0]?.reason).toContain('facade-503-UPSTREAM_UNAVAILABLE');
+    expect(h.finished[0]?.reason).toContain('engine busy');
+  });
+
+  it('一次投递只落一行账：start 一次、finish 一次（成功与失败各验）', async () => {
+    const ok = harness();
+    await ok.runner(roundInput());
+    expect(ok.calls.filter((c) => c.startsWith('log:start:'))).toHaveLength(1);
+    expect(ok.finished).toHaveLength(1);
+
+    const bad = harness({ appendThrows: true });
+    await bad.runner(roundInput());
+    expect(bad.calls.filter((c) => c.startsWith('log:start:'))).toHaveLength(1);
+    expect(bad.finished).toHaveLength(1);
   });
 });
 

@@ -174,25 +174,6 @@ function makeDedupe(overrides: { claimed?: boolean } = {}) {
   return { dedupe, calls, claims, completed, released };
 }
 
-function makeWakeLog(failStart = false) {
-  const starts: Array<{ orgId: string; triggerEventId: string }> = [];
-  const finishes: Array<{ wakeId: string; outcome: string }> = [];
-  let seq = 0;
-  const wakeLog = {
-    async start(input: { orgId: string; triggerEventId: string }) {
-      if (failStart) throw new Error('wake_log 插入失败');
-      starts.push(input);
-      seq += 1;
-      return { wakeId: `wk-${seq}` } as never;
-    },
-    async finish(wakeId: string, input: { outcome: string }) {
-      finishes.push({ wakeId, outcome: input.outcome });
-      return {} as never;
-    },
-  };
-  return { wakeLog, starts, finishes };
-}
-
 function eventOf(over: Partial<OrgEvent> = {}): OrgEvent {
   return {
     event_id: generateUlid(),
@@ -245,10 +226,9 @@ describe('B29-I43 唤醒循环：按 org 过滤 → 每 org 串行 → 跑一轮
     await handle.done();
   });
 
-  it('一条正常事件：claim(durable 全名 + 幂等键) → runner → wakeLog ok → complete → ack', async () => {
+  it('一条正常事件：claim(durable 全名 + 幂等键) → runner → complete → ack（记账归 runner，循环不持有 wakeLog）', async () => {
     const h = makeConnection();
     const d = makeDedupe();
-    const w = makeWakeLog();
     const seen: Array<{ orgId: string; triggerEventId: string; deliveryCount: number }> = [];
     const event = eventOf();
     const handle = await startWakeLoop(
@@ -256,7 +236,6 @@ describe('B29-I43 唤醒循环：按 org 过滤 → 每 org 串行 → 跑一轮
       {
         connection: h.connection as never,
         dedupe: d.dedupe,
-        wakeLog: w.wakeLog,
         runner: async (input) => {
           seen.push({ orgId: input.orgId, triggerEventId: input.triggerEventId, deliveryCount: input.deliveryCount });
           return { outcome: 'ok', detail: 'done' };
@@ -272,8 +251,6 @@ describe('B29-I43 唤醒循环：按 org 过滤 → 每 org 串行 → 跑一轮
       eventId: event.event_id,
       idempotencyKey: event.idempotency_key,
     });
-    expect(w.starts).toEqual([{ orgId: 'org-a', triggerEventId: event.event_id }]);
-    expect(w.finishes).toEqual([{ wakeId: 'wk-1', outcome: 'ok' }]);
     expect(d.completed).toEqual([event.event_id]);
     expect(d.released).toEqual([]);
     expect(h.events[0].outcome).toBe('ack');
@@ -403,16 +380,14 @@ describe('B29-I43 唤醒循环：按 org 过滤 → 每 org 串行 → 跑一轮
     await handle.done();
   });
 
-  it('runner 抛异常 → failed + release + wakeLog failed + nak（retry）', async () => {
+  it('runner 抛异常 → failed + release + nak（retry）；记账由 runner 内部落，循环不触碰 wakeLog', async () => {
     const h = makeConnection();
     const d = makeDedupe();
-    const w = makeWakeLog();
     const handle = await startWakeLoop(
       baseOptions,
       {
         connection: h.connection as never,
         dedupe: d.dedupe,
-        wakeLog: w.wakeLog,
         runner: async () => {
           throw new Error('模型超时');
         },
@@ -424,7 +399,6 @@ describe('B29-I43 唤醒循环：按 org 过滤 → 每 org 串行 → 跑一轮
 
     expect(d.released).toEqual([event.event_id]);
     expect(d.completed).toEqual([]);
-    expect(w.finishes).toEqual([{ wakeId: 'wk-1', outcome: 'failed' }]);
     expect(h.events[0].outcome).toBe('nak');
     expect(h.events[0].nakDelayMs).toBeGreaterThan(0);
     handle.stop();
@@ -479,7 +453,7 @@ describe('B29-I43 唤醒循环：按 org 过滤 → 每 org 串行 → 跑一轮
     await handle.done();
   });
 
-  it('wakeLog 缺省：不记账也照常跑（不抛）', async () => {
+  it('循环不持有 wakeLog 依赖也照常跑（不抛）', async () => {
     const h = makeConnection();
     const d = makeDedupe();
     const handle = await startWakeLoop(
@@ -489,23 +463,6 @@ describe('B29-I43 唤醒循环：按 org 过滤 → 每 org 串行 → 跑一轮
     h.feed.push(messageOf(eventOf()));
     await waitFor(() => handle.stats().ok === 1);
     expect(d.completed).toHaveLength(1);
-    handle.stop();
-    await handle.done();
-  });
-
-  it('wakeLog.start 抛错：不中断唤醒，finish 不再被调', async () => {
-    const h = makeConnection();
-    const d = makeDedupe();
-    const w = makeWakeLog(true);
-    const errors: string[] = [];
-    const handle = await startWakeLoop(
-      { ...baseOptions, onError: (error) => errors.push(error.message) },
-      { connection: h.connection as never, dedupe: d.dedupe, wakeLog: w.wakeLog, runner: async () => ({ outcome: 'ok' }) },
-    );
-    h.feed.push(messageOf(eventOf()));
-    await waitFor(() => handle.stats().ok === 1);
-    expect(w.finishes).toEqual([]);
-    expect(errors.some((m) => m.includes('wake_log 插入失败'))).toBe(true);
     handle.stop();
     await handle.done();
   });
