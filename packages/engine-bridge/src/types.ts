@@ -34,10 +34,10 @@ export interface PresetRequest {
   cwd?: string;
 }
 
-/** 预设装载结果四态：mounted / dormant / unwired / failed。 */
+/** 预设装载结果五态：mounted / skipped / dormant / unwired / failed。 */
 export interface PresetMountOutcome {
   mounted: boolean;
-  status: 'mounted' | 'dormant' | 'unwired' | 'failed';
+  status: 'mounted' | 'skipped' | 'dormant' | 'unwired' | 'failed';
   sessionId?: string;
   presetId?: string;
   /** 引擎持久化投影 header 里的 agentPreset（装载成功的强证据）；不可得时为 null。 */
