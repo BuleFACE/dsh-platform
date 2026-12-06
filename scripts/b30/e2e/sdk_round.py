@@ -12,9 +12,9 @@
   不重映射类型、不发明新事件名；
 - 内部面鉴权只认 `X-Internal-Token`。
 
-事件类型白名单（桥接既有 NDJSON，见 engine-bridge `runner.ts` / `sdk-bridge.test.ts`）：
-`status / thinking / text / tool_call / tool_result / final / error`，
-外加子智能体新行型 `subagent_started / subagent_finished`。
+事件类型白名单（B30-I43）：跟随 `packages/shared/src/engine/types.ts` 的 `EngineEvent`
+联合闭集；桥原生行型（`status / thinking / text / final` 等）若回流到汇总层且不在此
+闭集内，会计入 `unknownTypes`，属契约漂移，需回 types.ts 核对后再放开。
 
 退出码：0 正常；2 用法 / 配置错误；4 鉴权或远端错误；5 事件流中断不可续。
 """
@@ -39,16 +39,17 @@ except ImportError as exc:  # pragma: no cover - 环境缺 SDK 时给出可读�
     print(f"[sdk-round] 无法导入 dsh_sdk：{exc}；设置 $DSH_SDK_PATH 指向 clients/python/dsh-sdk，或先安装客户端包。", file=sys.stderr)
     sys.exit(2)
 
+# 跟随 EngineEvent 闭集，改动需同步 types.ts。
+# 取值逐字抄自 packages/shared/src/engine/types.ts 的 `EngineEvent` 联合（type 字段），
+# 不从本表手打新增：types.ts 增删事件类型时，此处必须同步增删。
 ALLOWED_EVENT_TYPES = {
-    "status",
-    "thinking",
-    "text",
-    "tool_call",
-    "tool_result",
-    "final",
+    "session.opened",
+    "stream.delta",
+    "tool.call",
+    "tool.result",
+    "stream.done",
     "error",
-    "subagent_started",
-    "subagent_finished",
+    "session.closed",
 }
 
 
