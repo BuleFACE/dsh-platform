@@ -24,6 +24,13 @@ import type { EngineChannelMode } from './config.js';
 export const PRESET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
+ * 平台侧 id 形态分流（B30-I42）：`agt_…`（agentId）/ `ps_…`（presetId）是平台 DB 概念，
+ * 引擎 registry 是 npm 包概念；SDK 形态下平台 id 不走引擎 mount，预设生效路径是
+ * I37b 解析 → 进程级 patch 渲染。命中该前缀的值不传给薄驱动客户端，只留跳过日志。
+ */
+export const PLATFORM_PRESET_ID_RE = /^(agt_|ps_)/;
+
+/**
  * 「会话已存在」归因匹配（保守）：只认明确的存在类措辞，绝不匹配 `not found`，
  * 以免把「会话不存在却走了续接」这类真实错误掩盖成一次重试。
  */
@@ -331,6 +338,13 @@ export class PresetChannel {
    * 驱动失败同样降级为 failed 结果，由调用方决定是否记审计。
    */
   async ensure(request: PresetRequest): Promise<PresetMountOutcome> {
+    // B30-I42：平台 id（agt_/ps_ 前缀）不传给引擎 mount。SDK 形态下装载通道本就是死的，
+    // 平台 preset 的生效路径是 I37b 解析 → 进程级 patch 渲染；这里只留一条可 grep 的跳过日志，
+    // 返回值如实标 `mounted:false`，绝不伪造成 `mounted:true`。
+    if (PLATFORM_PRESET_ID_RE.test(request.presetId)) {
+      this.deps.log?.(`[bridge-preset] mount=skipped reason=platform-id value=${request.presetId}`);
+      return { mounted: false, status: 'skipped', presetId: request.presetId, detail: 'platform-id' };
+    }
     if (!this.enabled) {
       if (!this.dormantLogged) {
         this.dormantLogged = true;

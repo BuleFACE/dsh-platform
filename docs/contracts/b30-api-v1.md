@@ -238,6 +238,17 @@ OpenAI 兼容门面入口（SSE 流式）。
 | 错误码 | `401 UNAUTHORIZED`（内部令牌缺失 / 无效）；`404 AGENT_NOT_FOUND`（agent 不存在，错误码沿用既有 agent 端点）；`503 UPSTREAM_UNAVAILABLE`（PG 未配置 / 仓储休眠） |
 | 备注 | 与 §2.3 `GET /v1/agents/:id` 是两条独立路径：公开面走平台令牌 + scope + 跨组织 `403` 口径；本内部口只验内部令牌，不做组织 / 状态可见性过滤 |
 
+### 6.4 `agentPreset` 在 SDK 形态下的语义（B30-I42 新增）
+
+SDK 形态（`dsh-sdk-app` profile）下，`metadata.agentPreset` 是**平台侧绑定提示**：取值为平台 id（`agt_…` agentId / `ps_…` presetId）时，桥**不向引擎 registry 发起 mount**，预设生效路径是 I37b 解析 → 进程级 patch 渲染（profile 注册表覆盖行 + 插件 insert 行），不走引擎 npm 包注册表。其余取值（npm 包名、本地绝对路径）沿用既有装载通道行为，本条不改。
+
+| 项 | 内容 |
+| --- | --- |
+| 分流形态 | `metadata.agentPreset` 命中正则 `^(agt_\|ps_)` 即判为平台 id |
+| 桥行为 | 跳过引擎 mount；返回 `{ mounted: false, status: 'skipped', detail: 'platform-id' }`；留痕日志 `[bridge-preset] mount=skipped reason=platform-id value=<原值>` |
+| 生效路径 | 平台 id 经 I37b 解析器解析为绑定 presetId，再由进程级 patch 渲染落到 SDK profile；引擎 registry 不参与本路径 |
+| 不变项 | 非平台前缀取值（npm 包名 / 绝对路径）原样进既有装载通道；dormant / unwired / 既有失败路径判据一律不变 |
+
 ---
 
 ## 附录 A. 预设 manifest 与 `plugins[]` 字段口径（沿用 I06）
