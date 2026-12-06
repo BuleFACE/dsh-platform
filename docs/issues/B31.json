@@ -104,20 +104,21 @@
       "wave": 4,
       "depends_on": ["B31-I07"],
       "files": ["packages/engine-bridge/src/workspace-checkin.ts"],
-      "criteria": "git add -f outputs/ + commit + push；push 成功才 ready；失败留 pending 不阻断轮次；先 git 后 archive；时间戳由 L2 生成",
-      "status": "planned"
+      "criteria": "git add -f outputs/ + commit + push；push 成功才 ready；失败留 pending 不阻断轮次；先 git 后 archive；时间戳由 L2 生成；禁 force push",
+      "status": "in_progress",
+      "issue": 221
     },
     {
       "id": "B31-I09a",
       "title": "workspace emptyDir 补 sizeLimit",
       "wave": 3,
       "depends_on": [],
-      "files": ["deploy/k8s/24-engine-real.yaml", "deploy/scheduler/warmpool-deployment.yaml"],
-      "criteria": "两份清单的 workspace emptyDir 含 sizeLimit: 2Gi 且注释写明依据（BL-C18、§8.4.3 :1077、§8.5.3 :1093、§9.2.24 :1278）；kubectl apply --dry-run=server 输出可见 sizeLimit",
-      "status": "pr-open-blocked",
+      "files": ["deploy/k8s/24-engine-real.yaml"],
+      "criteria": "只改 24-engine-real.yaml 一处；workspace emptyDir 含 sizeLimit: 2Gi 且注释写明依据（BL-C18、§8.4.3 :1077、§8.5.3 :1093、§9.2.24 :1278）；kubectl apply --dry-run=server 输出可见 sizeLimit",
+      "status": "pr-open",
       "pr": 218,
       "merge_sha": null,
-      "notes": "取值 2Gi 由批负责人定：/workspace/<sid> 装 checkout+work/out/in，节点可用盘约 21G，单 Pod 取 ≈10%；sizeLimit 压满仍为未测项（§8.5.5 :1097）。PR #218 清单改动已过 test VM server dry-run，但 CI test 红：packages/scheduler/src/k8s/manifests.ts:32 生成模板仍 emptyDir:{}、manifests.test.ts:28/40 断言死等裸对象，需放宽白名单同步（待批）"
+      "notes": "2026-12-07 范围收窄：撤掉 warmpool-deployment.yaml 改动（该文件是定案待删的暖池残留，见 doc_debt D6），不碰 packages/scheduler/**。取值 2Gi 由批负责人定；sizeLimit 压满仍为未测项（§8.5.5 :1097）"
     },
     {
       "id": "B31-I10",
@@ -150,7 +151,12 @@
     "基线 §8.5.2（概要与详细设计说明书-v1.9.md:1091）：『工作区本体不在 emptyDir 内』→『工作区本体不在 home emptyDir 内』。依据 v1.8 实测 §8.5.4（:1095）『emptyDir 挂 /workspace 即工作区根』；本轮不改基线文档，避免污染批次 diff。",
     "基线 §8.5.5（:1097）/§13：emptyDir sizeLimit 压满、medium: Memory(tmpfs)、SIGKILL 强杀路径仍为未测项，B31 只证清单语义。",
     "base-node:24-bookworm-slim 仍无 git（不在本仓构建），若将来 base 层需要 git 操作，另立。",
-    "C5 凭据只做 echo 单条最小闭环：凭据存储后端、多凭据、轮换、加密均未做，记后续批次。"
+    "C5 凭据只做 echo 单条最小闭环：凭据存储后端、多凭据、轮换、加密均未做，记后续批次。",
+    "D6 暖池残留未删（P0，跨批，B31 不做）：deploy/scheduler/warmpool-deployment.yaml（整份）、packages/scheduler/src/k8s/manifests.ts:5 deploymentManifest()、manifests.test.ts:33,64 双份对齐断言（断言在 :21,28,40,55）、config/base.yaml:51-67 scheduler.warmPool+autoscaler、scripts/k8s/warmpool_{poc,scheduler_deploy,scheduler_lib,scheduler_probe,scheduler_stabilize}.py、生成器调用方 kubectl-client.ts:126-127 与 rest-client.ts:209-210、config/loader.ts:81,108,145-162,224 与 config/types.ts:3,112。需单独立批（建议紧邻 IM 网关批次前后，由用户定）。参照 新人上手指南:185、R9:1161（P0 删清单/生成器）。",
+    "D7 I07 legacy 通道缺口：workspace 物化守卫接在 SDK 常驻通道拉起前；legacy 一次性通道（DSH_LEGACY_HEADLESS=1，非默认）未接守卫。不许含糊成已覆盖。",
+    "D8 I06/I07 无真机结论：只到 CI 三绿；PR 阶段不构建镜像是既定口径的必然结果。台账状态词固定「CI 三绿 / 真机待构建」，不许写已验证。",
+    "D9 @dsh/shared 在 engine-bridge 镜像内能否解出（link:../shared 若只 COPY dist 会指空）：并入 I02 构建待验清单。",
+    "D10 暖池残留定性连带结论：I09a 不给 warmpool-deployment.yaml 补 sizeLimit（给待删文件做增强），只改 24-engine-real.yaml 一处。"
   ]
 }
 
