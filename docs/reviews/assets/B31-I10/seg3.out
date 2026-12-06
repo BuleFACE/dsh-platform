@@ -1,0 +1,9 @@
+dsh: warning: 5 entries did not activate
+authorization (@deepseek-ai/dsh-authorization): pending (waiting for service: credentials)
+deepseek-account (@deepseek-ai/dsh-deepseek-account): pending (waiting for services: credentials, authorization)
+credentials (@deepseek-ai/dsh-credentials-local): Error: credentials-local: /h/.credentials.yaml is readable beyond its owner (mode 644); run "chmod 600 /h/.credentials.yaml" before starting again
+    at assertOwnerOnly (file:///app/runtime/dsh/node_modules/@deepseek-ai/dsh-credentials-local/lib/index.js:104:8)
+    at async LocalCredentialProvider.loadInitial (file:///app/runtime/dsh/node_modules/@deepseek-ai/dsh-credentials-local/lib/index.js:656:3)
+    at async [cordis.init] (file:///app/runtime/dsh/node_modules/@deepseek-ai/dsh-credentials-local/lib/index.js:461:3)
+mcp-manager (@deepseek-ai/dsh-mcp-manager): pending (waiting for service: credentials)
+probe-mcp (file:///h/profiles/sdk/plugins/probe-mcp.mjs): pending (waiting for services: mcpManager, credentials)
