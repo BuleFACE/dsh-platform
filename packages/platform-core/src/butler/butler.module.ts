@@ -62,7 +62,7 @@ import { assembleButlerRunner } from './ports/runner-assembly.js';
 import { createButlerAgentService, type ButlerAgentService } from '../identity/butler-agent.service.js';
 import { IdentityRepository } from '../identity/identity.repository.js';
 import { PresetRepository } from '../org/preset.repository.js';
-import type { FacadeChatPort, WakeSessionPort } from './wake-runner.js';
+import type { WakeSessionPort } from './wake-runner.js';
 import { WakeLogRepository } from './wake-log.repository.js';
 
 /* ───────────────────────────── 配置 ───────────────────────────── */
@@ -93,7 +93,7 @@ export interface ButlerConfig {
   facadeBasePath: string;
   /** 内部会话面令牌（`X-Internal-Token`，复用 archive.internalToken 口径）；空 = session 端口未接线。 */
   internalToken: string;
-  /** facade 服务令牌（`act=service`，scope ⊇ `session:read`）；空 = facade 端口未接线。 */
+  /** façade 服务令牌（B30-I49 起 runner 不再消费；字段暂留以兼容部署 env，B31 收口清理）。 */
   facadeServiceToken: string;
   /** 出站模型 id；留空由 facade/引擎侧兜底。 */
   facadeModel: string;
@@ -191,8 +191,6 @@ export interface ButlerRuntimeDeps {
   wakeRunner?: WakeRunner;
   /** I28a：会话端口替身（测试用）；给了就不造 HTTP session adapter。 */
   sessionPort?: WakeSessionPort;
-  /** I28a：模型面端口替身（测试用）；给了就不造 HTTP facade adapter。 */
-  facadePort?: FacadeChatPort;
   /** I45b：管家绑 agent 服务；透传给 session adapter，开会话前先 ensure 专属 agent/预设。 */
   butlerAgentService?: ButlerAgentService;
   /** 唤醒循环启动器（默认 `startWakeLoop`；测试注入替身用）。**全文件只许一处调用**。 */
@@ -378,15 +376,14 @@ export class ButlerRuntime {
         },
       });
 
-    /* ⑥.5 I28a：装配生产 runner——session / facade 两端口的 HTTP adapter 接既有 wake_log 仓储。
-       显式 `deps.wakeRunner` 优先；未给则按配置组装，缺料（内部令牌 / facade 服务令牌为空）
-       返回 `null`，走下面的「未装配」守卫：不挂空 runner、不静默起第二个 org-wake 消费者。 */
+    /* ⑥.5 装配生产 runner——B30-I49 起只剩 session 一面（唤醒在会话里跑一轮，结论取 stream.done.text；
+       不再二次调 facade，构建 #16 的 MISSING_INPUT 根因就此消掉）。显式 `deps.wakeRunner` 优先；
+       未给则按配置组装，缺内部令牌 / 管家绑 agent 服务返回 `null`，走下面的「未装配」守卫。 */
     const assembly = assembleButlerRunner({
       config: this.config,
       wakeLog,
       pool,
       ...(this.deps.sessionPort === undefined ? {} : { sessionPort: this.deps.sessionPort }),
-      ...(this.deps.facadePort === undefined ? {} : { facadePort: this.deps.facadePort }),
       butlerAgentService,
     });
     const wakeRunner: WakeRunner | undefined = this.deps.wakeRunner ?? assembly?.runner;
@@ -395,7 +392,7 @@ export class ButlerRuntime {
     if (wakeRunner === undefined) {
       this.reason = 'wake-runner-not-assembled';
       this.logger.warn(
-        '[butler] 唤醒循环未启动：WakeRunner 还没装配（缺 session 内部令牌或 facade 服务令牌；' +
+        '[butler] 唤醒循环未启动：WakeRunner 还没装配（缺 session 内部令牌或管家绑 agent 服务；' +
           '**不得**再起第二个 org-wake 消费者）。ticker 与 /mcp 已可用。',
       );
     } else {

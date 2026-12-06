@@ -260,16 +260,22 @@ export class ButlerSessionAdapter implements WakeSessionPort {
     this.logger.info?.(`[butler] 会话装配 agent=${ref.agentId} preset=${ref.presetId} org=${orgId}${suffix}`);
   }
 
+  /**
+   * 把 prompt 当 user 轮跑一轮，返回这一轮模型的正文。
+   *
+   * **只能是 user**：`/internal/sessions/:id/turns` 是「跑一轮」，平台→桥由 `composeInput()` 取最后一条
+   * user 消息拼 `turn.input`；只有 assistant 消息时 input 为空、桥回 400 `MISSING_INPUT`（构建 #16 真机实证）。
+   * 所以端口不再收 `role`；assistant 轮次由引擎在这一轮里自己落库，外面不用补、也补不进去（B30-I49）。
+   */
   async appendTurn(input: {
     sessionId: string;
     orgId: string;
     principal: string;
-    role: 'user' | 'assistant';
     content: string;
     triggerEventId: string;
-  }): Promise<void> {
+  }): Promise<{ replyText: string }> {
     const body = {
-      messages: [{ role: input.role, content: input.content }],
+      messages: [{ role: 'user', content: input.content }],
       metadata: {
         orgId: input.orgId,
         principal: input.principal,
@@ -309,7 +315,9 @@ export class ButlerSessionAdapter implements WakeSessionPort {
     }
 
     // NDJSON：每行一个 EngineEvent；流内 error 事件必须判出，不能当成正常收尾。
+    // B30-I49：正文从 `stream.done.text` 取；整轮没有 stream.done 说明链路没收口，判失败不猜正文。
     const text = await response.text();
+    let replyText: string | null = null;
     for (const line of text.split(/\r?\n/)) {
       const trimmed = line.trim();
       if (trimmed === '') continue;
@@ -330,6 +338,18 @@ export class ButlerSessionAdapter implements WakeSessionPort {
           `管家会话写回失败（上游 ${upstreamCode}）：${message}`,
         );
       }
+      if (event.type === 'stream.done') {
+        replyText = typeof event.text === 'string' ? event.text : '';
+      }
     }
+
+    if (replyText === null) {
+      throw new ButlerSessionAdapterError(
+        BUTLER_SESSION_ERROR_TURN_FAILED,
+        '管家会话一轮结束但未见 stream.done（链路未收口，不猜正文）',
+      );
+    }
+    // 空正文交给 runner 判 `WAKE_EMPTY_REPLY`：端口不吞、不造默认值。
+    return { replyText };
   }
 }
