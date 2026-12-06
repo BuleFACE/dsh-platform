@@ -29,7 +29,118 @@ export const CHECK_CODE = Object.freeze({
   TURN_END_MISSING: 'TURN_END_MISSING',
   HISTORY_MISSING: 'HISTORY_MISSING',
   HISTORY_NOT_INCREMENTED: 'HISTORY_NOT_INCREMENTED',
+  NO_PYTHON: 'NO_PYTHON',
+  BRIDGE_PRESET_LOG_MISSING: 'BRIDGE_PRESET_LOG_MISSING',
 });
+
+/** 运行时插件 schema 接受的 MCP transport（B30-I38；`http` 为废弃旧值，必须显式报错）。 */
+export const MCP_TRANSPORTS = Object.freeze(['stdio', 'streamable-http']);
+
+/**
+ * 校验 MCP transport 取值。
+ *
+ * @param {string} transport
+ * @returns {{ ok: boolean, transport: string, message: string }}
+ *   传废弃值 `http` 时明确报错并提示改用 `streamable-http`，不静默接受。
+ */
+export function validateMcpTransport(transport) {
+  const t = String(transport ?? '').trim().toLowerCase();
+  if (t === 'http') {
+    return { ok: false, transport: t, message: 'mcpTransport=http 已废弃：运行时插件 schema 只接受 stdio / streamable-http，请改用 streamable-http' };
+  }
+  if (MCP_TRANSPORTS.includes(t)) return { ok: true, transport: t, message: '' };
+  return { ok: false, transport: t, message: `mcpTransport 只支持 stdio / streamable-http，收到 ${t || '(空)'}` };
+}
+
+/**
+ * 探测 Python 驱动二进制（B30-I38）。
+ *
+ * 解析顺序：`DSH_PYTHON` 显式值优先 → `python3` 存在 → `python` 存在 → 都没有。
+ * **不硬编 `python3`**：存在性由注入的 `probe` 判定（便于纯函数自检）；调用方在真机侧
+ * 传 `spawnSync(bin, ['--version'])` 探测。
+ *
+ * @param {{ DSH_PYTHON?: string }} env
+ * @param {(bin: string) => boolean} probe 二进制存在性探测；返回 true 表示可执行
+ * @returns {{
+ *   bin: string, source: 'env' | 'python3' | 'python' | 'none', probed: string[],
+ * }}
+ *   `bin === ''` 表示三个候选都不可用，调用方判 FAIL 并把 `probed` 写进 detail。
+ */
+export function resolvePythonBin(env, probe) {
+  const exists = typeof probe === 'function' ? probe : () => false;
+  const explicit = String(env?.DSH_PYTHON ?? '').trim();
+  if (explicit !== '') {
+    return { bin: explicit, source: 'env', probed: [explicit] };
+  }
+  if (exists('python3')) return { bin: 'python3', source: 'python3', probed: ['python3'] };
+  if (exists('python')) return { bin: 'python', source: 'python', probed: ['python'] };
+  return { bin: '', source: 'none', probed: ['python3', 'python'] };
+}
+
+/**
+ * 07 轮次收尾事件判定（按驱动真实产出的类型，不臆造类型名）。
+ *
+ * 口径对齐 `sdk_round.py` 汇总：`final`（桥原生收尾行）/ `stream.done`（归一化收尾）/
+ * `turn/end`（SDK 原生行）任一出现即算本轮有收尾。
+ *
+ * @param {{ typeCounts?: Record<string, number> }} summary
+ * @returns {{ ok: boolean, endMarker: string | null }}
+ */
+export function detectRoundEnd(summary) {
+  const counts = summary && typeof summary === 'object' && summary.typeCounts && typeof summary.typeCounts === 'object'
+    ? summary.typeCounts
+    : {};
+  for (const type of ['final', 'stream.done', 'turn/end']) {
+    if (Number(counts[type] || 0) > 0) return { ok: true, endMarker: type };
+  }
+  return { ok: false, endMarker: null };
+}
+
+/**
+ * 桥日志预设命中判定（B30-I38 / I42 口径）。
+ *
+ * 命中任一即算桥侧预设链路成立：
+ * - `[bridge-preset] 预设解析命中 via=agent`（agentId → 绑定 presetId 回查）；
+ * - `[bridge-preset] 预设解析命中 via=direct`（presetId 直查）；
+ * - `mount=skipped reason=platform-id`（I42：`agt_`/`ps_` 平台标识跳过引擎 mount，只走 patch 渲染）。
+ *
+ * 注意：**mount 成功不再是 07 判据**；桥返回的 mount 状态文本只如实带出（`mountLines`），
+ * 不参与 ok 判定。
+ *
+ * @param {string} text `docker logs` 全文（stdout + stderr）
+ * @returns {{ ok: boolean, match: string | null, line: string | null, mountLines: string[] }}
+ */
+export function matchBridgePresetLog(text) {
+  const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const mountLines = lines
+    .filter((l) => /mounted["=:]*|mount=|agentPreset|status[=:]["']?(mounted|dormant|unwired|failed)/.test(l))
+    .slice(-3);
+  for (const line of lines) {
+    if (line.includes('预设解析命中 via=agent')) {
+      return { ok: true, match: 'via=agent', line, mountLines };
+    }
+    if (line.includes('预设解析命中 via=direct')) {
+      return { ok: true, match: 'via=direct', line, mountLines };
+    }
+    if (/mount=skipped\s+reason=platform-id/.test(line)) {
+      return { ok: true, match: 'mount=skipped:platform-id', line, mountLines };
+    }
+  }
+  return { ok: false, match: null, line: null, mountLines };
+}
+
+/**
+ * 桥侧 patch 产物清单归类（07 判据：`/tmp/dsh-patches/*.yml` 至少能列出一份产物）。
+ *
+ * @param {string[] | string} lines `docker exec … ls -t /tmp/dsh-patches/*.yml` 输出
+ * @returns {{ ok: boolean, products: string[] }}
+ */
+export function classifyPatchListing(lines) {
+  const products = (Array.isArray(lines) ? lines : String(lines ?? '').split(/\r?\n/))
+    .map((l) => l.trim())
+    .filter((l) => l !== '' && l.endsWith('.yml'));
+  return { ok: products.length > 0, products };
+}
 
 /**
  * 按 I25 渲染形状合成一份 e2e 预设 patch 产物 YAML。

@@ -41,9 +41,10 @@ restart-required 重启池键进程 → MCP probe → SDK 第一轮事件流 →
 | `DSH_ECHO_PLUGIN_NAME` | `local-echo` | 预设声明的回声 provider 插件条目名；模板预设不带，必须由预设显式声明 | 否 |
 | `DSH_ECHO_PLUGIN_PATH` | `/app/runtime/dsh/plugins/llm-echo.mjs` | 回声插件闭包内**绝对路径**；相对路径会被渲染器打进 `unrendered[]`，不进 `- insert:` | 否 |
 | `DSH_MCP_NAME` | `demo-mcp` | probe 展示用服务名 | 否 |
-| `DSH_MCP_TRANSPORT` | `http` | probe 连接方式：`http` / `stdio` | 否 |
-| `DSH_MCP_URL` | `http://127.0.0.1:8300/mcp` | http transport 的 MCP 端点 URL；缺省指向 compose 内 `mcp-demo` 演示占位服务（B30-I20，不是 MCP 本体） | 否 |
+| `DSH_MCP_TRANSPORT` | `streamable-http` | 预设条目 transport：`stdio` / `streamable-http`；旧值 `http` 在 00-config 自检阶段即报错并提示改用 `streamable-http`，不静默接受 | 否 |
+| `DSH_MCP_URL` | `http://127.0.0.1:8300/mcp` | streamable-http transport 的 MCP 端点 URL；缺省指向 compose 内 `mcp-demo` 演示占位服务（B30-I20，不是 MCP 本体） | 否 |
 | `DSH_MCP_COMMAND` / `DSH_MCP_ARGS` | （空） | stdio transport 的命令与逗号分隔参数 | 否 |
+| `DSH_PYTHON` | （空） | SDK driver（`sdk_round.py`）解释器显式路径；缺省探测顺序 `DSH_PYTHON` → `python3` → `python`，都没有则 07/08 判 `NO_PYTHON` | 否 |
 | `DSH_ECHO_PROVIDER` | `1` | 回声 provider 开关；取值 `1/0/true/false` | 否 |
 | `DSH_INTERNAL_TOKEN` | （空） | 内部令牌：仅 `/internal/*` 内部面认 `X-Internal-Token`（turn 回流等）；**v1 业务面（`/v1/agents`、`/v1/presets` 等）只认 Bearer**，内部令牌不能替代 login 跑通 03/03b/04 | **是**，不入日志 / 回执 |
 | `BOOTSTRAP_CLIENT_ID` / `DSH_CLIENT_ID` | （空） | 服务凭据登录 clientId；给了就由 `02b-login` 先 `dsh login` 落平台令牌 | 否 |
@@ -137,17 +138,17 @@ node scripts/b30/e2e/e2e-run.mjs --run
 
 | 步骤 | PASS 判据 | FAIL 判据 | SKIP 条件 |
 |---|---|---|---|
-| `00-config` | 地址可解析、transport 合法、回声开关取值合法、run 模式有内部令牌 | 任一配置非法 | — |
+| `00-config` | 地址可解析、transport 合法（`stdio` / `streamable-http`；`http` 报废弃并提示改名）、回声开关取值合法、run 模式有内部令牌 | 任一配置非法 | — |
 | `01-health` | platform-core 与 bridge `/healthz` 均 200 | 任一健康端点非 200 / 不可达 | — |
 | `02-compose-up` | `compose up -d` 退出码 0，`ps` 六服务在列 | 起栈非零退出 | `DSH_COMPOSE_SKIP=1` |
 | `02b-login` | `dsh login` 退出码 0，本地凭据目录落平台令牌 | login 非零退出 | 未给服务凭据 clientId/secret（此后 v1 步骤只能 401/403 收口；内部令牌不覆盖 v1 面） |
 | `03-agent-create` | 先 `agent ls` 按同名探测：命中复用其 `agentId`（`AGENT_REUSED=<id>`）；未命中才创建（`AGENT_CREATED=<id>`，`--from` 落 draft 预设并绑定 presetId）。平台列表契约只认 `orgId` 查询参数，取回后在内存按 `name` 精确匹配 | ls / create 非零退出 / 无 agentId | — |
 | `03b-agent-show` | 详情回带 `presetId`，且回读 `agentId` 与创建一致 | show 非零 / 响应非 JSON / agentId 不一致 / 未带 presetId | — |
-| `04-plugin-set` | 用 03b 回读的 presetId 回写 MCP 条目成功：`@deepseek-ai/dsh-mcp-client`，`serverName=mcp-kb`，`url=http://127.0.0.1:8300/mcp` | CLI 非零退出 / 03b 未回读到 presetId | — |
+| `04-plugin-set` | 用 03b 回读的 presetId 回写 MCP 条目成功：`@deepseek-ai/dsh-mcp-client`，`serverName=mcp-kb`，`transport=streamable-http`，`url=http://127.0.0.1:8300/mcp` | CLI 非零退出 / 03b 未回读到 presetId | — |
 | `04b-plugin-echo` | 用同一 presetId 回写回声插件条目：`local-echo`，package=闭包内绝对路径 `/app/runtime/dsh/plugins/llm-echo.mjs`，`config.mode=echo`；模板预设不带回声脚本，**必须由预设显式声明**，否则渲染产物无 `llm-echo.mjs` 行 | CLI 非零退出 / 03b 未回读到 presetId / 包名写成相对路径 | — |
 | `05-restart-pool` | bridge 重启后有界轮询 `/healthz`（200ms 间隔、30s 上限）拿到 200 | 重启非零 / 30s 上限内非 200（报最后状态码与探测次数，判据不放宽） | compose 跳过形态 |
 | `06-mcp-probe` | probe 退出码 0，工具数 > 0 | 退出码 1（连不上）/ 2（0 工具）/ 3（配置错） | 不允许 SKIP：probe 未拿到工具整体判 FAIL |
-| `07-round-1` | 事件数 > 0；类型全在白名单；存在 `final` / `stream.done` | 无事件 / 未知事件类型 / 缺收尾事件 | — |
+| `07-round-1` | driver 退出码 0 且汇总 JSON 可解析；事件数 > 0、类型全在白名单；出现收尾事件（`final` / `stream.done` / `turn/end`）；桥容器 `/tmp/dsh-patches/*.yml` 至少列出一份产物；桥日志命中 `预设解析命中 via=agent` / `via=direct` / `mount=skipped reason=platform-id`。**mount 成功不再是判据**（I42：平台标识跳过引擎 mount、只走 patch 渲染），桥返回的 mount 状态文本只在 detail 如实带出，不参与判定 | 无可用 Python 解释器 → `NO_PYTHON`；driver 非零退出 / 汇总 JSON 不可解析；无事件 / 未知事件类型 / 缺收尾事件；产物目录列不出 yml → `DUMP_PATCH_DIR_MISSING`；桥日志未命中预设链路 → `BRIDGE_PRESET_LOG_MISSING` | — |
 | `event-stream`（I26′） | `DSH_SESSIONS` 流内可取到本会话事件（回放事件数 > 0，且至少一条 `sessionId` 与 07 一致） | 流内取不到本会话事件 / 404 / 空流 → `EVENT_STREAM_EMPTY`；无会话 ID 同样判 FAIL，不降级 SKIP | — |
 | `replay-assert`（I26′） | 末条 `sessionId` 一致；业务 `sequence` 从 0 连续无洞；回放含本轮收尾标记（`run.finished` / `turn/end` / `status.phase=turn_end` / `step.finished:phase=final` / legacy `final`） | `SESSION_MISMATCH` 归属不一致；`SESSION_SEQ_GAP` seq 断洞；`TURN_END_MISSING` 看不到收尾；`EVENT_STREAM_EMPTY` 回放为空 | — |
 | `08-round-2-resume` | 打印两轮 `history` 计数且后者 > 前者；第二轮回带第一轮标记词 | `HISTORY_MISSING` 某轮取不到 `history=<n>`；`HISTORY_NOT_INCREMENTED` 未递增；`MARKER_MISSING` 未回带标记词 | 第一轮无 sessionId |
@@ -191,6 +192,8 @@ node scripts/b30/e2e/e2e-run.mjs --run
 | `HISTORY_MISSING` | 某一轮回声帧取不到 `history=<n>` 计数 | `08-round-2-resume` |
 | `HISTORY_NOT_INCREMENTED` | `history` 计数未递增（后者必须 > 前者） | `08-round-2-resume` |
 | `MARKER_MISSING` | 第二轮回复未回带第一轮标记词，上下文未延续 | `08-round-2-resume` |
+| `NO_PYTHON` | 07 / 08 探测不到可用 Python 解释器（`DSH_PYTHON` → `python3` → `python` 均不可用）；detail 列出探测过的候选 | `07-round-1` / `08-round-2-resume` |
+| `BRIDGE_PRESET_LOG_MISSING` | 桥日志未命中预设链路（`via=agent` / `via=direct` / `mount=skipped reason=platform-id` 均未见），或桥日志不可取 | `07-round-1` |
 | `DUMP_CHECK_UNAVAILABLE` | 执行手段不可用：本机无 docker 且未配置本地闭包路径，dump 自检无法起闭包（区别于产物目录缺失） | `dump-selfcheck` |
 
 ## 5. MCP probe 三态判据（风险 10 照妖镜）
@@ -255,7 +258,8 @@ e2e 主脚本把 probe 作为**必经步骤**：probe 未拿到工具（①②�
   stdout 含 `EVENT_STREAM_EMPTY`。
 - **纯函数干跑**：`node e2e-run.mjs --self-test` 不连真机，复核四标记核对、history 解析、
   回放连续 / 断洞 / 空流三组断言口径，以及 B30-I35 的 agent 名 / suffix 解析、同名复用匹配、
-  dump 三阶段失败码归类，末行 `SELFTEST=OK`。
+  dump 三阶段失败码归类；B30-I38 另覆盖 Python 探测顺序、transport 枚举（`http` 拒绝并提示改名）、
+  07 断言分类（收尾有 / 无、产物在 / 不在、桥日志命中 / 不命中），末行 `SELFTEST=OK`。
 
 ## 6. 回声 provider → 真模型切换
 
@@ -285,3 +289,6 @@ e2e 主脚本把 probe 作为**必经步骤**：probe 未拿到工具（①②�
 - **B30-I26 边界**：旧镜像（桥侧未含 I24/I25 渲染改动）上，桥 `/tmp/dsh-patches` 产物形状
   仍为 I09/I18 旧版，四标记必然不全；此时 `dump-selfcheck` 如实 FAIL，不用合成夹具顶替真机结果。
   真机 07 跑通后的事件流落盘 / 回放 / history 递增断言，须待含 I24/I25/I27 改动的新镜像复验。
+- **B30-I38 口径**：driver 解释器按 `DSH_PYTHON` → `python3` → `python` 探测（不硬编 `python3`）；
+  07 判据为「patch 产物在 + 桥日志命中预设链路 + 会话有收尾事件」，**不再断言引擎 mount 成功**
+  （I42：`agt_`/`ps_` 平台标识跳过 mount、只走 patch 渲染）；mount 状态文本仅在 detail 如实带出。
