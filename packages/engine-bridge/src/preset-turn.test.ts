@@ -6,7 +6,8 @@ import type { Server } from 'node:http';
 import type { BridgeConfig, BridgePresetConfig } from './types.js';
 import { EngineRunner } from './runner.js';
 import { createServer } from './http-server.js';
-import { PresetChannel, resolveDriverEntry } from './preset.js';
+import { LEGACY_HEADLESS_RUNTIME_ARGV, PresetChannel, resolveDriverEntry } from './preset.js';
+import { parseEngineChannel } from './config.js';
 
 const INTERNAL = 'preset-turn-token';
 
@@ -164,6 +165,43 @@ describe('预设 turn 通道 · 分叉判定（纯函数）', () => {
     const channel = new PresetChannel(undefined);
     const decision = channel.turnCommand({ sessionId: 's1', presetId: '', cwd: '/w', env: {} });
     expect(decision.kind).toBe('headless');
+  });
+
+  it('默认配置（两开关都不给）：无预设会话走 SDK 常驻宿主，决策不含 headless one-shot argv', () => {
+    const channel = new PresetChannel(undefined, { channelMode: parseEngineChannel({}).mode });
+    const decision = channel.turnCommand({ sessionId: 's1', presetId: '', cwd: '/w', env: {} });
+    expect(decision.kind).toBe('sdk-host');
+    // SDK 常驻路径不构造 legacy headless 段：无 `--profile headless`、无 `--json` one-shot 标记。
+    expect(decision.kind).not.toBe('headless');
+  });
+
+  it('DSH_LEGACY_HEADLESS=1 回退：无预设会话回到 legacy headless，固定运行时参数与改造前逐字一致', () => {
+    const channel = new PresetChannel(undefined, { channelMode: parseEngineChannel({ DSH_LEGACY_HEADLESS: '1' }).mode });
+    const decision = channel.turnCommand({ sessionId: 's1', presetId: '', cwd: '/w', env: {} });
+    expect(decision.kind).toBe('headless');
+    // 改造前 legacy one-shot 固定运行时参数（期望值硬编码在本测试，不用被测代码自算；
+    // runner.buildArgv 在其后追加 `--session-id` 与 `-`，完整 argv 顺序由 command-order.test.ts 钉死）。
+    expect(LEGACY_HEADLESS_RUNTIME_ARGV).toEqual(['--profile', 'headless', '--json']);
+  });
+
+  it('组合优先级：两开关同时给 → legacy 显式回退覆盖 SDK；仅给 SDK 开关 → sdk-host', () => {
+    const both = new PresetChannel(undefined, {
+      channelMode: parseEngineChannel({ DSH_SDK_HOST_ENABLED: '1', DSH_LEGACY_HEADLESS: '1' }).mode,
+    });
+    expect(both.turnCommand({ sessionId: 's1', presetId: '', cwd: '/w', env: {} }).kind).toBe('headless');
+
+    const sdkOnly = new PresetChannel(undefined, {
+      channelMode: parseEngineChannel({ DSH_SDK_HOST_ENABLED: '1' }).mode,
+    });
+    expect(sdkOnly.turnCommand({ sessionId: 's1', presetId: '', cwd: '/w', env: {} }).kind).toBe('sdk-host');
+  });
+
+  it('SDK 模式下带预设会话：通道休眠仍 PRESET_TURN_UNAVAILABLE，不回退 headless', () => {
+    const channel = new PresetChannel(undefined, { channelMode: 'sdk-host' });
+    const decision = channel.turnCommand({ sessionId: 's1', presetId: 'standard', cwd: '/w', env: {} });
+    expect(decision.kind).toBe('unavailable');
+    if (decision.kind !== 'unavailable') return;
+    expect(decision.code).toBe('PRESET_TURN_UNAVAILABLE');
   });
 
   it('带预设但通道休眠 → PRESET_TURN_UNAVAILABLE，且明说不回退 headless', () => {

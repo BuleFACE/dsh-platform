@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dsh-clients"
+version = "0.1.0"
+description = "DSH 平台 Python 客户端：SDK + CLI（内网演示期）"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.setuptools]
+package-dir = { "dsh_sdk" = "dsh-sdk/dsh_sdk", "dsh_cli" = "dsh-cli/dsh_cli" }
+packages = ["dsh_sdk", "dsh_cli"]
+
+[project.scripts]
+dsh = "dsh_cli.__main__:main"
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["dsh-sdk/tests", "dsh-cli/tests"]
+pythonpath = ["dsh-sdk", "dsh-cli"]
+# 两个包的测试目录存在同名 basename（test_agents.py）；importlib 模式按唯一模块加载，避免 prepend 模式的模块名冲突
+addopts = "-q --import-mode=importlib"

@@ -1,0 +1,351 @@
+/**
+ * B30-I09 / B30-I25 · 预设 → profile patch 渲染器（纯函数，不读写盘）。
+ *
+ * 口径（草案 §4.3 I09、决策 D-8、I01 进程级裁决、I25 实测口径）：
+ *  - **进程级固化**：一个常驻 base 进程服务一个（预设 × 模型路由）组合。
+ *    `profileName = <预设名>@<route>`，同预设不同 route 不得同名——模型路由是进程级选择，
+ *    换路由即换进程（I01 回执 2.2 第 2 条：provider/model 在 initialize 握手一次性固定）。
+ *  - **产物只含顶层 `- insert:` 新插件行**（I25）：
+ *    ① `package === '@deepseek-ai/dsh-mcp-client'` → `- insert:` 下的 dsh-mcp-client 行；
+ *    ② 本地脚本插件（路径形态 / `.mjs`/`.js` 后缀）→ `- insert:` 下的本地脚本行，
+ *       `name` 一律绝对路径（相对路径按 patch 文件目录解析，实测 ModuleNotFoundError）；
+ *    ③ 其余 npm 插件类型**不渲染进行内**，进 `unrendered[]` 由回执列出，不静默丢。
+ *  - 不再输出 `- id: preset-…` 预设声明行、`- id: agent-default-model` 模型选择行
+ *    （SDK 形态模型由 initialize 握手固定；预设注册表在 base 里默认 `disabled: true`，
+ *    需要时以同 id 覆盖行置 `disabled: false`）。
+ *
+ * 边界：本文件不查库、不读 env、不写文件；YAML 只是文本产物，落盘与增量合并归 I10。
+ * 本包保持零外部运行时依赖（对照 `types.ts` 文件头口径），类型在本地复刻平台侧形状，
+ * 不 import `@dsh/shared`。
+ */
+
+import path from 'node:path';
+
+/** D-8 特判的 MCP 客户端包名：命中即作为 `- insert:` 下的 dsh-mcp-client 行。 */
+export const MCP_CLIENT_PACKAGE = '@deepseek-ai/dsh-mcp-client';
+
+/** 预设注册表行 id（base bundle 默认 `disabled: true`；SDK 形态需要时覆盖为 false）。 */
+export const PRESET_REGISTRY_PLUGIN_ID = 'agent-preset-registry';
+
+/** 一条随预设固化的插件声明（与平台侧 `ComposedPlugin` 同构；本地复刻形状）。 */
+export interface RenderPlugin {
+  /** 预设内唯一名称（展示与引用键；mcp-client 条目同时作为其 `serverName`）。 */
+  name: string;
+  /** 插件包名（npm 包名或本地脚本绝对/相对路径）。 */
+  package: string;
+  /** 插件配置；敏感字段只允许 `${VAR}` 变量引用（平台侧合成期已校验，本条不重复校验）。 */
+  config: Record<string, unknown>;
+}
+
+/** 全局 provider 路由（B31-K02 落地；本条先定渲染输入形状）。 */
+export interface ProviderRoute {
+  /** 路由标识：进 `profileName` 的 `@<route>` 段。 */
+  route: string;
+  /** 引擎侧 provider 标识（预留；SDK 形态模型由 initialize 握手固定，本产物不再写模型选择行）。 */
+  provider: string;
+  /** 该路由下可选模型名清单（引擎侧模型 id）。 */
+  models: readonly string[];
+}
+
+/** 渲染输入：合成后的预设（平台侧 `composePreset` 产物形状）。 */
+export interface RenderPreset {
+  /** 预设稳定标识（头部注释留痕；I25 产物不再写预设声明行）。 */
+  presetId: string;
+  /** 预设展示名（进 `profileName` 与头部注释）。 */
+  name: string;
+  /** 人设/指令文本；本条仅写入头部注释留痕，落 persona/instructions 插件行归后续装配 issue。 */
+  systemPrompt: string;
+  /** 预设选定的模型名（必须落在路由表某条 route 的 `models` 内）。 */
+  model: string;
+  /** 随预设固化的插件清单（顺序保持声明顺序）。 */
+  plugins: readonly RenderPlugin[];
+}
+
+/** 组织配置（本条仅取 orgId/name 写头部注释留痕；组织段提示词已在合成期并入 systemPrompt）。 */
+export interface RenderOrgConfig {
+  orgId: string;
+  name: string;
+  responsibilities: string;
+}
+
+/** 映射不进进程级 patch 的插件条目（回执/日志列出，不静默丢）。 */
+export interface RenderUnrendered {
+  /** 预设内插件名。 */
+  name: string;
+  /** 原始包名 / 路径。 */
+  package: string;
+  /** 未映射原因类别。 */
+  reason: 'regular-npm-plugin' | 'local-script-relative-no-base';
+  /** 可读说明。 */
+  detail: string;
+}
+
+/** 渲染选项（纯函数入参，不读 env）。 */
+export interface RenderPatchOptions {
+  /** 本地脚本相对路径的解析基准目录；缺省时相对路径原样保留并进 `unrendered[]` 标注。 */
+  localPluginBaseDir?: string;
+}
+
+/** 渲染结果。 */
+export interface RenderProfilePatchResult {
+  /** `<预设名>@<route>`；同预设不同 route 必不同名。 */
+  profileName: string;
+  /** profile patch YAML 文本（Cordis patch 方言；落盘归 I10）。 */
+  patchYamlText: string;
+  /** 未映射进产物的插件清单（顺序保持声明顺序）。 */
+  unrendered: readonly RenderUnrendered[];
+}
+
+export type RenderProfilePatchErrorCode =
+  | 'missing-preset-name'
+  | 'missing-model'
+  | 'model-not-in-route'
+  | 'ambiguous-model-route';
+
+export class RenderProfilePatchError extends Error {
+  constructor(
+    readonly code: RenderProfilePatchErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'RenderProfilePatchError';
+  }
+}
+
+/** profile 名分段里需要归一的字符：路径分隔符与空白一律折成 `-`，避免污染目录名。 */
+const SEGMENT_RE = /[/\\\s]+/g;
+
+function sanitizeSegment(value: string): string {
+  return value.trim().replace(SEGMENT_RE, '-');
+}
+
+/** 字符串走 JSON 引号转义（与既有 `patch-synth.ts` 的 `yamlQuote` 同一口径）。 */
+function yamlQuote(value: string): string {
+  return JSON.stringify(value);
+}
+
+function resolveRoute(model: string, routes: readonly ProviderRoute[]): ProviderRoute {
+  const matches = routes.filter((route) => route.models.includes(model));
+  if (matches.length === 0) {
+    throw new RenderProfilePatchError(
+      'model-not-in-route',
+      `预设模型 ${yamlQuote(model)} 不在任何全局 provider 路由的 models 清单内`,
+    );
+  }
+  if (matches.length > 1) {
+    throw new RenderProfilePatchError(
+      'ambiguous-model-route',
+      `预设模型 ${yamlQuote(model)} 同时命中多条路由（${matches
+        .map((route) => route.route)
+        .join(', ')}），无法唯一确定进程组合`,
+    );
+  }
+  return matches[0] as ProviderRoute;
+}
+
+function dumpScalar(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  switch (typeof value) {
+    case 'string':
+      return yamlQuote(value);
+    case 'boolean':
+      return value ? 'true' : 'false';
+    case 'number':
+      return Number.isFinite(value) ? String(value) : 'null';
+    default:
+      // 对象/数组之外的原始类型兜底为 JSON 字符串，避免把 [object Object] 写进 YAML。
+      return yamlQuote(JSON.stringify(value));
+  }
+}
+
+/** 把一段插件配置序列化为 YAML 行；`indent` 为配置键所在行的前置缩进。 */
+function emitConfigLines(config: Record<string, unknown>, indent: string): string[] {
+  const lines: string[] = [];
+  for (const [key, raw] of Object.entries(config)) {
+    if (raw !== null && typeof raw === 'object') {
+      if (Array.isArray(raw)) {
+        lines.push(`${indent}${key}:`);
+        for (const item of raw) {
+          if (item !== null && typeof item === 'object') {
+            const child = item as Record<string, unknown>;
+            const [firstKey, firstValue] = Object.entries(child)[0] ?? [];
+            lines.push(`${indent}  - ${String(firstKey)}: ${dumpScalar(firstValue)}`);
+            for (const [childKey, childValue] of Object.entries(child).slice(1)) {
+              lines.push(`${indent}    ${childKey}: ${dumpScalar(childValue)}`);
+            }
+          } else {
+            lines.push(`${indent}  - ${dumpScalar(item)}`);
+          }
+        }
+      } else {
+        lines.push(`${indent}${key}:`);
+        lines.push(...emitConfigLines(raw as Record<string, unknown>, `${indent}  `));
+      }
+    } else {
+      lines.push(`${indent}${key}: ${dumpScalar(raw)}`);
+    }
+  }
+  return lines;
+}
+
+/** 把一段对象序列化为 YAML 内联映射文本（`{k: "v", ...}`）；空对象输出 `{}`。 */
+function inlineObject(value: Record<string, unknown>): string {
+  const entries = Object.entries(value);
+  if (entries.length === 0) return '{}';
+  return `{ ${entries.map(([k, v]) => `${yamlQuote(k)}: ${dumpScalar(v)}`).join(', ')} }`;
+}
+
+/**
+ * 渲染一条 dsh-mcp-client 行的 `config` 段（缩进 `indent`）。
+ * - streamable-http：`serverName / transport / url / headers`；
+ * - stdio：`serverName / transport / command / args / env / cwd`。
+ * 不写 `toolCallTimeoutMs / failOnStartupError`（per-turn 合成 patch 才带这些，进程级固化行按闭包文档形状）。
+ */
+function emitMcpClientConfig(
+  config: Record<string, unknown>,
+  serverName: string,
+  indent: string,
+): string[] {
+  const transport = typeof config.transport === 'string' && config.transport !== ''
+    ? config.transport
+    : 'streamable-http';
+  const out: string[] = [
+    `${indent}serverName: ${yamlQuote(serverName)}`,
+    `${indent}transport: ${yamlQuote(transport)}`,
+  ];
+  if (transport === 'stdio') {
+    const command = typeof config.command === 'string' && config.command !== '' ? config.command : '';
+    const args = Array.isArray(config.args) ? config.args.map(String) : [];
+    const env = config.env !== null && typeof config.env === 'object' && !Array.isArray(config.env)
+      ? (config.env as Record<string, unknown>)
+      : {};
+    out.push(`${indent}command: ${yamlQuote(command)}`);
+    out.push(`${indent}args: [${args.map(yamlQuote).join(', ')}]`);
+    out.push(`${indent}env: ${inlineObject(env)}`);
+    if (typeof config.cwd === 'string' && config.cwd !== '') {
+      out.push(`${indent}cwd: ${yamlQuote(config.cwd)}`);
+    }
+  } else {
+    const url = typeof config.url === 'string' ? config.url : '';
+    out.push(`${indent}url: ${yamlQuote(url)}`);
+    out.push(`${indent}headers: {}`);
+  }
+  return out;
+}
+
+/** 是否本地脚本插件：绝对/相对路径形态，或脚本后缀。 */
+function isLocalScriptPackage(pkg: string): boolean {
+  if (pkg.startsWith('/') || pkg.startsWith('./') || pkg.startsWith('../') || pkg.startsWith('.\\')) return true;
+  return /\.(mjs|cjs|js|esm)$/i.test(pkg);
+}
+
+/** 本地脚本 `name` 归一为绝对路径；无基准目录的相对路径原样返回并由调用方标注。 */
+function resolveLocalScriptName(pkg: string, baseDir: string | undefined): { name: string; relativeNoBase: boolean } {
+  if (path.isAbsolute(pkg)) return { name: pkg, relativeNoBase: false };
+  if (baseDir !== undefined && baseDir.trim() !== '') {
+    return { name: path.resolve(baseDir, pkg), relativeNoBase: false };
+  }
+  return { name: pkg, relativeNoBase: true };
+}
+
+/**
+ * 渲染：合成预设 + 组织配置 + 全局路由表 → `{ profileName, patchYamlText, unrendered }`。
+ *
+ * 纯函数：同样的输入必得同样的输出；不读盘、不查库、不碰 env。
+ */
+export function renderProfilePatch(
+  preset: RenderPreset,
+  orgConfig: RenderOrgConfig,
+  globalProviderRoutes: readonly ProviderRoute[],
+  options: RenderPatchOptions = {},
+): RenderProfilePatchResult {
+  const presetName = preset.name.trim();
+  if (presetName === '') {
+    throw new RenderProfilePatchError('missing-preset-name', '预设 name 不能为空');
+  }
+  const model = preset.model.trim();
+  if (model === '') {
+    throw new RenderProfilePatchError('missing-model', `预设 ${yamlQuote(preset.presetId)} 未给模型`);
+  }
+
+  const route = resolveRoute(model, globalProviderRoutes);
+  const profileName = `${sanitizeSegment(presetName)}@${sanitizeSegment(route.route)}`;
+
+  const unrendered: RenderUnrendered[] = [];
+  const mcpPlugins: RenderPlugin[] = [];
+  const localPlugins: RenderPlugin[] = [];
+
+  for (const plugin of preset.plugins) {
+    if (plugin.package === MCP_CLIENT_PACKAGE) {
+      mcpPlugins.push(plugin);
+      continue;
+    }
+    if (isLocalScriptPackage(plugin.package)) {
+      localPlugins.push(plugin);
+      continue;
+    }
+    unrendered.push({
+      name: plugin.name,
+      package: plugin.package,
+      reason: 'regular-npm-plugin',
+      detail: '非 mcp-client / 本地脚本的 npm 插件类型，SDK 进程级 patch 暂不映射；归平台插件市场或后续装配 issue',
+    });
+  }
+
+  const lines: string[] = [];
+  lines.push('# B30-I25 · SDK profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）');
+  lines.push(`# preset: ${yamlQuote(preset.presetId)} · org: ${yamlQuote(orgConfig.orgId)} · route: ${yamlQuote(route.route)} · model: ${yamlQuote(model)}`);
+  if (preset.systemPrompt.trim() !== '') {
+    lines.push('# systemPrompt 留痕：具体 persona/instructions 插件行装配归后续 issue');
+  }
+
+  // 预设注册表：base bundle 默认 `disabled: true`，SDK 形态需要会话按 id 挂载预设，覆盖为 false。
+  lines.push(`- id: ${yamlQuote(PRESET_REGISTRY_PLUGIN_ID)}`);
+  lines.push('  disabled: false');
+
+  // `- insert:` 新插件行：mcp-client 行 + 本地脚本行（id 唯一、可幂等重渲染覆盖）。
+  const insertRows: string[] = [];
+  const mcpSorted = [...mcpPlugins].sort((a, b) => a.name.localeCompare(b.name));
+  for (const plugin of mcpSorted) {
+    const serverName = plugin.name.trim();
+    const id = `mcp-${sanitizeSegment(serverName)}`;
+    insertRows.push(`    - id: ${yamlQuote(id)}`);
+    insertRows.push(`      name: ${yamlQuote(MCP_CLIENT_PACKAGE)}`);
+    insertRows.push('      config:');
+    insertRows.push(...emitMcpClientConfig(plugin.config, serverName, '        '));
+  }
+
+  for (const plugin of localPlugins) {
+    const { name, relativeNoBase } = resolveLocalScriptName(plugin.package, options.localPluginBaseDir);
+    if (relativeNoBase) {
+      unrendered.push({
+        name: plugin.name,
+        package: plugin.package,
+        reason: 'local-script-relative-no-base',
+        detail: '本地脚本为相对路径且未给解析基准目录；无法归一成绝对路径，未写入产物',
+      });
+      continue;
+    }
+    const id = `local-${sanitizeSegment(plugin.name)}`;
+    insertRows.push(`    - id: ${yamlQuote(id)}`);
+    insertRows.push(`      name: ${yamlQuote(name)}`);
+    const configEntries = Object.entries(plugin.config);
+    if (configEntries.length === 0) {
+      insertRows.push('      config: {}');
+    } else {
+      insertRows.push('      config:');
+      insertRows.push(...emitConfigLines(plugin.config, '        '));
+    }
+  }
+
+  if (insertRows.length > 0) {
+    lines.push('- insert:');
+    lines.push(...insertRows);
+  }
+
+  return {
+    profileName,
+    patchYamlText: `${lines.join('\n')}\n`,
+    unrendered,
+  };
+}

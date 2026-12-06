@@ -15,18 +15,35 @@ import type { SessionBindRecord } from './mcp/bind.js';
 import { synthesizePatch } from './mcp/patch-synth.js';
 import type { PresetChannel } from './preset.js';
 import {
+  renderProfilePatch,
+  type ProviderRoute,
+  type RenderOrgConfig,
+  type RenderPreset,
+} from './profile-render.js';
+import {
   InMemoryEventStore,
   type CanonicalEventInput,
   type CanonicalEventLike,
   type CanonicalEventStore,
 } from './events/store.js';
 import { RunSupervisor, RunSupervisorError, type RunState } from './run-supervisor.js';
+import { PresetSourceError } from './preset-resolver-http.js';
 import { compactCanonicalPayload } from './canonical-payload.js';
+import {
+  SdkHostError,
+  type PoolEntry,
+  type PoolEntryState,
+  type PoolHandle,
+  type SdkHost,
+  type SdkLaunchSpec,
+} from './sdk-host.js';
 
 /** 会话句柄合法字符集：字母数字开头，可含 . _ -。 */
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** stderr 收集上限（字节），超出只保留尾部。 */
 const STDERR_CAP = 8192;
+/** resume 报「会话已在本进程打开 / 打开中」：按成功幂等处理（大小写不敏感）。 */
+const ALREADY_OPEN_RESUME_RE = /already (open|opened)/;
 /**
  * 敏感/受保护环境变量模式：请求 env 不得覆盖凭据、令牌、路径、运行时注入变量。
  * 命中即拒绝（400 FORBIDDEN_ENV），防止调用方劫持二进制解析路径或窃取/注入凭据。
@@ -81,6 +98,15 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * initialize 握手 provider 解析（B30-I27）：`DSH_ECHO_PROVIDER=1` → `dsh-echo`（回声调试档，
+ * 生产默认不开）；否则取 `DSH_SDK_PROVIDER`，缺省 `deepseek-official`。
+ */
+function resolveSdkProvider(): string {
+  if ((process.env.DSH_ECHO_PROVIDER ?? '').trim() === '1') return 'dsh-echo';
+  return process.env.DSH_SDK_PROVIDER?.trim() || 'deepseek-official';
+}
+
 function readSourceSeq(raw: Record<string, unknown>): number | undefined {
   const value = raw.sourceSeq ?? raw.seq;
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -98,6 +124,110 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function asString(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+/** 解析 tool_call 原始参数：空输入 `{}`；非法/非往返 JSON 保留为文本（与上游 projector 同口径）。 */
+function parseToolArguments(raw: unknown): unknown {
+  if (typeof raw !== 'string' || raw === '') return {};
+  let seenNonFinite = false;
+  try {
+    const parsed: unknown = JSON.parse(raw, (_key, value) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) seenNonFinite = true;
+      return value;
+    });
+    return seenNonFinite ? raw : parsed;
+  } catch {
+    return raw;
+  }
+}
+
+/** 拼接 tool_result 内容里的文本块。 */
+function resultText(blocks: unknown): string {
+  if (!Array.isArray(blocks)) return '';
+  return blocks
+    .filter((block): block is { type: string; text?: string } =>
+      block !== null && typeof block === 'object' && (block as { type?: unknown }).type === 'text' &&
+      typeof (block as { text?: unknown }).text === 'string')
+    .map((block) => block.text as string)
+    .join('');
+}
+
+/**
+ * 把 SDK `session.event` 事件信封投影成 legacy NDJSON 行；映射与上游 headless `projectJsonRun`
+ * 逐字对齐（status/thinking/text/tool_call/tool_result），未知事件类型不产生行。
+ */
+function projectSessionEvent(event: Record<string, unknown>): Record<string, unknown>[] {
+  const type = typeof event.type === 'string' ? event.type : '';
+  const data = event.data && typeof event.data === 'object' && !Array.isArray(event.data)
+    ? (event.data as Record<string, unknown>)
+    : {};
+  switch (type) {
+    case 'turn/start':
+      return [{ type: 'status', phase: 'turn_start', turn: data.turn }];
+    case 'step/start':
+      return [{ type: 'status', phase: 'step_start', turn: data.turn, step: data.step }];
+    case 'assistant/message': {
+      const message = data.message && typeof data.message === 'object' && !Array.isArray(data.message)
+        ? (data.message as Record<string, unknown>)
+        : {};
+      const content = Array.isArray(message.content) ? message.content : [];
+      const rows: Record<string, unknown>[] = [];
+      for (const block of content) {
+        if (block === null || typeof block !== 'object' || Array.isArray(block)) continue;
+        const b = block as Record<string, unknown>;
+        if (b.type === 'reasoning') rows.push({ type: 'thinking', text: typeof b.text === 'string' ? b.text : '' });
+        else if (b.type === 'text') rows.push({ type: 'text', text: typeof b.text === 'string' ? b.text : '' });
+      }
+      return rows;
+    }
+    case 'step/end':
+      return [{ type: 'status', phase: 'step_end', turn: data.turn, step: data.step }];
+    case 'turn/end':
+      return [{ type: 'status', phase: 'turn_end', turn: data.turn, reason: data.reason }];
+    case 'tool/call':
+      return [
+        {
+          type: 'tool_call',
+          callId: data.callId,
+          tool: data.name,
+          input: parseToolArguments(data.arguments),
+        },
+      ];
+    case 'tool/result': {
+      // 压缩替换的历史结果不重复投影（surfaceOp 非 append 跳过），与上游口径一致。
+      if (event.surfaceOp !== 'append') return [];
+      const message = data.message && typeof data.message === 'object' && !Array.isArray(data.message)
+        ? (data.message as Record<string, unknown>)
+        : {};
+      return [
+        {
+          type: 'tool_result',
+          callId: message.toolCallId,
+          status: message.isError === true ? 'error' : 'completed',
+          result: resultText(message.content),
+          ...(data.error === undefined ? {} : { error: data.error }),
+        },
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
+/** 进程状态变化对应的在途 turn 失败消息（不含崩溃明细）。 */
+function sdkStateFailureMessage(to: PoolEntryState): string {
+  switch (to) {
+    case 'unavailable':
+      return '该组合连续崩溃超限，常驻进程已标记不可用';
+    case 'stopped':
+      return '常驻进程已停止';
+    default:
+      return '常驻进程崩溃，正在退避重启；本轮失败，下一轮可重试';
+  }
+}
+
 export interface TurnSink {
   /** 原样写入一行 NDJSON（不含换行符）。 */
   writeLine(line: string): void;
@@ -108,7 +238,10 @@ export interface TurnSink {
 }
 
 interface ActiveTurn {
-  child: ChildProcessWithoutNullStreams;
+  /** legacy one-shot 子进程；SDK 常驻通道 turn 为 null，句柄存 `sdk`。 */
+  child: ChildProcessWithoutNullStreams | null;
+  /** SDK 常驻通道句柄与引用计数状态；legacy turn 缺省。 */
+  sdk?: SdkTurnState;
   timer: NodeJS.Timeout;
   stderr: string;
   /** 终态已下发（正常结束/超时/异常/中止），后续 close/error 事件不再重复下发。 */
@@ -131,6 +264,8 @@ interface ActiveTurn {
   terminalFailure?: { code: string; message: string; stderr?: string };
   /** final 行只记录完成候选；真正 run.finished 在进程退出时按终态决定。 */
   finalText?: string;
+  /** turn/end 原因（SDK 通道从事件流留痕，供 final 行 reason 字段携带）。 */
+  finalReason?: unknown;
   cancelRequested: boolean;
   detached: boolean;
   finalized: boolean;
@@ -148,6 +283,101 @@ export interface TurnHandle {
 /** 目录删除动作（可注入桩便于单测 purge 失败语义）。 */
 export type Purger = (cwd: string) => void;
 
+/** SDK 常驻通道单 turn 状态：池句柄与引用归还幂等标记。 */
+interface SdkTurnState {
+  handle: PoolHandle | null;
+  released: boolean;
+  /** 该 turn 在常驻进程订阅表中的条目；结束/取消/关闭时据此摘除，避免晚到事件命中已结束会话。 */
+  subscriber?: SdkSubscriber;
+}
+
+/** 预设渲染输入包：I09 渲染器所需的合成预设 + 组织配置 + 全局 provider 路由表。 */
+export interface PresetRenderBundle {
+  readonly preset: RenderPreset;
+  readonly org: RenderOrgConfig;
+  readonly routes: readonly ProviderRoute[];
+}
+
+/**
+ * 预设 manifest 解析器：按预设 id 取渲染输入；查不到返回 `undefined`（这是"预设不存在"，
+ * 与"渲染失败"区分开）。解析器由装配侧（平台合成链路）注入；本桥不查库、不自带注册表。
+ * 允许同步或异步返回（HTTP 源为异步）；源侧鉴权/不可用错误以 `PresetSourceError` 抛出，
+ * 由装配边界按独立错误码上报，不并入渲染失败。
+ */
+export type PresetManifestResolver = (
+  presetId: string,
+) => PresetRenderBundle | undefined | Promise<PresetRenderBundle | undefined>;
+
+/** 注入 SdkHost 时的进程级路由/握手参数（profile 与会话绑定，路由与 provider/model 进程级固定）。 */
+export interface SdkHostAttachOptions {
+  /** 模型路由标识；进池键 `@<route>` 段。缺省取 `DSH_SDK_MODEL_ROUTE`，再缺省 `default`。 */
+  modelRoute?: string;
+  /** 按会话解析模型路由（预设渲染产物落盘后由 I09/I10/K02 接入）；缺省回退固定 `modelRoute`。 */
+  resolveModelRoute?: (record: SessionRecord) => string;
+  /** initialize 握手 provider；缺省取 `DSH_SDK_PROVIDER`，再缺省 `deepseek-official`。 */
+  provider?: string;
+  /** initialize 握手 model；缺省取 `DSH_SDK_MODEL`，再缺省 `deepseek-v4-flash`。 */
+  model?: string;
+  /** DSH_HOME 注入常驻进程；缺省取 `config.preset.home` / `DSH_HOME` / 工作区下 `.sdk-home`。 */
+  home?: string;
+  /**
+   * 内置 profile 名（B30-I18）：进池键的 `profile` 段、装配 `--profile`。
+   * 缺省取 `config.preset.profile` / `DSH_PRESET_PROFILE` / `headless`。
+   * **与预设 id 严格分开**——预设 id 只进池键分组，由 bridge 侧渲染成 patch 经 `--patch` 下传。
+   */
+  profile?: string;
+  /**
+   * 预设 manifest 解析器（B30-I18-rework）：带预设的会话先解析 manifest → I09 渲染器产 patch
+   * → 落盘后经 `--patch` 下传常驻进程。未注入时带预设会话按 `PRESET_NOT_FOUND` 拒绝，不静默跑无预设。
+   */
+  presetResolver?: PresetManifestResolver;
+  /** 预设 patch 产物落盘目录；缺省取 `DSH_PATCH_DIR` 环境变量，再缺省 `<workspaceRoot>/preset-patches`。测试可注入。 */
+  presetPatchDir?: string;
+}
+
+/** 常驻进程内一条 JSON-RPC 待决请求。 */
+interface SdkPendingRequest {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+}
+
+/** 常驻进程内一个订阅者：桥侧会话 → 活动 turn；通知按 sessionId 归键，互不打扰。 */
+interface SdkSubscriber {
+  readonly bridge: SdkEntryBridge;
+  readonly sessionId: string;
+  readonly turn: ActiveTurn;
+  finalized: boolean;
+}
+
+/** 一个常驻进程的桥接状态：握手缓存、待决请求、会话订阅表。 */
+interface SdkEntryBridge {
+  readonly entry: PoolEntry;
+  /** 握手所覆盖的子进程身份；子进程重启后失效需重新 initialize。 */
+  childIdentity: unknown;
+  initPromise: Promise<unknown> | null;
+  readonly pending: Map<string, SdkPendingRequest>;
+  readonly subscribers: Map<string, SdkSubscriber[]>;
+}
+
+/** JSON-RPC 错误响应（保留 wire code 与 data）。 */
+class SdkRpcError extends Error {
+  constructor(readonly code: number | undefined, message: string) {
+    super(message);
+    this.name = 'SdkRpcError';
+  }
+}
+
+/**
+ * 预设渲染链路错误（B30-I18-rework）：携带桥内错误码，由 runSdkTurn 映射成 turn 错误终态。
+ * 三条失败路径（不存在 / 渲染失败 / 落盘失败）都走它，fail-loud 不静默回退无预设。
+ */
+class PresetBridgeError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = 'PresetBridgeError';
+  }
+}
+
 export class EngineRunner {
   private readonly config: BridgeConfig;
   private readonly sessions = new Map<string, SessionRecord>();
@@ -163,6 +393,15 @@ export class EngineRunner {
   private readonly runs = new RunSupervisor();
   private mcpRuntime: BridgeMcpRuntime | null = null;
   private presetChannel: PresetChannel | null = null;
+  /** I13：SDK 常驻进程池；未装配时 turn 走 legacy one-shot 通道（I14 撤出主路径）。 */
+  private sdkHost: SdkHost | null = null;
+  private sdkOptions: Required<
+    Pick<SdkHostAttachOptions, 'modelRoute' | 'provider' | 'model' | 'home' | 'profile'>
+  > | null = null;
+  private sdkRouteResolver: ((record: SessionRecord) => string) | null = null;
+  private presetResolver: PresetManifestResolver | null = null;
+  private presetPatchDir: string | null = null;
+  private readonly sdkBridges = new Map<string, SdkEntryBridge>();
   version = 'unknown';
 
   constructor(
@@ -211,6 +450,112 @@ export class EngineRunner {
    */
   attachPresetChannel(channel: PresetChannel | null): void {
     this.presetChannel = channel;
+  }
+
+  /**
+   * 装配 SDK 常驻进程池（I13）。装配后 turn 经 SdkHost 驱动常驻 base 进程；
+   * 未装配时行为与 legacy one-shot 通道逐字一致。池键 `(profile, 模型路由)`，
+   * 一个常驻进程服务该组合下的多个桥会话（进程内多会话复用）。
+   */
+  attachSdkHost(host: SdkHost, options: SdkHostAttachOptions = {}): void {
+    this.sdkHost = host;
+    const home =
+      options.home ??
+      this.config.preset?.home ??
+      process.env.DSH_HOME ??
+      path.join(this.config.workspaceRoot, '.sdk-home');
+    this.sdkOptions = {
+      modelRoute: options.modelRoute ?? process.env.DSH_SDK_MODEL_ROUTE ?? 'default',
+      provider: options.provider ?? resolveSdkProvider(),
+      model: options.model ?? process.env.DSH_SDK_MODEL ?? 'deepseek-v4-flash',
+      home,
+      // 内置 profile 名（`--profile` 槽位）；缺省对齐薄驱动：DSH_PRESET_PROFILE 或 headless。
+      profile:
+        (options.profile ?? this.config.preset?.profile ?? process.env.DSH_PRESET_PROFILE ?? '').trim() ||
+        'headless',
+    };
+    this.sdkRouteResolver = options.resolveModelRoute ?? null;
+    this.presetResolver = options.presetResolver ?? null;
+    this.presetPatchDir = (options.presetPatchDir ?? '').trim() || null;
+  }
+
+  /** 常驻进程 stdout 行回调（由装配侧经 SdkHost 构造参数接入）；只做 JSON-RPC 帧解析与事件归键。 */
+  feedSdkLine(entry: PoolEntry, line: string): void {
+    if (this.sdkHost === null) return;
+    let bridge = this.sdkBridges.get(entry.id);
+    if (bridge === undefined) bridge = this.createSdkBridge(entry);
+    let frame: unknown;
+    try {
+      frame = JSON.parse(line);
+    } catch {
+      // 非 JSON 帧忽略：与上游 transport 口径一致，坏帧不打断解析。
+      return;
+    }
+    if (!frame || typeof frame !== 'object' || Array.isArray(frame)) {
+      return;
+    }
+    const msg = frame as Record<string, unknown>;
+    const id = msg.id;
+    const method = typeof msg.method === 'string' ? msg.method : undefined;
+    const hasId = typeof id === 'string' || typeof id === 'number';
+    if (method !== undefined && hasId) {
+      // 子进程 → 宿主请求（approval/request、user-question/ask）；最小集不接应答器，留待后续 issue。
+      return;
+    }
+    if (hasId) {
+      const pending = bridge.pending.get(String(id));
+      if (pending === undefined) return;
+      bridge.pending.delete(String(id));
+      if (msg.error && typeof msg.error === 'object') {
+        const err = msg.error as Record<string, unknown>;
+        pending.reject(
+          new SdkRpcError(
+            typeof err.code === 'number' ? err.code : undefined,
+            typeof err.message === 'string' ? err.message : 'JSON-RPC error',
+          ),
+        );
+      } else {
+        pending.resolve(msg.result);
+      }
+      return;
+    }
+    if (method !== undefined) {
+      const params =
+        msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+          ? (msg.params as Record<string, unknown>)
+          : {};
+      this.routeSdkNotification(bridge, method, params);
+    }
+  }
+
+  /** 常驻进程状态变化回调：崩溃退避 / 不可用 / 停止时收尾在途订阅者与待决请求。 */
+  feedSdkStateChange(entry: PoolEntry, _from: PoolEntryState, to: PoolEntryState): void {
+    if (to !== 'restarting' && to !== 'unavailable' && to !== 'stopped') return;
+    const bridge = this.sdkBridges.get(entry.id);
+    if (bridge === undefined) return;
+    const code = to === 'unavailable' ? 'POOL_UNAVAILABLE' : 'ENGINE_LOST';
+    for (const subs of [...bridge.subscribers.values()]) {
+      for (const sub of subs) this.failSdkSubscriber(sub, code, sdkStateFailureMessage(to));
+    }
+    bridge.subscribers.clear();
+    for (const pending of bridge.pending.values()) {
+      pending.reject(new SdkRpcError(undefined, `SDK 常驻进程已退出（${to}）`));
+    }
+    bridge.pending.clear();
+    bridge.initPromise = null;
+    bridge.childIdentity = undefined;
+  }
+
+  /** 关闭桥：先收尾在途 SDK turn，再优雅关闭进程池。 */
+  async shutdownSdkHost(): Promise<void> {
+    for (const turns of [...this.active.values()]) {
+      for (const turn of turns) {
+        if (turn.sdk !== undefined && !turn.finalized) {
+          this.failSdkTurn(turn, 'BRIDGE_SHUTDOWN', '桥关闭，在途会话已中止');
+        }
+      }
+    }
+    if (this.sdkHost !== null) await this.sdkHost.shutdown();
   }
 
   getBindRecord(sessionId: string): SessionBindRecord | undefined {
@@ -355,8 +700,9 @@ export class EngineRunner {
       turn.settled = true;
       this.terminateTurn(turn);
     }
-    // 等待子进程退出释放目录句柄；超时再 SIGKILL 等一次。
+    // 等待子进程退出释放目录句柄；超时再 SIGKILL 等一次。SDK 通道无独立子进程句柄，跳过等待。
     for (const turn of turns) {
+      if (turn.child === null) continue;
       await this.waitTurnExit(turn.child, this.exitWaitMs);
       if (!turn.child.killed) {
         turn.child.kill('SIGKILL');
@@ -550,9 +896,10 @@ export class EngineRunner {
     };
   }
 
-  /** SIGTERM -> 有界等待退出 -> SIGKILL -> 再等一次；cancel/DELETE 共用。 */
+  /** SIGTERM -> 有界等待退出 -> SIGKILL -> 再等一次；cancel/DELETE 共用。SDK 通道无独立子进程句柄。 */
   private async stopTurn(turn: ActiveTurn): Promise<void> {
     this.terminateTurn(turn);
+    if (turn.child === null) return;
     await this.waitTurnExit(turn.child, this.exitWaitMs);
     if (turn.child.exitCode === null && turn.child.signalCode === null) {
       turn.child.kill('SIGKILL');
@@ -633,6 +980,52 @@ export class EngineRunner {
     return file;
   }
 
+  /**
+   * 把预设单向渲染成 patch 文件（B30-I18-rework；预设 → profile patch，宿主只传 `--patch`）。
+   * 复用 I09 纯函数渲染器 `renderProfilePatch`，不另写一套渲染器。三条失败路径 fail-loud：
+   * - 解析器未注入 / 查不到 manifest → `PRESET_NOT_FOUND`；
+   * - 渲染器抛错（缺名 / 缺模型 / 模型不在路由 / 路由歧义）→ `PRESET_RENDER_FAILED`；
+   * - 目录不可建 / 文件不可写 → `PRESET_PATCH_WRITE_FAILED`。
+   * 任一失败都不静默按"无预设"继续起进程。
+   */
+  private async resolvePresetPatch(preset: string, modelRoute: string): Promise<string> {
+    const resolver = this.presetResolver;
+    if (resolver === null) {
+      throw new PresetBridgeError('PRESET_NOT_FOUND', `预设 manifest 解析器未装配，无法装载预设: ${preset}`);
+    }
+    const bundle = await resolver(preset);
+    if (bundle === undefined) {
+      throw new PresetBridgeError('PRESET_NOT_FOUND', `预设不存在: ${preset}`);
+    }
+    let rendered;
+    try {
+      rendered = renderProfilePatch(bundle.preset, bundle.org, bundle.routes);
+    } catch (err) {
+      throw new PresetBridgeError('PRESET_RENDER_FAILED', `预设渲染失败: ${errorMessage(err)}`);
+    }
+    try {
+      return this.writePresetPatch(preset, modelRoute, rendered.patchYamlText);
+    } catch (err) {
+      throw new PresetBridgeError('PRESET_PATCH_WRITE_FAILED', `预设 patch 落盘失败: ${errorMessage(err)}`);
+    }
+  }
+
+  /**
+   * 渲染产物落盘（0600，覆盖写、不追加）。目录优先级：装配注入 `presetPatchDir` > 环境变量
+   * `DSH_PATCH_DIR` > `<workspaceRoot>/preset-patches`（workspaceRoot 是 Pod 内 emptyDir，启动期已校验可写）。
+   * 文件名按（预设 × 路由）归一，同一组合重渲染覆盖同一文件；不同路由互不串写。
+   */
+  private writePresetPatch(preset: string, modelRoute: string, yaml: string): string {
+    const envDir = (process.env.DSH_PATCH_DIR ?? '').trim();
+    const dir = this.presetPatchDir ?? (envDir !== '' ? envDir : path.join(this.config.workspaceRoot, 'preset-patches'));
+    mkdirSync(dir, { recursive: true });
+    const safePreset = preset.replace(/[^A-Za-z0-9._-]+/g, '-');
+    const safeRoute = modelRoute.replace(/[^A-Za-z0-9._-]+/g, '-');
+    const file = path.join(dir, `preset-${safePreset}-${safeRoute}.yml`);
+    writeFileSync(file, yaml, { mode: 0o600 });
+    return file;
+  }
+
   /** 关闭会话时清理绑定记录与会话级 patch 目录。 */
   private cleanupBind(sessionId: string): void {
     if (!this.mcpRuntime) return;
@@ -640,6 +1033,371 @@ export class EngineRunner {
     if (this.config.mcp) {
       const dir = path.join(this.config.mcp.patchStateDir, sessionId);
       rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // ---- I13：SDK 常驻进程通道 ----
+
+  private createSdkBridge(entry: PoolEntry): SdkEntryBridge {
+    const bridge: SdkEntryBridge = {
+      entry,
+      childIdentity: undefined,
+      initPromise: null,
+      pending: new Map(),
+      subscribers: new Map(),
+    };
+    this.sdkBridges.set(entry.id, bridge);
+    return bridge;
+  }
+
+  private bridgeForEntry(entry: PoolEntry): SdkEntryBridge {
+    return this.sdkBridges.get(entry.id) ?? this.createSdkBridge(entry);
+  }
+
+  private async ensureSdkInitialized(
+    bridge: SdkEntryBridge,
+    entry: PoolEntry,
+    record: SessionRecord,
+  ): Promise<void> {
+    const child = entry.child();
+    if (bridge.initPromise !== null && bridge.childIdentity === child) {
+      await bridge.initPromise;
+      return;
+    }
+    bridge.childIdentity = child;
+    const opts = this.sdkOptions;
+    if (opts === null) throw new SdkRpcError(undefined, 'SDK 通道未装配路由参数');
+    bridge.initPromise = this.sdkRpcRequest(bridge, 'initialize', {
+      cwd: record.cwd,
+      provider: opts.provider,
+      model: opts.model,
+    });
+    try {
+      await bridge.initPromise;
+    } catch (err) {
+      bridge.initPromise = null;
+      throw err;
+    }
+  }
+
+  /**
+   * B30-I27 续聊先 resume：常驻进程被空闲回收、或桥重启后新起的进程，必须先 `session/resume`
+   * 挂回已持久化会话；仅当错误 message 含 `not found`（会话本就不存在）才回落新建路径，
+   * 由随后的 `session/query` 创建。会话已在本常驻进程打开 / 打开中（真机闭包回
+   * `SDK session is already open or opening: <sid>`）按**成功幂等**处理，不阻断本轮 query。
+   * 绝不对已存在会话直接 `session/query`——真机实测已存在会话直 query 回
+   * `session "…" already exists`。
+   */
+  private async resumeSdkSession(bridge: SdkEntryBridge, sessionId: string): Promise<void> {
+    try {
+      await this.sdkRpcRequest(bridge, 'session/resume', { sessionId });
+    } catch (err) {
+      const message = errorMessage(err).toLowerCase();
+      // 会话本就不存在 → 回落新建路径，由随后的 session/query 创建。
+      if (message.includes('not found')) return;
+      // 会话已在本进程打开 / 打开中 → 幂等成功，不影响本轮 query。
+      if (ALREADY_OPEN_RESUME_RE.test(message)) return;
+      throw err;
+    }
+  }
+
+  private sdkRpcRequest(bridge: SdkEntryBridge, method: string, params: object): Promise<unknown> {
+    const child = bridge.entry.child();
+    if (child === null) {
+      return Promise.reject(new SdkRpcError(undefined, 'SDK 常驻进程子进程句柄不可用'));
+    }
+    const id = `req_${randomUUID()}`;
+    return new Promise((resolve, reject) => {
+      bridge.pending.set(id, { resolve, reject });
+      try {
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      } catch (err) {
+        bridge.pending.delete(id);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  private routeSdkNotification(
+    bridge: SdkEntryBridge,
+    method: string,
+    params: Record<string, unknown>,
+  ): void {
+    switch (method) {
+      case 'session.event': {
+        const sessionId = asString(params.sessionId);
+        const event = params.event;
+        if (sessionId === null || !event || typeof event !== 'object') return;
+        const rows = projectSessionEvent(event as Record<string, unknown>);
+        const subs = bridge.subscribers.get(sessionId);
+        if (subs === undefined) return; // 未订阅会话的事件不打扰任何在途 turn
+        for (const sub of subs) {
+          for (const row of rows) this.emitSdkRow(sub, row);
+        }
+        return;
+      }
+      case 'session.status': {
+        const sessionId = asString(params.sessionId);
+        if (sessionId === null || params.status !== 'idle') return;
+        const subs = bridge.subscribers.get(sessionId);
+        if (subs === undefined) return;
+        for (const sub of [...subs]) this.completeSdkSubscriber(sub);
+        return;
+      }
+      case 'session.query.completed': {
+        const sessionId = asString(params.sessionId);
+        if (sessionId === null) return;
+        const subs = bridge.subscribers.get(sessionId);
+        if (subs === undefined) return;
+        const terminal: { text?: string; reason?: unknown } = {
+          ...(typeof params.finalResponse === 'string' ? { text: params.finalResponse } : {}),
+          reason: typeof params.finishReason === 'string' ? params.finishReason : null,
+        };
+        for (const sub of [...subs]) this.completeSdkSubscriber(sub, terminal);
+        return;
+      }
+      case 'subagent.started': {
+        const parentSessionId = asString(params.parentSessionId);
+        if (parentSessionId === null) return;
+        const row: Record<string, unknown> = {
+          type: 'subagent_started',
+          parentSessionId,
+          childSessionId: asString(params.childSessionId) ?? '',
+        };
+        const subs = bridge.subscribers.get(parentSessionId);
+        for (const sub of subs ?? []) this.emitSdkRow(sub, row);
+        return;
+      }
+      case 'subagent.finished': {
+        const parentSessionId = asString(params.parentSessionId);
+        if (parentSessionId === null) return;
+        const row: Record<string, unknown> = {
+          type: 'subagent_finished',
+          provider: typeof params.provider === 'string' ? params.provider : '',
+          agentId: typeof params.agentId === 'string' ? params.agentId : '',
+          parentSessionId,
+          childSessionId: asString(params.childSessionId) ?? '',
+          status: typeof params.status === 'string' ? params.status : 'unknown',
+          stopReason: params.stopReason,
+          ...(params.lastAssistantMessage === undefined
+            ? {}
+            : { lastAssistantMessage: params.lastAssistantMessage }),
+        };
+        const subs = bridge.subscribers.get(parentSessionId);
+        for (const sub of subs ?? []) this.emitSdkRow(sub, row);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  private emitSdkRow(sub: SdkSubscriber, row: Record<string, unknown>): void {
+    const turn = sub.turn;
+    const record = this.sessions.get(sub.sessionId);
+    const line = JSON.stringify(row);
+    if (record !== undefined) this.captureSessionId(record, line);
+    this.captureCanonical(turn, line);
+    if (row.type === 'status' && row.phase === 'turn_end') {
+      turn.finalReason = row.reason;
+    }
+    // legacy 终态 final.text 取最后一条 assistant 消息的文本（对齐上游 finalResponse 口径）。
+    if (row.type === 'text' && typeof row.text === 'string') {
+      turn.finalText = row.text;
+    }
+    turn.sink?.writeLine(line);
+  }
+
+  private removeSubscriber(sub: SdkSubscriber): void {
+    const list = sub.bridge.subscribers.get(sub.sessionId);
+    if (list === undefined) return;
+    const next = list.filter((item) => item !== sub);
+    if (next.length === 0) sub.bridge.subscribers.delete(sub.sessionId);
+    else sub.bridge.subscribers.set(sub.sessionId, next);
+  }
+
+  private completeSdkSubscriber(
+    sub: SdkSubscriber,
+    terminal?: { text?: string; reason?: unknown },
+  ): void {
+    const turn = sub.turn;
+    if (sub.finalized || turn.finalized) return;
+    sub.finalized = true;
+    this.removeSubscriber(sub);
+    if (terminal?.text !== undefined) turn.finalText = terminal.text;
+    if (terminal?.reason !== undefined) turn.finalReason = terminal.reason;
+    // 与 legacy 同构：final 行先于流结束写出，携带会话身份、turn 原因与无损正文。
+    this.emitSdkRow(sub, {
+      type: 'final',
+      sessionId: sub.sessionId,
+      reason: turn.finalReason ?? null,
+      text: turn.finalText ?? '',
+    });
+    this.releaseSdkHandle(turn);
+    this.finalizeTurn(sub.sessionId, turn, 'finished');
+  }
+
+  private failSdkSubscriber(sub: SdkSubscriber, code: string, message: string): void {
+    const turn = sub.turn;
+    if (sub.finalized || turn.finalized) return;
+    sub.finalized = true;
+    this.removeSubscriber(sub);
+    this.failSdkTurn(turn, code, message);
+  }
+
+  private failSdkTurn(turn: ActiveTurn, code: string, message: string): void {
+    if (turn.finalized) return;
+    this.releaseSdkHandle(turn);
+    this.finalizeTurn(turn.sessionId, turn, 'failed', { code, message });
+  }
+
+  private releaseSdkHandle(turn: ActiveTurn): void {
+    const sdk = turn.sdk;
+    if (sdk === undefined || sdk.released) return;
+    sdk.released = true;
+    sdk.handle?.release();
+    sdk.handle = null;
+    if (sdk.subscriber !== undefined) this.removeSubscriber(sdk.subscriber);
+  }
+
+  private startSdkTurn(
+    record: SessionRecord,
+    input: string,
+    sink: TurnSink,
+    runId: string,
+    turnId: string,
+  ): TurnHandle {
+    this.runs.start(runId);
+    const turn: ActiveTurn = {
+      child: null,
+      sdk: { handle: null, released: false },
+      timer: setTimeout(() => undefined, 0),
+      stderr: '',
+      settled: false,
+      sessionId: record.sessionId,
+      runId,
+      turnId,
+      sink,
+      eventChain: Promise.resolve(),
+      eventFailureLogged: false,
+      terminalScheduled: false,
+      cancelRequested: false,
+      detached: false,
+      finalized: false,
+      deltaIndex: 0,
+      stepOpen: false,
+    };
+    turn.timer = this.armIdleTimer(turn);
+    const turns = this.active.get(record.sessionId) ?? [];
+    turns.push(turn);
+    this.active.set(record.sessionId, turns);
+    this.turnsByRun.set(runId, turn);
+    this.enqueueCanonical(turn, 'run.started', { resumed: record.resumed, cwd: record.cwd });
+    this.enqueueCanonical(turn, 'user.message', { text: input, turnId });
+    void this.runSdkTurn(record, input, turn).catch((err: unknown) => {
+      console.error(`[bridge] SDK turn 异常 ${record.sessionId}/${runId}: ${errorMessage(err)}`);
+      this.failSdkTurn(turn, 'RUN_ERROR', errorMessage(err));
+    });
+    return { sessionId: record.sessionId, runId, turnId };
+  }
+
+  private async runSdkTurn(record: SessionRecord, input: string, turn: ActiveTurn): Promise<void> {
+    const host = this.sdkHost;
+    const opts = this.sdkOptions;
+    if (host === null || opts === null) {
+      this.failSdkTurn(turn, 'RUN_ERROR', 'SDK 通道未装配');
+      return;
+    }
+    const modelRoute = this.sdkRouteResolver?.(record) ?? opts.modelRoute;
+    // B30-I18-rework：`--profile` 只放内置 profile 名（进程级固定）。闭包 CLI 没有 `--preset`
+    // 开关——预设由桥侧单向渲染成 patch 文件，经 `--patch <产物>` 下传；预设 id 只进池键分组。
+    const preset = (record.agentPreset ?? '').trim();
+    let patches: string[] = [];
+    if (preset !== '') {
+      let patchFile: string;
+      try {
+        patchFile = await this.resolvePresetPatch(preset, modelRoute);
+      } catch (err) {
+        const code =
+          err instanceof PresetBridgeError || err instanceof PresetSourceError ? err.code : 'PRESET_RENDER_FAILED';
+        console.error(`[bridge] 预设装载失败 ${record.sessionId}/${preset}: ${errorMessage(err)}`);
+        this.failSdkTurn(turn, code, errorMessage(err));
+        return;
+      }
+      patches = [patchFile];
+    }
+    const spec: SdkLaunchSpec = {
+      key: {
+        profile: opts.profile,
+        modelRoute,
+        // 预设进池键：一个常驻进程只挂一个预设，不同预设不能共用进程。
+        ...(preset === '' ? {} : { preset }),
+      },
+      patches,
+      home: opts.home,
+      cwd: record.cwd,
+      env: childEnvRecord(record, opts.home),
+    };
+
+    let handle: PoolHandle;
+    try {
+      handle = await host.acquire(spec);
+    } catch (err) {
+      const mapped =
+        err instanceof SdkHostError
+          ? { code: err.code, message: err.message }
+          : { code: 'SPAWN_FAILED', message: errorMessage(err) };
+      this.failSdkTurn(turn, mapped.code, mapped.message);
+      return;
+    }
+    if (turn.sdk === undefined) {
+      handle.release();
+      return;
+    }
+    turn.sdk.handle = handle;
+    const entry = handle.entry;
+    const bridge = this.bridgeForEntry(entry);
+
+    try {
+      await this.ensureSdkInitialized(bridge, entry, record);
+    } catch (err) {
+      this.failSdkTurn(turn, 'INITIALIZE_FAILED', errorMessage(err));
+      return;
+    }
+
+    try {
+      await this.resumeSdkSession(bridge, record.sessionId);
+    } catch (err) {
+      this.failSdkTurn(turn, 'RESUME_FAILED', errorMessage(err));
+      return;
+    }
+
+    const subscriber: SdkSubscriber = {
+      bridge,
+      sessionId: record.sessionId,
+      turn,
+      finalized: false,
+    };
+    const list = bridge.subscribers.get(record.sessionId) ?? [];
+    list.push(subscriber);
+    bridge.subscribers.set(record.sessionId, list);
+    turn.sdk!.subscriber = subscriber;
+
+    // 与 legacy 投影同构：会话首行先于事件流写出。
+    this.emitSdkRow(subscriber, {
+      type: 'session',
+      sessionId: record.sessionId,
+      cwd: record.cwd,
+    });
+
+    try {
+      await this.sdkRpcRequest(bridge, 'session/query', {
+        sessionId: record.sessionId,
+        contentBlocks: [{ type: 'text', text: input }],
+      });
+    } catch (err) {
+      this.removeSubscriber(subscriber);
+      this.failSdkTurn(turn, 'QUERY_FAILED', errorMessage(err));
     }
   }
 
@@ -677,6 +1435,11 @@ export class EngineRunner {
     const runId = `run_${randomUUID()}`;
     const turnId = `turn_${randomUUID()}`;
     this.triggerBeginTurn(record);
+
+    // I13：装配了 SdkHost 后，turn 经常驻 base 进程池驱动；未装配时走下方 legacy 分叉。
+    if (this.sdkHost !== null) {
+      return this.startSdkTurn(record, input, sink, runId, turnId);
+    }
 
     // turn 通道分叉（20 批主线）：带预设的会话走薄驱动 turn 客户端（每轮重启驱动 + agents.resume
     // 冷读续跑），其余走既有 headless one-shot；两条路径的事件契约同构——驱动直接复用引擎自身的
@@ -1299,14 +2062,22 @@ export class EngineRunner {
 
   private killTurn(turn: ActiveTurn, _reason: string): void {
     clearTimeout(turn.timer);
+    if (turn.child === null) {
+      this.releaseSdkHandle(turn);
+      return;
+    }
     if (!turn.child.killed) {
       turn.child.kill('SIGKILL');
     }
   }
 
-  /** 关闭会话先走 SIGTERM，给子进程清理机会；退出等待由 closeSession 负责。 */
+  /** 关闭会话先走 SIGTERM，给子进程清理机会；退出等待由 closeSession 负责。SDK 通道归还池引用。 */
   private terminateTurn(turn: ActiveTurn): void {
     clearTimeout(turn.timer);
+    if (turn.child === null) {
+      this.releaseSdkHandle(turn);
+      return;
+    }
     if (!turn.child.killed) {
       turn.child.kill('SIGTERM');
     }
@@ -1359,6 +2130,15 @@ function buildChildEnv(record: SessionRecord, home?: string): NodeJS.ProcessEnv 
     childEnv[key] = value;
   }
   return childEnv;
+}
+
+/** 子进程环境归一为字符串值记录（SdkLaunchSpec.env 形状；undefined 条目剔除）。 */
+function childEnvRecord(record: SessionRecord, home?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(buildChildEnv(record, home))) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
 }
 
 /** HTTP 层可识别的带状态码错误。 */

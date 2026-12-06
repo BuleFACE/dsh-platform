@@ -260,3 +260,158 @@ describe('SessionService 四库上下文注入', () => {
     expect(String(contextAudit?.payload?.errorMessage)).toContain('FOURLIB_UNAUTHORIZED');
   });
 });
+
+// ---- B29-I05：open/close/turn 写绑定带主体三元组 ----
+
+interface UpsertCall {
+  sessionId: string;
+  orgId: string;
+  state: string;
+  principalType: string;
+  principalId: string;
+  executorId?: string;
+  legacyUserId: string;
+}
+
+function tripleHandle(sessionId: string): SessionHandle {
+  return {
+    sessionId,
+    engineRef: `mock://${sessionId}`,
+    userId: 'owner-1',
+    principalType: 'agent',
+    principalId: 'butler:org-1',
+    executorId: 'butler:org-1',
+    status: 'ready',
+    createdAt: new Date().toISOString(),
+  } as SessionHandle;
+}
+
+function bindingRig(options: { handle?: SessionHandle; failUpsert?: boolean; orgId?: string } = {}) {
+  const calls: UpsertCall[] = [];
+  const transitions: Array<{ sessionId: string; toState: string }> = [];
+  let fail = options.failUpsert ?? false;
+  const handle = options.handle ?? tripleHandle('s-bind');
+  const adapter = {
+    kind: 'stub',
+    capabilities: { multiSession: false, streaming: true, toolCalls: true, continuation: false },
+    async openSession() {
+      return handle;
+    },
+    async closeSession() {},
+    async *streamTurn() {
+      yield { type: 'stream.done', sessionId: handle.sessionId, text: 'ok' };
+    },
+  } as unknown as EngineAdapter;
+  const bindings = {
+    async upsert(input: UpsertCall) {
+      if (fail) throw new Error('session_binding.upsert 归属冲突');
+      calls.push(input);
+      return { ...input };
+    },
+    async transition(sessionId: string, toState: string) {
+      transitions.push({ sessionId, toState });
+      return true;
+    },
+  };
+  const records: Recorded[] = [];
+  const audit = {
+    record: async (event: { status: string; action: string; payload?: Record<string, unknown> }) => {
+      records.push({ status: event.status, action: event.action, payload: event.payload });
+    },
+  } as unknown as AuditService;
+  const config = { c7: { orgId: options.orgId ?? 'org-1' } } as PlatformConfig;
+  const service = new SessionService(adapter, audit, config, undefined, undefined, bindings as never);
+  return {
+    service,
+    calls,
+    transitions,
+    records,
+    handle,
+    failNext: () => {
+      fail = true;
+    },
+    heal: () => {
+      fail = false;
+    },
+  };
+}
+
+describe('SessionService 写绑定带主体（B29-I05）', () => {
+  it('open：句柄带三元组时按三元组落绑定（含 executorId 与 legacyUserId）', async () => {
+    const rig = bindingRig();
+    await rig.service.open({ userId: 'owner-1', model: 'dsh-default' });
+
+    expect(rig.calls).toHaveLength(1);
+    expect(rig.calls[0]).toMatchObject({
+      sessionId: 's-bind',
+      orgId: 'org-1',
+      state: 'active',
+      principalType: 'agent',
+      principalId: 'butler:org-1',
+      executorId: 'butler:org-1',
+      legacyUserId: 'owner-1',
+    });
+  });
+
+  it('open：句柄不带三元组时退化为 user 主体（principalId = userId = legacyUserId）', async () => {
+    const rig = bindingRig({ handle: makeHandle('s-legacy', 'u-legacy') });
+    await rig.service.open({ userId: 'u-legacy', model: 'dsh-default' });
+
+    expect(rig.calls[0]).toMatchObject({
+      principalType: 'user',
+      principalId: 'u-legacy',
+      legacyUserId: 'u-legacy',
+    });
+    expect(rig.calls[0]?.executorId).toBeUndefined();
+  });
+
+  it('open：未配 C7 orgId 时不写库（休眠），也不落审计', async () => {
+    const rig = bindingRig({ orgId: '' });
+    await rig.service.open({ userId: 'owner-1', model: 'dsh-default' });
+    expect(rig.calls).toHaveLength(0);
+    expect(rig.records.filter((r) => r.payload?.stage === 'session-binding')).toHaveLength(0);
+  });
+
+  it('open 写绑定失败：落 failure 审计（带主体），会话照常返回，随后 turn 兜底补写成功', async () => {
+    const rig = bindingRig({ failUpsert: true });
+    const handle = await rig.service.open({ userId: 'owner-1', model: 'dsh-default' });
+    expect(handle.sessionId).toBe('s-bind');
+
+    const failure = rig.records.find((r) => r.action === 'session.open' && r.status === 'failure');
+    expect(failure?.payload?.stage).toBe('session-binding');
+    expect(failure?.payload?.principal).toBe('agent:butler:org-1');
+
+    rig.heal();
+    await Array.fromAsync(rig.service.stream(handle.sessionId, { messages: [] }));
+    expect(rig.calls).toHaveLength(1);
+    expect(rig.calls[0]).toMatchObject({ sessionId: 's-bind', state: 'active', principalType: 'agent' });
+  });
+
+  it('在册会话 turn 不重复写库（open 一次即止）', async () => {
+    const rig = bindingRig();
+    const handle = await rig.service.open({ userId: 'owner-1', model: 'dsh-default' });
+    await Array.fromAsync(rig.service.stream(handle.sessionId, { messages: [] }));
+    await Array.fromAsync(rig.service.stream(handle.sessionId, { messages: [] }));
+
+    expect(rig.calls).toHaveLength(1);
+  });
+
+  it('turn 兜底重试上限 3 次：之后不再尝试写库、也不再刷失败审计', async () => {
+    const rig = bindingRig({ failUpsert: true });
+    const handle = await rig.service.open({ userId: 'owner-1', model: 'dsh-default' });
+    for (let i = 0; i < 5; i += 1) {
+      // 每轮 turn 自身仍要正常出流：绑定写失败不阻断对话
+      await Array.fromAsync(rig.service.stream(handle.sessionId, { messages: [] }));
+    }
+    const bindingFailures = rig.records.filter((r) => r.payload?.stage === 'session-binding');
+    // open 1 次 + turn 3 次 = 4 次尝试，后两轮 turn 已停手
+    expect(bindingFailures).toHaveLength(4);
+  });
+
+  it('close：绑定迁移到 terminated（state 迁移不带主体，主体不可改由仓储兜）', async () => {
+    const rig = bindingRig();
+    const handle = await rig.service.open({ userId: 'owner-1', model: 'dsh-default' });
+    await rig.service.close(handle.sessionId);
+    expect(rig.transitions).toEqual([{ sessionId: 's-bind', toState: 'terminated' }]);
+  });
+});

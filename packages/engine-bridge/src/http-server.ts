@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { BridgeConfig, TurnRequest } from './types.js';
 import { BridgeHttpError, EngineRunner } from './runner.js';
 import { PRESET_ID_RE, PresetChannel } from './preset.js';
+import { parseEngineChannel } from './config.js';
 import { BindError } from './mcp/bind-service.js';
 import type { SessionBindRecord } from './mcp/bind.js';
 
@@ -89,10 +90,12 @@ let presetStartupLogged = false;
 export function createServer(runner: EngineRunner, config: BridgeConfig): http.Server {
   // 薄驱动预设装载通道（19 批主线一）：缺省 dormant，仅在 DSH_PRESET_ENABLED 启用时触碰引擎。
   const presetChannel = new PresetChannel(config.preset, {
+    channelMode: parseEngineChannel(process.env).mode,
     log: (line) => console.log(line),
     warn: (line) => console.warn(line),
   });
-  // turn 分叉判定交给通道（20 批主线）：不带预设的会话恒走既有 headless 路径，行为逐字不变。
+  // turn 分叉判定交给通道（20 批主线）：不带预设的会话按主通道模式分叉——默认 SDK 常驻宿主，
+  // DSH_LEGACY_HEADLESS=1 回退 headless one-shot，行为逐字不变。
   runner.attachPresetChannel(presetChannel);
   if (!presetStartupLogged) {
     presetStartupLogged = true;

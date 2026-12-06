@@ -13,6 +13,18 @@ import { synthesizePatch } from '../mcp/patch-synth.js';
 import { MCP_BIND_STORE } from '../mcp/mcp.module.js';
 import type { SessionBindStore } from '../mcp/bind.js';
 import { SESSION_BINDING_REPO, type SessionBindingRepository, type SessionState } from './session-binding.js';
+import type { PrincipalType } from '@dsh/shared';
+
+/** 写绑定用的主体快照（B29-I05：三元组 + 执行器 + legacy user_id）。 */
+interface BindingPrincipal {
+  principalType: PrincipalType;
+  principalId: string;
+  executorId?: string;
+  legacyUserId: string;
+}
+
+/** 同一会话写绑定失败的重试上限（turn 兜底路径，失败不阻断对话）。 */
+const BINDING_ATTEMPTS_MAX = 3;
 
 /**
  * 平台侧会话服务：对适配器原语做登记、审计与幂等封装。
@@ -23,6 +35,10 @@ import { SESSION_BINDING_REPO, type SessionBindingRepository, type SessionState 
 @Injectable()
 export class SessionService {
   private readonly handles = new Map<string, SessionHandle>();
+  /** 已确认落库的会话（B29-I05）：turn 兜底补写只对不在册的会话做一次。 */
+  private readonly boundSessions = new Set<string>();
+  /** 写绑定失败计数：超过上限即停手，避免每轮刷失败审计。 */
+  private readonly bindingAttempts = new Map<string, number>();
 
   constructor(
     @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
@@ -69,24 +85,60 @@ export class SessionService {
       payload: { model: request.model, projectId: request.projectId },
     });
     // 序4 · DP-4：open 成功后写 PG session_binding（归属真相源，state=active）。
-    await this.writeBinding(handle.sessionId, request.userId, 'active', 'session.open');
+    // B29-I05：写绑定带完整主体三元组（来自句柄——适配器在 open 时校验并原样回带）。
+    await this.writeBinding(handle, 'active', 'session.open');
     return handle;
+  }
+
+  /**
+   * 句柄 → 写绑定用的主体快照（B29-I05）。
+   * - 句柄带了三元组（I08 起真桥适配器会回带）→ 按三元组落，`legacyUserId` 仍取调用者 userId
+   *   （`user_id` 本批仍 NOT NULL，非 user 主体也只能借这一列记「谁开的」）；
+   * - 句柄没带（旧适配器 / mock）→ 退化为 user 主体，与 I02 仓储的旧口径入参等价。
+   */
+  private principalOf(handle: SessionHandle): BindingPrincipal {
+    const executorId = typeof handle.executorId === 'string' && handle.executorId !== '' ? handle.executorId : undefined;
+    const hasTriple =
+      handle.principalType !== undefined && typeof handle.principalId === 'string' && handle.principalId !== '';
+    return hasTriple
+      ? {
+          principalType: handle.principalType as PrincipalType,
+          principalId: handle.principalId as string,
+          ...(executorId ? { executorId } : {}),
+          legacyUserId: handle.userId,
+        }
+      : {
+          principalType: 'user',
+          principalId: handle.userId,
+          ...(executorId ? { executorId } : {}),
+          legacyUserId: handle.userId,
+        };
   }
 
   /**
    * 序4 · DP-4：写会话归属绑定（best-effort）。
    * - 无 bindings（未配置 DSH__SESSION__PG__URL，休眠）或无可信 orgId（C7 未配 org）→ 跳过，行为同序4 前；
    * - PG 写失败不阻断 open（会话在本进程仍可用），但落 failure 审计；此时该会话无法跨重启重建归属（降级，已审计）。
+   * - 返回是否真的落库：只有落库成功才登记进 `boundSessions`，turn 兜底据此判断是否要补写。
    */
-  private async writeBinding(sessionId: string, userId: string, state: SessionState, action: string): Promise<void> {
-    if (!this.bindings) return;
+  private async writeBinding(
+    handle: SessionHandle,
+    state: SessionState,
+    action: string,
+  ): Promise<boolean> {
+    const sessionId = handle.sessionId;
+    if (!this.bindings) return false;
     const orgId = this.config?.c7?.orgId;
-    if (!orgId) return;
+    if (!orgId) return false;
+    const principal = this.principalOf(handle);
     try {
-      await this.bindings.upsert({ sessionId, orgId, userId, state });
+      await this.bindings.upsert({ sessionId, orgId, state, ...principal });
+      this.boundSessions.add(sessionId);
+      this.bindingAttempts.delete(sessionId);
+      return true;
     } catch (error) {
       await this.audit.record({
-        actor: userId,
+        actor: principal.legacyUserId,
         scope: 'user',
         action,
         resourceType: 'session',
@@ -95,11 +147,28 @@ export class SessionService {
         status: 'failure',
         payload: {
           stage: 'session-binding',
+          principal: `${principal.principalType}:${principal.principalId}`,
+          executorId: principal.executorId ?? null,
           errorCode: error instanceof Error ? error.name : 'UNKNOWN',
           errorMessage: String(error instanceof Error ? error.message : error),
         },
       });
+      return false;
     }
+  }
+
+  /**
+   * B29-I05：turn 路径的绑定兜底。
+   * open 已写过的会话（在册）不重复写库；只有 open 时 PG 不可用 / 缺 orgId 或写失败才补一次，
+   * 让「会话已经跑起来了但库里有洞」有机会自愈。失败累计到上限即停（不刷审计）。
+   */
+  private async ensureBinding(handle: SessionHandle, action: string): Promise<void> {
+    if (!this.bindings) return;
+    if (this.boundSessions.has(handle.sessionId)) return;
+    if ((this.bindingAttempts.get(handle.sessionId) ?? 0) >= BINDING_ATTEMPTS_MAX) return;
+    const attempts = (this.bindingAttempts.get(handle.sessionId) ?? 0) + 1;
+    this.bindingAttempts.set(handle.sessionId, attempts);
+    await this.writeBinding(handle, 'active', action);
   }
 
   /**
@@ -172,6 +241,9 @@ export class SessionService {
       throw error;
     } finally {
       this.handles.delete(sessionId);
+      // B29-I05：句柄摘除后绑定兜底状态一并清理，避免 Set/Map 随会话数无限增长。
+      this.boundSessions.delete(sessionId);
+      this.bindingAttempts.delete(sessionId);
     }
   }
 
@@ -268,6 +340,8 @@ export class SessionService {
     if (!handle) {
       throw new EngineError('SESSION_CLOSED', `会话 ${sessionId} 已关闭`, false);
     }
+    // B29-I05：turn 路径兜底补写绑定（在册会话零开销，不阻断对话）。
+    await this.ensureBinding(handle, 'session.turn');
     const turnWithContext = await this.withContext(sessionId, handle, turn);
     const turnWithPatch = await this.withBindPatch(sessionId, handle, turnWithContext);
     const start = Date.now();

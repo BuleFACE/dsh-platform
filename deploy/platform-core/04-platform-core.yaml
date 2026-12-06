@@ -103,6 +103,69 @@ spec:
                   optional: false
             - name: DSH__SESSION__PG__POOLMAX
               value: "5"
+            # ── B29-I60fix：identity / org / events / butler 四面的凭据 ──────────────
+            # `01-config.yaml` 已把这四面写成 enabled=true（identity/org/butler/events），
+            # 但 I60 当时只补了 02 的键、没挂进这里，等于四面全都"开着却没料"。
+            # 键名与 `02-secret.yaml` 和 `config.loader.ts` 的 `*_ENV_KEYS` 逐字对齐；
+            # `deploy-keys.test.ts` 用 REQUIRED_SECRET_ENV 表钉住"env ↔ 02 键"的配对，
+            # 改这里任何一边不同步都会红。
+            # optional:false——这四面默认是开的，缺凭据就该在启动时炸（fail-fast），
+            # 不要让它带着空串跑成静默 dormant：演示当天最难查的就是这种"起来了但不干活"。
+            - name: DSH__IDENTITY__PG__URL
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: session-pg-url
+                  optional: false
+            - name: DSH__IDENTITY__ES256_PRIVATEKEY
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: identity-es256-private-key
+                  optional: false
+            - name: DSH__IDENTITY__ES256_PUBLICKEY
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: identity-es256-public-key
+                  optional: false
+            - name: DSH__AUTH__PORTALJWTSECRET
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: portal-jwt-secret
+                  optional: false
+            - name: DSH__ORG__PG__URL
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: session-pg-url
+                  optional: false
+            - name: DSH__ORG__TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: org-token
+                  optional: false
+            - name: DSH__EVENTS__TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: events-token
+                  optional: false
+            # butler 的两把令牌是 `BUTLER_*` 之外的裸名（I46 直接读 process.env），键名不改前缀。
+            - name: DSH_TICKER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: ticker-token
+                  optional: false
+            - name: DSH_MCP_SERVICE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: platform-core-secret
+                  key: mcp-service-token
+                  optional: false
             # 下列为条件凭据：对应后端未启用时允许 Secret 键存在但为空占位。
             - name: DSH__ARCHIVE__STORE__ACCESSKEY
               valueFrom:
@@ -179,11 +242,18 @@ metadata:
   labels:
     dsh/app: platform-core
 spec:
-  type: ClusterIP
+  # 对外入口选型：NodePort（选型理由见 B30-I04 回执「改动」节）。
+  # 集群内仍经 ClusterIP DNS `platform-core.dsh-platform:3100` 可达——门户 facade baseURL
+  # 走集群内地址，不回环 NodePort；NodePort 仅作为最小集/测试环境的节点级 /v1 入口
+  # （/v1/* 与 /healthz 同在 3100 端口，经同一 Service 暴露，无需按路径拆分）。
+  # 生产 D-75 定案 Traefik Ingress + 内部 CA TLS（生产上线前闸门），本基础清单不预埋无 TLS 的半成品 Ingress。
+  type: NodePort
   selector:
     dsh/app: platform-core
   ports:
     - name: http
       port: 3100
       targetPort: 3100
+      # 30100 与服务端口 3100 对应；现场端口被占用时由 overlay 覆盖（同 deploy/scheduler/05-scheduler.yaml 口径）。
+      nodePort: 30100
       protocol: TCP

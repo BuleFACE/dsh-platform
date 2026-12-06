@@ -63,3 +63,49 @@ data:
   # ---- 会话/并发基线（与 config/base.yaml 对齐，生产按容量规划覆盖）----
   DSH__SCHEDULER__SESSIONPOD__MAXSESSIONSPERUSER: "4"
   DSH__SCHEDULER__SESSIONPOD__GLOBALMAXSESSIONS: "8"
+
+  # ================= B29-I60：四组装配面 =================
+  # 键名与 packages/platform-core/src/config/config.loader.ts 的
+  # IDENTITY_ENV_KEYS / ORG_ENV_KEYS / BUTLER_ENV_KEYS / EVENTS_ENV_KEYS 逐字一致；
+  # `config/deploy-keys.test.ts` 会对账，本文件少一个键它就红。
+
+  # ---- identity（I18：门户令牌 → 平台令牌；/v1/agents）----
+  # enabled=false 时该面仍是 dormant-safe（缺 PG/私钥不拒启动），这里显式打开是为了
+  # 「配了却不生效」不再可能：打开后缺 PG/私钥直接拒启动（loader 守卫）。
+  DSH__IDENTITY__ENABLED: "true"
+  DSH__IDENTITY__PG__POOLMAX: "5"
+  DSH__IDENTITY__ES256_KID: "dsh-1"
+  DSH__AUTH__PORTALURL: "http://portal.dsh-platform.svc.cluster.local:3080"
+  DSH__AUTH__MAXTOKENAGESECONDS: "300"
+  # 服务凭据白名单（JSON）：收敛不放大，只列每个 clientId 允许的 scope
+  DSH__IDENTITY__CLIENTSCOPES: "{\"svc-demo\":[\"event:write\"]}"
+
+  # ---- org（I28：/v1/orgs 配置、/v1/presets、/v1/tasks）----
+  DSH__ORG__ENABLED: "true"
+  DSH__ORG__PG__POOLMAX: "5"
+  DSH__ORG__UID: "u-org-admin"
+  # 演示期单组织映射；多组织演示改由 body/令牌决定
+  DSH__ORG__ORGID: "org-a"
+
+  # ---- butler（I46：/mcp 工具面、/v1/ticker/fire、唤醒循环）----
+  # 注意：这一组是 BUTLER_* 前缀（I46 直接读 process.env），envFrom 注入后即可见。
+  BUTLER_ENABLED: "true"
+  BUTLER_NATS_URL: "nats://nats.dsh-platform.svc.cluster.local:4222"
+  BUTLER_TICKER_ENABLED: "true"
+  BUTLER_TICKER_INTERVAL_MS: "15000"
+  BUTLER_MAX_CONCURRENT_ORGS: "4"
+  BUTLER_MAX_WAKES_PER_HOUR: "20"
+  BUTLER_MAX_WAKE_ATTEMPTS: "5"
+  # 逗号分隔；空=不限制
+  BUTLER_ORG_ALLOWLIST: ""
+  BUTLER_SELF_PRINCIPALS: ""
+
+  # ---- events（I35：/v1/events 人工注入入口，缺省开）----
+  DSH__EVENTS__ENABLED: "true"
+  # 与 C7/butler 同一条 NATS；显式写出来，免得靠回落链在别的部署里撞 127.0.0.1:4222
+  DSH__EVENTS__NATS__URL: "nats://nats.dsh-platform.svc.cluster.local:4222"
+  DSH__EVENTS__UID: "u-events-writer"
+  DSH__EVENTS__ORGID: "org-a"
+  DSH__EVENTS__CONNECT_TIMEOUT_MS: "10000"
+  DSH__EVENTS__ENSURE_STREAM_ATTEMPTS: "3"
+

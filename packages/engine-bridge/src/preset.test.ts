@@ -317,6 +317,50 @@ describe('PresetChannel 四态', () => {
   });
 });
 
+describe('平台 id 形态分流（B30-I42）', () => {
+  it('平台 id ps_…：跳过引擎 mount，留 platform-id 跳过日志，不调客户端', async () => {
+    const sink: PresetRequest[] = [];
+    const lines: string[] = [];
+    const channel = new PresetChannel(presetConfig(), {
+      client: fakeClient({ mounted: true, status: 'mounted' }, sink),
+      log: (line) => lines.push(line),
+    });
+    const outcome = await channel.ensure({ sessionId: 's-ps', presetId: 'ps_01M94F5A197NQMF66TB88JT3Q1' });
+    expect(sink.length).toBe(0);
+    expect(outcome.mounted).toBe(false);
+    expect(outcome.status).toBe('skipped');
+    expect(outcome.detail).toBe('platform-id');
+    expect(lines.some((line) => line.includes('mount=skipped reason=platform-id'))).toBe(true);
+    expect(lines.some((line) => line.includes('value=ps_01M94F5A197NQMF66TB88JT3Q1'))).toBe(true);
+  });
+
+  it('平台 id agt_…：跳过引擎 mount，留 platform-id 跳过日志，不调客户端', async () => {
+    const sink: PresetRequest[] = [];
+    const lines: string[] = [];
+    const channel = new PresetChannel(presetConfig(), {
+      client: fakeClient({ mounted: true, status: 'mounted' }, sink),
+      log: (line) => lines.push(line),
+    });
+    const outcome = await channel.ensure({ sessionId: 's-agt', presetId: 'agt_01M93RJSXS9V0STEG6N4064KYA' });
+    expect(sink.length).toBe(0);
+    expect(outcome.mounted).toBe(false);
+    expect(outcome.status).toBe('skipped');
+    expect(outcome.detail).toBe('platform-id');
+    expect(lines.some((line) => line.includes('mount=skipped reason=platform-id'))).toBe(true);
+    expect(lines.some((line) => line.includes('value=agt_01M93RJSXS9V0STEG6N4064KYA'))).toBe(true);
+  });
+
+  it('非平台前缀（npm 包名形态）：仍走既有 mount 路径，不被跳过', async () => {
+    const sink: PresetRequest[] = [];
+    const channel = new PresetChannel(presetConfig(), {
+      client: fakeClient({ mounted: true, status: 'mounted' }, sink),
+    });
+    const outcome = await channel.ensure({ sessionId: 's-npm', presetId: 'dsh-agent-preset' });
+    expect(sink.length).toBe(1);
+    expect(outcome.mounted).toBe(true);
+  });
+});
+
 describe('薄驱动子进程客户端', () => {
   it('argv 与凭据隔离：runtime/profile/session/preset 齐备，DEEPSEEK_API_KEY 被清空', async () => {
     const { spawnImpl, calls } = createFakeSpawn();

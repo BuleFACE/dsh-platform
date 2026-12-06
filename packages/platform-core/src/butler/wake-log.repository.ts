@@ -43,6 +43,12 @@ export interface WakeLog {
   endedAt: string | null;
   sessionId: string | null;
   outcome: WakeLogOutcome;
+  /** 上游失败码 + message；成功或无上游细节时为 NULL。 */
+  reason: string | null;
+  /** 归属 agent id；未接通归属装配时为 NULL。 */
+  agentId: string | null;
+  /** 归属 preset id；未接通归属装配时为 NULL。 */
+  presetId: string | null;
 }
 
 export interface WakeLogStartInput {
@@ -54,6 +60,12 @@ export interface WakeLogStartInput {
 export interface WakeLogFinishInput {
   outcome: WakeLogTerminalOutcome;
   sessionId?: string | null;
+  /** 上游失败码 + message；不传 / null 时保留原值（start 落的行本就为 NULL）。 */
+  reason?: string | null;
+  /** 归属 agent id；不传 / null 时保留原值。 */
+  agentId?: string | null;
+  /** 归属 preset id；不传 / null 时保留原值。 */
+  presetId?: string | null;
 }
 
 /**
@@ -77,8 +89,21 @@ CREATE INDEX IF NOT EXISTS idx_wake_log_org_started ON wake_log (org_id, started
 CREATE INDEX IF NOT EXISTS idx_wake_log_trigger     ON wake_log (trigger_event_id);
 `;
 
+/**
+ * 002 迁移 DDL（I46 扩列）：`reason`（上游失败码 + message）、`agent_id` / `preset_id`（归属回填）。
+ * 与 `migrations/002_wake_log_reason.sql` 逐字一致，测试读 .sql 与常量比对形成防漂移闸门。
+ * 001 已在老库应用、不会重跑：本表不重建，只以幂等 `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` 补三列。
+ */
+export const WAKE_LOG_REASON_DDL = `-- B30-I46 · wake_log 扩列：reason（上游失败码 + message）、agent_id / preset_id（归属回填）。
+-- 代码侧 WAKE_LOG_REASON_DDL 常量（../wake-log.repository.ts）与本文件逐字一致，测试设防漂移闸门。
+-- 001 已在老库应用、不会重跑：本表不重建，只以幂等 ALTER 补三列（IF NOT EXISTS）。
+ALTER TABLE wake_log ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE wake_log ADD COLUMN IF NOT EXISTS agent_id TEXT;
+ALTER TABLE wake_log ADD COLUMN IF NOT EXISTS preset_id TEXT;
+`;
+
 const WAKE_LOG_COLUMNS =
-  'wake_id, org_id, trigger_event_id, started_at, ended_at, session_id, outcome';
+  'wake_id, org_id, trigger_event_id, started_at, ended_at, session_id, outcome, reason, agent_id, preset_id';
 
 function mapRow(row: Record<string, unknown> | undefined): WakeLog {
   if (row === undefined) throw new Error('wake_log 查询返回空行');
@@ -94,6 +119,9 @@ function mapRow(row: Record<string, unknown> | undefined): WakeLog {
     sessionId:
       row.session_id === null || row.session_id === undefined ? null : String(row.session_id),
     outcome: row.outcome,
+    reason: row.reason === null || row.reason === undefined ? null : String(row.reason),
+    agentId: row.agent_id === null || row.agent_id === undefined ? null : String(row.agent_id),
+    presetId: row.preset_id === null || row.preset_id === undefined ? null : String(row.preset_id),
   };
 }
 
@@ -139,10 +167,20 @@ export class WakeLogRepository {
       `UPDATE wake_log
           SET outcome = $2,
               ended_at = now(),
-              session_id = COALESCE($3, session_id)
+              session_id = COALESCE($3, session_id),
+              reason = COALESCE($4, reason),
+              agent_id = COALESCE($5, agent_id),
+              preset_id = COALESCE($6, preset_id)
         WHERE wake_id = $1 AND outcome = 'running'
         RETURNING ${WAKE_LOG_COLUMNS}`,
-      [wakeId, input.outcome, input.sessionId ?? null],
+      [
+        wakeId,
+        input.outcome,
+        input.sessionId ?? null,
+        input.reason ?? null,
+        input.agentId ?? null,
+        input.presetId ?? null,
+      ],
     );
     if (rows.length > 0) return mapRow(rows[0]);
 

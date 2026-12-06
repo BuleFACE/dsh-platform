@@ -10,6 +10,7 @@
  */
 
 import { generateUlid } from '@dsh/shared';
+import { toIso, toIsoOrNull } from '../common/time.js';
 import type { PgPoolLike } from '../session/session-binding.js';
 
 /** 任务三态取值。 */
@@ -107,9 +108,9 @@ function mapRow(row: Record<string, unknown> | undefined): Task {
     assigneeType: row.assignee_type,
     assigneeId: String(row.assignee_id),
     status: row.status,
-    dueAt: row.due_at === null || row.due_at === undefined ? null : String(row.due_at),
+    dueAt: toIsoOrNull(row.due_at, 'task.due_at'),
     createdBy: String(row.created_by),
-    createdAt: String(row.created_at),
+    createdAt: toIso(row.created_at, 'task.created_at'),
   };
 }
 

@@ -68,7 +68,7 @@ spec:
     spec:
       containers:
         - name: nats
-          image: nats:2.10-alpine
+          image: nats:2.15-alpine
           args: ["-js", "-sd", "/data", "-p", "4222"]
           ports: [{ containerPort: 4222 }]
           volumeMounts: [{ name: data, mountPath: /data }]
@@ -133,8 +133,16 @@ spec:
         - name: ensure-nats-stream
           image: 192.168.66.10:30002/myapps/platform-core:23-20261201c
           command: ["node", "/app/ensure-nats-stream.mjs"]
+          # B29-I61：init 容器同时建两条流——DSH_SESSIONS（会话）与 ORG_EVENTS（组织事件）。
+          # 组织事件流是 B29 自驱闭环的底座；第 7 波冒烟是手工建的，不进部署就换机即丢。
           env:
             - { name: NATS_URL, value: "nats://nats:4222" }
+            - { name: NATS_STREAM, value: "DSH_SESSIONS" }
+            - { name: NATS_SUBJECT, value: "dsh.session.>" }
+            - { name: NATS_SESSION_MAX_BYTES, value: "268435456" }
+            - { name: NATS_ORG_STREAM, value: "ORG_EVENTS" }
+            - { name: NATS_ORG_SUBJECT, value: "dsh.org.>" }
+            - { name: NATS_ORG_MAX_BYTES, value: "268435456" }
       containers:
         - name: platform-core
           image: 192.168.66.10:30002/myapps/platform-core:23-20261201c

@@ -7,6 +7,7 @@ import {
   Inject,
   Logger,
   NotFoundException,
+  Optional,
   Param,
   Query,
   Res,
@@ -17,6 +18,12 @@ import type { PlatformConfig } from '../config/config.loader.js';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
 import { C7Service } from './c7.service.js';
 import { C7Authorizer } from './authorizer.js';
+import {
+  assertionFromClaims,
+  C7_CLAIMS_SOURCE,
+  type C7ClaimsSource,
+  type C7SubjectClaims,
+} from './trace.controller.js';
 import {
   C7ProjectionContextError,
   C7SessionNotFoundError,
@@ -89,6 +96,8 @@ export class C7Controller {
     private readonly authorizer: C7Authorizer,
     private readonly store: C7SessionStore,
     private readonly service: C7Service,
+    /** 已验 act token 的 claims（装配层给；不给 = 无断言，走 legacy 单 org 档）。 */
+    @Optional() @Inject(C7_CLAIMS_SOURCE) private readonly claims?: C7ClaimsSource,
   ) {}
 
   @Get(':sessionId/agui/snapshot')
@@ -349,12 +358,28 @@ export class C7Controller {
   }
 
   private async authorizeOrThrow(sessionId: string, token: string | undefined): Promise<C7ViewerContext> {
-    const result: C7AuthResult = await this.authorizer.authorize(sessionId, token);
+    // I48：断言载体 = 已验 claims（不新增 HTTP 头）；没有 claims 时第三参不传，legacy 路径不变。
+    const assertion = assertionFromClaims(this.readClaims());
+    const result: C7AuthResult = await this.authorizer.authorize(
+      sessionId,
+      token,
+      assertion === undefined ? undefined : assertion,
+    );
     if (result.allowed) return result.viewer;
     const body = { error: { code: result.code, message: result.message } };
     if (result.status === 401) throw new UnauthorizedException(body);
     if (result.status === 403) throw new ForbiddenException(body);
     throw new NotFoundException(body);
+  }
+
+  /** claims 源异常时按"没有断言"处理（回落 legacy 档，不拿半截信息放行）。 */
+  private readClaims(): C7SubjectClaims | undefined {
+    if (this.claims === undefined) return undefined;
+    try {
+      return this.claims();
+    } catch {
+      return undefined;
+    }
   }
 
   private openAndProject(sessionId: string, viewer: C7ViewerContext): void {

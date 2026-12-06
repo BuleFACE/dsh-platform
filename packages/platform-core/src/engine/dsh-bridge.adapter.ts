@@ -15,6 +15,15 @@ import {
 import type { EngineResolver } from './resolver.js';
 import { validateSessionId } from '../session/session-binding.js';
 
+/**
+ * 主体三元组的校验口径（B29-I08 本地实现）。
+ * 与 `events/types.ts` 的 `PrincipalType`、R1 §5.6 的 executor 逻辑 id 四形态一致；
+ * 之所以不 import `session/session-binding.ts` 的同名 helper——该 helper 由 I02 引入，
+ * 而本条 branch 从 `7ce858f` 切出时还没有它，白名单也不含该文件。
+ */
+const PRINCIPAL_TYPE_SET: ReadonlySet<string> = new Set(['user', 'agent', 'service', 'system']);
+const EXECUTOR_ID_RE = /^(local|(pc|pod|butler):[A-Za-z0-9][A-Za-z0-9._:-]*)$/;
+
 export interface DshBridgePaths {
   openSession: string;
   stream: string;
@@ -160,6 +169,29 @@ export class DshBridgeAdapter implements EngineAdapter {
       ? await this.resolver.resolve({ sessionId, userId: request.userId, affinity: request.labels?.pool })
       : { engineUrl: this.config.baseUrl };
 
+    // B29-I08：主体三元组**只落平台绑定，不下推桥**——桥的 open 契约没有这三个字段（D-1 通道冻结），
+    // 下推等于给桥造新契约。这里只做两件事：校验 + 原样挂到返回的 handle 上，供 SessionService
+    // 写 session_binding（三元组是「所有者」语义，不是本次调用者）。
+    // 校验口径与 shared 的 mock-adapter 一致：principalType 给了就必须带 principalId（反之亦然）；
+    // executorId 必须是 R1 §5.6 的四形态逻辑 id（local / pc:<device> / pod:<pod_uid> / butler:<org>）。
+    const { principalType, principalId, executorId } = request;
+    if (principalType !== undefined && !PRINCIPAL_TYPE_SET.has(principalType)) {
+      throw new EngineError('PROTOCOL_ERROR', `principalType 非法（${String(principalType)}）`, false);
+    }
+    if (principalType !== undefined && (principalId === undefined || principalId === '')) {
+      throw new EngineError('PROTOCOL_ERROR', 'principalType 已给出时 principalId 不能为空', false);
+    }
+    if (principalId !== undefined && principalType === undefined) {
+      throw new EngineError('PROTOCOL_ERROR', 'principalId 已给出时 principalType 不能为空', false);
+    }
+    if (executorId !== undefined && !EXECUTOR_ID_RE.test(executorId)) {
+      throw new EngineError(
+        'PROTOCOL_ERROR',
+        `executorId 非法（${executorId}）：须为 local / pc:<device> / pod:<pod_uid> / butler:<org>`,
+        false,
+      );
+    }
+
     const metadata = request.metadata ?? {};
     // 工作区目录固定为 <workspaceRoot>/<sessionId>，不依赖调用方 metadata.cwd，防池内复用串文件
     const cwd = `${this.config.workspaceRoot}/${sessionId}`;
@@ -209,6 +241,10 @@ export class DshBridgeAdapter implements EngineAdapter {
       engineRef: `${resolved.engineUrl}#${bridgeSessionId}`,
       userId: request.userId,
       projectId: request.projectId,
+      // 三元组原样回带（未给的键不出现，与 mock-adapter 一致），供写绑定/审计使用。
+      ...(principalType !== undefined ? { principalType } : {}),
+      ...(principalId !== undefined ? { principalId } : {}),
+      ...(executorId !== undefined ? { executorId } : {}),
       status: 'ready',
       createdAt: new Date().toISOString(),
     };

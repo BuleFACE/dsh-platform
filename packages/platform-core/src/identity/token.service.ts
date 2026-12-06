@@ -1,16 +1,20 @@
 /**
- * B29-I11 · 平台自签令牌服务（ES256 + kid，两档 TTL）。
+ * B29-I11 · 平台自签令牌服务（ES256 + kid，三档 TTL）。
  *
- * 口径（v2 §4.1 / 评审 §2）：
- *   - 只签「平台自己发的令牌」，不引入第三方 IdP；用户令牌由 LibreChat 侧换取，本服务签的是
- *     agent / service 主体令牌（`POST /v1/auth/token`，I15 端点建在本服务之上）。
+ * 口径（v2 §4.1 / 评审 §2 / 契约 v1.1.0 §2.2）：
+ *   - 只签「平台自己发的令牌」，不引入第三方 IdP；用户令牌由 I14 用门户 JWT 换发，本服务负责签。
  *   - 签名算法只用 Node 内置 `crypto`（ES256 = P-256 + SHA-256），**不引 jsonwebtoken / jose**：
  *     ARM64 离线包里少一个原生/大依赖就是少一个坑。
  *   - **私钥只从 Secret 引用读**：构造时必须由调用方把 `DSH__IDENTITY__ES256_PRIVATEKEY`
  *     （k8s `secretKeyRef` 注入）传进来；缺失即抛错、**不落任何开发默认密钥**，宁可不启动也不签发
  *     弱密钥令牌。
- *   - 两档 TTL：agent 令牌 12h（43200s）、service 令牌 5min（300s）。不开放任意 ttl 入参，
- *     避免调用方各写一个数字把「两档」写成 N 档。
+ *   - **三档 TTL**（契约 v1.1.0）：user 1h（3600s）、service 30min（1800s）、agent 2h（7200s）。
+ *     不开放任意 ttl 入参，避免调用方各写一个数字把「三档」写成 N 档。
+ *   - **主体类型 claim 用 `act` 不用 `typ`**：JOSE 头里 `typ:"JWT"` 已占用这个名字，载荷再放一个
+ *     `typ` 表示主体类型，验签实现与排障会永久歧义。契约 v1.1.0 已向实现让步（`typ` → `act`）。
+ *   - **`scope` / `roles` 是可选 claim，原样透传、不做任何推导**：`scope` 不按 `act` 自动补默认值
+ *     ——策略藏在签发方等于没有策略。标了 `scope` 要求的端点，令牌无 `scope` 一律 403
+ *     `FORBIDDEN_POLICY`（由守卫判，本文件只提供 `tokenHasScope`）。
  *   - 令牌带 `epoch`（吊销代数，来自 `revocation_epoch`）。验签只做密码学校验与时间窗校验；
  *     「epoch 是否已过期」由 I12（30s 缓存）判定，本服务不查库、不持连接。
  *
@@ -29,20 +33,28 @@ import {
 } from 'node:crypto';
 import { generateUlid } from '@dsh/shared';
 
-/** 两档 TTL（秒）：agent 12h / service 5min。改这两档必须同时改本常量与回执口径。 */
+/**
+ * 三档 TTL（秒）：user 1h / service 30min / agent 2h（契约 v1.1.0 §2.2）。
+ * 改这三档必须同时改本常量、回执口径与契约。
+ */
 export const TOKEN_TTL_SECONDS = {
-  agent: 43200,
-  service: 300,
+  user: 3600,
+  service: 1800,
+  agent: 7200,
 } as const;
 
 export type TokenTier = keyof typeof TOKEN_TTL_SECONDS;
 
-/** 主体类型（决定 TTL 档位）。 */
-export const TOKEN_ACTOR_TYPES = ['agent', 'service'] as const;
+/** 主体类型（决定 TTL 档位）。`user` 档是 I11-扩 加的，I14 换发用户令牌要靠它。 */
+export const TOKEN_ACTOR_TYPES = ['user', 'service', 'agent'] as const;
 export type TokenActorType = (typeof TOKEN_ACTOR_TYPES)[number];
 
+/** 可选 claim 列表的上限：防止调用方把令牌撑成几 KB（令牌总长还有 8192 字符硬闸）。 */
+export const MAX_CLAIM_LIST_ITEMS = 64;
+export const MAX_CLAIM_ITEM_LENGTH = 128;
+
 export function isTokenTier(value: unknown): value is TokenTier {
-  return value === 'agent' || value === 'service';
+  return typeof value === 'string' && (TOKEN_ACTOR_TYPES as readonly string[]).includes(value);
 }
 
 export function isTokenActorType(value: unknown): value is TokenActorType {
@@ -72,12 +84,19 @@ export interface IssuedToken {
 }
 
 export interface TokenIssueInput {
-  /** 主体 id：agent_id（`agt_…`）或 service 主体 id。 */
+  /** 主体 id：用户 uid、agent_id（`agt_…`）或 service 主体 id。 */
   subject: string;
   orgId: string;
   actorType: TokenActorType;
   /** 吊销代数；缺省 0（无吊销记录），小于 0 或非整数抛错。 */
   epoch?: number;
+  /**
+   * 可选授权范围。**原样透传、绝不按 `act` 推导默认值**（契约 v1.1.0 §2.2）：
+   * 缺省 → 载荷里不出现 `scope` 键，验签侧看到空数组即「该令牌没有范围」→ 守卫 403。
+   */
+  scope?: string[];
+  /** 可选角色。只作上下文透传，**不参与鉴权判定**。 */
+  roles?: string[];
 }
 
 /** 验签通过后的 claims（已校验，不等于已授权——授权由上层守卫判定）。 */
@@ -90,6 +109,10 @@ export interface VerifiedToken {
   epoch: number;
   issuedAt: number;
   expiresAt: number;
+  /** 令牌声明的范围；**空数组 = 载荷里没有 `scope`**（不是"有但为空"——签发侧拒空数组）。 */
+  scope: string[];
+  /** 令牌声明的角色；只透传，不参与鉴权。 */
+  roles: string[];
   /** 令牌字符串的摘要（日志里只留这个，不留原文）。 */
   fingerprint: string;
 }
@@ -148,6 +171,46 @@ function parseJsonObject(segment: string, what: string): Record<string, unknown>
 }
 
 /**
+ * 签发侧校验可选 claim 列表：`undefined` → 不写进载荷；其余必须是「非空数组 + 每项非空字符串」。
+ * **不做 trim、不去重、不排序**：原样透传，签发方给什么就是什么。
+ */
+function normalizeClaimList(value: unknown, field: 'scope' | 'roles'): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new TokenError('bad-claims', `${field} 必须是字符串数组`);
+  }
+  if (value.length === 0) {
+    throw new TokenError('bad-claims', `${field} 不许为空数组（不要范围就别传，别传空）`);
+  }
+  if (value.length > MAX_CLAIM_LIST_ITEMS) {
+    throw new TokenError('bad-claims', `${field} 最多 ${String(MAX_CLAIM_LIST_ITEMS)} 项`);
+  }
+  for (const item of value) {
+    if (typeof item !== 'string' || item === '') {
+      throw new TokenError('bad-claims', `${field} 含非字符串或空项`);
+    }
+    if (item.length > MAX_CLAIM_ITEM_LENGTH) {
+      throw new TokenError('bad-claims', `${field} 单项最多 ${String(MAX_CLAIM_ITEM_LENGTH)} 字符`);
+    }
+  }
+  return [...(value as string[])];
+}
+
+/** 验签侧校验可选 claim 列表：缺省 → `[]`；给了就必须是合法字符串数组。 */
+function readClaimList(value: unknown, field: 'scope' | 'roles'): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new TokenError('bad-claims', `${field} 非法`);
+  }
+  for (const item of value) {
+    if (typeof item !== 'string' || item === '') {
+      throw new TokenError('bad-claims', `${field} 含非字符串或空项`);
+    }
+  }
+  return [...(value as string[])];
+}
+
+/**
  * 平台自签令牌服务。
  *
  * 用法（I15/I17 接线时）：构造一次、进程内复用；`issue` 只在 `/v1/auth/token` 用，
@@ -180,7 +243,7 @@ export class TokenService {
     this.now = options.now ?? Date.now;
   }
 
-  /** 签发：tier 由 actorType 决定（agent 12h / service 5min），不接受任意 ttl。 */
+  /** 签发：档位由 actorType 决定（user 1h / service 30min / agent 2h），不接受任意 ttl。 */
   issue(input: TokenIssueInput): IssuedToken {
     if (!isTokenActorType(input.actorType)) {
       throw new TokenError('bad-claims', `actorType 非法：${String(input.actorType)}`);
@@ -195,6 +258,8 @@ export class TokenService {
     if (!Number.isInteger(epoch) || epoch < 0) {
       throw new TokenError('bad-claims', `epoch 非法：${String(input.epoch)}`);
     }
+    const scope = normalizeClaimList(input.scope, 'scope');
+    const roles = normalizeClaimList(input.roles, 'roles');
 
     const tier: TokenTier = input.actorType;
     const ttl = TOKEN_TTL_SECONDS[tier];
@@ -212,6 +277,10 @@ export class TokenService {
       iat: issuedAt,
       exp: expiresAt,
       jti: tokenId,
+      // 可选 claim：调用方没给就一个字都不写（不写 null、不写空数组），
+      // 让"没声明范围"在载荷层面可辨认。
+      ...(scope === undefined ? {} : { scope }),
+      ...(roles === undefined ? {} : { roles }),
     };
     const signingInput = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(payload))}`;
     // ES256 的 JWS 签名是 raw r||s（64 字节），不是 DER —— 必须显式 ieee-p1363，否则验签方解不出。
@@ -313,6 +382,9 @@ export class TokenService {
       throw new TokenError('not-yet-valid', `iat 在未来（iat=${issuedAt}, now=${nowSeconds}）`);
     }
 
+    const scope = readClaimList(payload.scope, 'scope');
+    const roles = readClaimList(payload.roles, 'roles');
+
     return {
       tokenId,
       issuer: this.issuer,
@@ -322,9 +394,20 @@ export class TokenService {
       epoch,
       issuedAt,
       expiresAt,
+      scope,
+      roles,
       fingerprint: fingerprintOf(token),
     };
   }
+}
+
+/**
+ * 守卫用的范围判定：**只看 `scope`，不看 `roles`**（契约 v1.1.0：`roles` 不参与鉴权）。
+ * 令牌没 `scope` → 必然 false，调用方据此回 403 `FORBIDDEN_POLICY`。
+ */
+export function tokenHasScope(token: Pick<VerifiedToken, 'scope'>, required: string): boolean {
+  if (required === '') return false;
+  return token.scope.includes(required) || token.scope.includes('*');
 }
 
 /** DI 注入 token（I18 装配时用 `useFactory` 提供，本文件不建模块）。 */
