@@ -15,7 +15,7 @@ async function main(): Promise<void> {
   assertSecureBridgeConfig(config);
   // B31-I10（#216）：启动前把唯一 echo 凭据物化到引擎子进程真正读取的 home（config.preset.home）；
   // Pod 重建（dsh-home emptyDir）后凭据可重放。env 未配置则跳过不阻断；fail-closed 口径见模块。
-  materializeEchoCredential({ presetHome: config.preset.home });
+  materializeEchoCredential({ presetHome: config.preset?.home ?? '' });
   // 事件存储先于 HTTP 服务初始化：NATS 连接/stream/KV 失败直接启动失败，不静默回落 memory。
   const eventStore = await createEventStore(config.eventStore);
   // 归档钩子按配置选择：已接线走 HTTP 实现；未启用/缺地址缺令牌回落 NOOP。
