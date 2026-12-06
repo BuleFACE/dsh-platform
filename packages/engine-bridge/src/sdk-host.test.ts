@@ -13,6 +13,10 @@ import {
   type SdkLaunchSpec,
   type SpawnFn,
 } from './sdk-host.js';
+import {
+  PROFILE_MATERIALIZE_UNAVAILABLE,
+  ProfileMaterializeError,
+} from './profile-materialize.js';
 
 interface FakeChild extends SdkChild {
   readonly stdout: PassThrough;
@@ -55,6 +59,9 @@ interface Harness {
   now: { value: number };
   stdoutLines: string[];
   stderrLines: string[];
+  order: string[];
+  materialize: ReturnType<typeof vi.fn<(home: string, profile: string) => Promise<void>>>;
+  ensureDir: ReturnType<typeof vi.fn<(home: string, profile: string) => void>>;
 }
 
 function makeSpec(overrides: Partial<{ profile: string; route: string }> = {}): SdkLaunchSpec {
@@ -73,11 +80,21 @@ function setup(options: Partial<SdkHostOptions> = {}): Harness {
   const stdoutLines: string[] = [];
   const stderrLines: string[] = [];
   const now = { value: 1_000 };
+  const order: string[] = [];
 
   const spawn = vi.fn<SpawnFn>((_file, _argv, _options) => {
     const child = makeFakeChild();
     children.push(child);
     return child;
+  });
+
+  const materialize = vi.fn<(home: string, profile: string) => Promise<void>>(
+    async (_home, _profile) => {
+      order.push('materialize');
+    },
+  );
+  const ensureDir = vi.fn<(home: string, profile: string) => void>((_home, _profile) => {
+    order.push('ensure-dir');
   });
 
   const host = new SdkHost({
@@ -98,11 +115,12 @@ function setup(options: Partial<SdkHostOptions> = {}): Harness {
     onStdoutLine: (_entry, line) => stdoutLines.push(line),
     onStderr: (_entry, line) => stderrLines.push(line),
     sdkProfile: 'sdk',
-    ensureProfileDir: () => undefined,
+    ensureProfileDir: ensureDir,
+    materializeProfileDir: materialize,
     ...options,
   });
 
-  return { host, children, spawn, delays, now, stdoutLines, stderrLines };
+  return { host, children, spawn, delays, now, stdoutLines, stderrLines, order, materialize, ensureDir };
 }
 
 async function flushTicks(times = 10): Promise<void> {
@@ -269,6 +287,34 @@ describe('SdkHost', () => {
         cwd: '',
       }),
     ).rejects.toBeInstanceOf(SdkHostError);
+    await h.host.shutdown();
+  });
+
+  it('B31-I06 接线：物化先于补缺目录（materialize → ensureProfileDir）', async () => {
+    const h = setup();
+    const handle = await h.host.acquire(makeSpec());
+
+    expect(h.order).toEqual(['materialize', 'ensure-dir']);
+    expect(h.materialize).toHaveBeenCalledWith('/home/a', 'sdk');
+    expect(h.ensureDir).toHaveBeenCalledWith('/home/a', 'sdk');
+
+    handle.release();
+    await h.host.shutdown();
+  });
+
+  it('B31-I06 物化失败 fail-closed：不拉起子进程、不补缺目录，记录走崩溃失败路径', async () => {
+    const h = setup({
+      materializeProfileDir: async () => {
+        throw new ProfileMaterializeError(PROFILE_MATERIALIZE_UNAVAILABLE, 'gitea unreachable');
+      },
+    });
+
+    await h.host.acquire(makeSpec());
+    await flushTicks();
+
+    expect(h.spawn).toHaveBeenCalledTimes(0);
+    expect(h.ensureDir).not.toHaveBeenCalled();
+
     await h.host.shutdown();
   });
 });

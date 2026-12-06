@@ -44,6 +44,9 @@ importers:
 
   packages/engine-bridge:
     dependencies:
+      '@dsh/shared':
+        specifier: workspace:*
+        version: link:../shared
       nats:
         specifier: 2.29.3
         version: 2.29.3
