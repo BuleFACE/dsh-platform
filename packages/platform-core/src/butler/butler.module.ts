@@ -86,15 +86,11 @@ export interface ButlerConfig {
   pgPoolMax: number;
   /** 关掉定时轮（只留手动 fire）——演示排障时用。 */
   tickerEnabled: boolean;
-  /* ── I28a：session / facade 两端口出站配置 ── */
-  /** 平台源站（无尾斜杠），内部会话面与 facade 面都在它下面。 */
+  /* ── I28a：session 端口出站配置 ── */
+  /** 平台源站（无尾斜杠），内部会话面挂在它下面。 */
   platformUrl: string;
-  /** facade 全局前缀（OpenAI 兼容面挂在它下面），缺省 `/v1`。 */
-  facadeBasePath: string;
   /** 内部会话面令牌（`X-Internal-Token`，复用 archive.internalToken 口径）；空 = session 端口未接线。 */
   internalToken: string;
-  /** façade 服务令牌（B30-I49 起 runner 不再消费；字段暂留以兼容部署 env，B31 收口清理）。 */
-  facadeServiceToken: string;
   /** 出站模型 id；留空由 facade/引擎侧兜底。 */
   facadeModel: string;
   /** 模型一级：显式模型 id（env `BUTLER_AGENT_MODEL`；空串 = 未配）。 */
@@ -103,6 +99,11 @@ export interface ButlerConfig {
   echoProvider: boolean;
   /** 端口单次请求超时（毫秒）。 */
   portTimeoutMs: number;
+  /**
+   * B31-I11：老部署 env 仍传已废弃字段（`BUTLER_FACADE_BASEPATH` / `BUTLER_FACADE_SERVICE_TOKEN`）
+   * 时收集的降级告警；只 warn、不拒启动，值一律忽略。`DSH__FACADE__APIKEY` 归门户 facade 面，不在本槽。
+   */
+  deprecatedEnvWarnings: string[];
 }
 
 function bool(value: string | undefined, fallback: boolean): boolean {
@@ -135,6 +136,17 @@ function csv(value: string | undefined): string[] {
  */
 export function parseButlerConfig(env: Record<string, string | undefined> = process.env): ButlerConfig {
   const allow = csv(env.BUTLER_ORG_ALLOWLIST);
+  // B31-I11：老部署 env 仍传已废弃字段时只记降级告警，不拒启动（避免旧 .env 起不来）。
+  // 注意：`DSH__FACADE__APIKEY` 仍是门户 facade 面的活密钥，不归 butler 槽，不在这里告警。
+  const deprecatedEnvWarnings: string[] = [];
+  if ((env.BUTLER_FACADE_BASEPATH ?? '').trim() !== '') {
+    deprecatedEnvWarnings.push('BUTLER_FACADE_BASEPATH 已废弃：facadeBasePath 不再由 butler 消费，值被忽略');
+  }
+  if ((env.BUTLER_FACADE_SERVICE_TOKEN ?? '').trim() !== '') {
+    deprecatedEnvWarnings.push(
+      'BUTLER_FACADE_SERVICE_TOKEN 已废弃：facadeServiceToken 不再由 butler 消费，值被忽略',
+    );
+  }
   return {
     enabled: bool(env.BUTLER_ENABLED, false),
     // NATS 连接串：`DSH__C7__NATS__URL` 是现有部署（`deploy/k8s/23-available-set.yaml`）真正注入的名字，
@@ -152,13 +164,12 @@ export function parseButlerConfig(env: Record<string, string | undefined> = proc
     pgPoolMax: posInt(env.DSH__SESSION__PG__POOLMAX, 5, 'DSH__SESSION__PG__POOLMAX'),
     tickerEnabled: bool(env.BUTLER_TICKER_ENABLED, true),
     platformUrl: (env.BUTLER_PLATFORM_URL ?? env.DSH_ARCHIVE_PLATFORM_URL ?? 'http://127.0.0.1:3100').trim(),
-    facadeBasePath: (env.BUTLER_FACADE_BASEPATH ?? '/v1').trim(),
     internalToken: (env.DSH__ARCHIVE__INTERNALTOKEN ?? env.DSH_INTERNAL_TOKEN ?? '').trim(),
-    facadeServiceToken: (env.BUTLER_FACADE_SERVICE_TOKEN ?? env.DSH__FACADE__APIKEY ?? '').trim(),
     facadeModel: (env.BUTLER_FACADE_MODEL ?? '').trim(),
     butlerAgentModel: (env.BUTLER_AGENT_MODEL ?? '').trim(),
     echoProvider: bool(env.DSH_ECHO_PROVIDER, false),
     portTimeoutMs: posInt(env.BUTLER_PORT_TIMEOUT_MS, 30_000, 'BUTLER_PORT_TIMEOUT_MS'),
+    deprecatedEnvWarnings,
   };
 }
 
@@ -290,6 +301,9 @@ export class ButlerRuntime {
   }
 
   private async startOnce(): Promise<void> {
+    for (const warning of this.config.deprecatedEnvWarnings ?? []) {
+      this.logger.warn(`[butler] 废弃配置忽略：${warning}`);
+    }
     if (!this.config.enabled) {
       this.state = 'disabled';
       this.reason = 'BUTLER_ENABLED!=true'; 
