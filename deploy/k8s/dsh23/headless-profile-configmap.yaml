@@ -1,0 +1,17 @@
+# dsh23 headless profile 种子（Agent CLI / legacy 预设通道共用）
+# 由 initContainer home-perm-seed 复制到 $DSH_HOME/profiles/headless；Pod 重建后自动恢复。
+apiVersion: v1
+data:
+  cordis.patch.yml: |
+    - id: agent-default-model
+      config:
+        provider: deepseek-official
+        model: glm-5-3-flash-260828
+  cordis.yml: |
+    []
+  package.json: |
+    {"name":"dsh-profile-headless","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-headless"]}}}
+kind: ConfigMap
+metadata:
+  name: dsh-headless-profile
+  namespace: dsh23
