@@ -176,7 +176,13 @@ function buildRemoteUrl(config: MaterializeConfig): string {
   const base = config.baseUrl.replace(/\/+$/, '');
   const repoPath = config.repo.replace(/\.git$/, '');
   // 令牌走 URL userinfo（I05 端口约定：远端 URL 可内嵌凭据，错误消息经 redact 脱敏）。
-  return `${base}/oauth2:${encodeURIComponent(config.token)}@${repoPath}.git`;
+  // userinfo 必须落在 scheme 与 host 之间：`http://oauth2:<token>@host:port/owner/repo.git`。
+  // 真机教训（B31-I09b 第三跑）：此前写成 `${base}/oauth2:<token>@<repo>`，`oauth2:` 段
+  // 落到 path 里，Gitea 直接回 404 `remote: Not found.`，看起来像令牌失效、其实是 URL 拼错。
+  const userinfo = `oauth2:${encodeURIComponent(config.token)}`;
+  const matched = /^([a-z][a-z0-9+.-]*:\/\/)(.*)$/i.exec(base);
+  if (matched === null) return `${base}/${repoPath}.git`;
+  return `${matched[1]}${userinfo}@${matched[2]}/${repoPath}.git`;
 }
 
 function readState(statePath: string): StateMap {

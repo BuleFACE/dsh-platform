@@ -50,7 +50,6 @@ importers:
       nats:
         specifier: 2.29.3
         version: 2.29.3
-    devDependencies:
       yaml:
         specifier: 2.9.1
         version: 2.9.1

@@ -295,6 +295,21 @@ describe('materializeProfile · C4 profile 物化（B31-I06）', () => {
     expect(calls[0]!.args.join(' ')).toContain(`oauth2:${token}@`);
   });
 
+  it('远端 URL 用标准 userinfo 形态（B31-I09b 真机 404 回归）', async () => {
+    const home = freshHome();
+    const { spawn, calls } = createFakeSpawn();
+
+    await materializeProfile(home, 'sdk', { config: makeConfig(), spawn });
+
+    const raw = calls[0]!.args[3]!;
+    const parsed = new URL(raw);
+    expect(parsed.username).toBe('oauth2');
+    expect(parsed.password).toBe('secret-token-abc123');
+    expect(parsed.pathname).toBe('/dsh-user-1/dsh-config.git');
+    // 旧拼法把 `oauth2:<token>@` 写在 host 之后，Gitea 当成 path → 404 `remote: Not found.`
+    expect(raw).not.toContain('/oauth2:');
+  });
+
   it('仓内缺文件：fail-closed 抛 unavailable，不用本地旧文件兜底', async () => {
     const home = freshHome();
     const partial: Record<string, string> = { 'package.json': FIXTURES['package.json'] };

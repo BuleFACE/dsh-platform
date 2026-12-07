@@ -13,9 +13,7 @@
   },
   "dependencies": {
     "@dsh/shared": "workspace:*",
-    "nats": "2.29.3"
-  },
-  "devDependencies": {
+    "nats": "2.29.3",
     "yaml": "2.9.1"
   }
 }
