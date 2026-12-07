@@ -324,6 +324,14 @@ export class IdentityRepository {
     return rows.map((row) => mapAgent(row));
   }
 
+  /** B32-I09：全表非退役智能体计数（引导空库判定用；不按组织限定）。 */
+  async countActiveAgents(): Promise<number> {
+    const { rows } = await this.pool.query(
+      `SELECT COUNT(*)::int AS n FROM agent_identity WHERE status <> 'retired'`,
+    );
+    return Number(rows[0]?.n ?? 0);
+  }
+
   /** 状态迁移：非法迁移在触库前抛错；条件 UPDATE 防并发；retired 为终态。 */
   async setAgentStatus(agentId: string, toStatus: AgentStatus): Promise<AgentIdentity> {
     const current = await this.getAgent(agentId);

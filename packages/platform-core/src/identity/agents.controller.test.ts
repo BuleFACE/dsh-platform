@@ -413,8 +413,8 @@ describe('createAgentNodeHandler（真 HTTP 一把）', () => {
   });
 });
 
-describe('I16fix · scope 词表闸门（8 词铁律）', () => {
-  it('8 词定稿逐字一致', () => {
+describe('I16fix · scope 词表闸门（词表铁律）', () => {
+  it('基础 8 词逐字保留，B32-I09 增补 session:rw/plugin:rw/mcp:rw', () => {
     expect([...AGENT_SCOPE_VOCABULARY]).toEqual([
       'org:read',
       'org:write',
@@ -424,13 +424,24 @@ describe('I16fix · scope 词表闸门（8 词铁律）', () => {
       'event:write',
       'session:read',
       'ticker:fire',
+      'session:rw',
+      'plugin:rw',
+      'mcp:rw',
     ]);
   });
 
-  it('/v1/agents 只认 agent:rw，且落在 8 词内', () => {
+  it('/v1/agents 只认 agent:rw，且落在词表内', () => {
     expect(AGENT_SCOPE).toBe('agent:rw');
     expect([...AGENT_SCOPE_VOCABULARY]).toContain(AGENT_SCOPE);
     expect(() => assertAgentScopeInVocabulary()).not.toThrow();
+  });
+
+  it('B32-I09 三新词在词表内；未登记词仍被闸门拒', () => {
+    for (const word of ['session:rw', 'plugin:rw', 'mcp:rw']) {
+      expect(AGENT_SCOPE_VOCABULARY).toContain(word);
+    }
+    expect(AGENT_SCOPE_VOCABULARY).not.toContain('agent:read');
+    expect(AGENT_SCOPE_VOCABULARY).not.toContain('agent:write');
   });
 
   it('只带词表外的 agent:read / agent:write → 403（第 9、第 10 个词不再生效）', async () => {

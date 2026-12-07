@@ -20,6 +20,8 @@
  *   3. **休眠 fail-closed 403**（不是 404）：挂载点不该靠"存不存在"判断，缺件要说清缺什么。
  */
 
+import { BOOTSTRAP_PATH, BootstrapController, type BootstrapEndpoint } from '../bootstrap/bootstrap.controller.js';
+import { BootstrapService } from '../bootstrap/bootstrap.service.js';
 import { AgentController } from '../identity/agents.controller.js';
 import { IdentityRepository } from '../identity/identity.repository.js';
 import {
@@ -82,6 +84,8 @@ export interface MountRuntime {
    * 休眠（无 PG）时 `undefined`，门面按无预设降级。
    */
   agentRepository?: IdentityRepository;
+  /** B32-I09：引导端点；复用本运行时 org / identity 仓储，不自建池。 */
+  bootstrapController: BootstrapEndpoint;
 }
 
 export interface MountRuntimeDeps {
@@ -168,6 +172,22 @@ export function createMountRuntime(
     agentsEndpoint = new AgentController({ auth: alsSubjectAuth(), repository: agentRepository });
   }
 
+  /* ── B32-I09：/v1/bootstrap：复用本运行时 org/identity 仓储，不自建池 ── */
+  let bootstrapController: BootstrapEndpoint;
+  if (pool === undefined) {
+    bootstrapController = dormantEndpoint(BOOTSTRAP_PATH, orgDormantReason) as BootstrapEndpoint;
+  } else {
+    const bootstrapOrgs = orgRuntime.orgConfigRepository;
+    const bootstrapAgents = identityRuntime.repository ?? new IdentityRepository(pool);
+    if (bootstrapOrgs === undefined) {
+      throw new Error('mount 装配失败：引导面缺 org 仓储');
+    }
+    bootstrapController = new BootstrapController({
+      service: new BootstrapService(bootstrapOrgs, bootstrapAgents),
+      bootstrapToken: (env.DSH__BOOTSTRAP__TOKEN ?? '').trim(),
+    });
+  }
+
   /* ── 平台令牌：验签 + epoch（identity 的 TokenService / RevocationService） ── */
   const verifier = identityRuntime.tokenService;
   const epochs = identityRuntime.revocationService;
@@ -197,9 +217,14 @@ export function createMountRuntime(
       ...(request.body === undefined ? {} : { body: request.body }),
     };
 
-    // ② 发令牌的两个面自己做鉴权（它们校验的是门户令牌/服务凭据，不是平台令牌）
+    // ② 发令牌 / 引导的面自己做鉴权（它们校验门户令牌/服务凭据/引导令牌，不是平台令牌）
     if (match.selfAuth) {
-      const endpoint = match.route === 'auth-exchange' ? identityRuntime.authController : identityRuntime.serviceAuthController;
+      const endpoint =
+        match.route === 'auth-exchange'
+          ? identityRuntime.authController
+          : match.route === 'auth-token'
+            ? identityRuntime.serviceAuthController
+            : bootstrapController;
       return endpoint.handleHttp(httpRequest);
     }
 
@@ -231,5 +256,5 @@ export function createMountRuntime(
     return runWithSubject(outcome.subject, () => endpoint.handleHttp(httpRequest));
   }
 
-  return { status, handle, presetRepository, agentRepository };
+  return { status, handle, presetRepository, agentRepository, bootstrapController };
 }

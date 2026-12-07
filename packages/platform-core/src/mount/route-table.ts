@@ -6,6 +6,7 @@
  * `selfAuth`（该面自己做鉴权，挂载侧不预判）。
  */
 
+import { BOOTSTRAP_PATH } from '../bootstrap/bootstrap.controller.js';
 import { AGENTS_PATH } from '../identity/agents.controller.js';
 import { ORG_CONFIG_PATH_PREFIX } from '../org/org-config.controller.js';
 import { PRESETS_PATH } from '../org/preset.controller.js';
@@ -14,7 +15,7 @@ import { TASKS_PATH } from '../org/task.controller.js';
 export const AUTH_EXCHANGE_PATH = '/v1/auth/exchange';
 export const AUTH_TOKEN_PATH = '/v1/auth/token';
 
-/** 挂载的六条路径（ticker 与 /mcp 由 I46 的中间件自己接，不在这张表里）。 */
+/** 挂载路径（ticker 与 /mcp 由 I46 的中间件自己接，不在这张表里）。 */
 export const MOUNT_PATHS = [
   ORG_CONFIG_PATH_PREFIX,
   PRESETS_PATH,
@@ -22,9 +23,17 @@ export const MOUNT_PATHS = [
   AGENTS_PATH,
   AUTH_EXCHANGE_PATH,
   AUTH_TOKEN_PATH,
+  BOOTSTRAP_PATH,
 ] as const;
 
-export type MountRoute = 'orgs' | 'presets' | 'tasks' | 'agents' | 'auth-exchange' | 'auth-token';
+export type MountRoute =
+  | 'orgs'
+  | 'presets'
+  | 'tasks'
+  | 'agents'
+  | 'auth-exchange'
+  | 'auth-token'
+  | 'bootstrap';
 
 export interface RouteMatch {
   route: MountRoute;
@@ -53,6 +62,8 @@ export function matchMountRoute(method: string, path: string): RouteMatch | null
 
   if (clean === AUTH_EXCHANGE_PATH) return { route: 'auth-exchange', requiredScope: null, selfAuth: true };
   if (clean === AUTH_TOKEN_PATH) return { route: 'auth-token', requiredScope: null, selfAuth: true };
+  // B32-I09：引导面自己校验部署侧引导令牌，不走平台令牌 scope 预判。
+  if (clean === BOOTSTRAP_PATH) return { route: 'bootstrap', requiredScope: null, selfAuth: true };
 
   if (underPrefix(clean, ORG_CONFIG_PATH_PREFIX)) {
     // 组织配置：读要 org:read，写要 org:write（8 词里这两个是原子词，不是 rw）
