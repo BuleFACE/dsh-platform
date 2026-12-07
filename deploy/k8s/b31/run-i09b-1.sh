@@ -24,6 +24,36 @@ say "########## 0. 前置 ##########"
 df -h / | tail -1 | tee -a "$LOG"
 kubectl version 2>&1 | tail -2 | tee -a "$LOG"
 
+########## 0b. 镜像运行期依赖预检（首跑教训：yaml 只在 devDeps，镜像里没有） ##########
+say ""
+say "########## 0b. 镜像运行期依赖预检 ##########"
+IMG=$(grep -oE 'crpi-[^ "]+engine-bridge-test:[^ "]+' "$DIR/20-engine-b31.yaml" | head -1)
+[ -n "$IMG" ] || die "清单里没找到 engine-bridge-test 镜像引用"
+# 新构建出的镜像 tag 与清单声明不同时，用 DSH_ENGINE_IMAGE 覆盖，避免为换 tag 再推一次清单：
+#   DSH_ENGINE_IMAGE=<...>:b30-xxxxxxx bash run-i09b-1.sh
+if [ -n "${DSH_ENGINE_IMAGE:-}" ]; then
+  say "IMG 按环境变量覆盖：$DSH_ENGINE_IMAGE（清单声明 $IMG）"
+  IMG="$DSH_ENGINE_IMAGE"
+fi
+say "IMG=$IMG"
+if ! docker image inspect "$IMG" >/dev/null 2>&1; then
+  say "本地无该镜像，尝试拉取"
+  ( set -a; . "$HOME/.dsh-secrets/acr.env"; set +a
+    docker login crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com \
+      -u "$ACR_USERNAME" -p "$ACR_PASSWORD" >/dev/null 2>&1
+    docker pull "$IMG" ) 2>&1 | tee -a "$LOG" || die "pull $IMG 失败"
+fi
+MISSING=""
+for m in nats yaml @dsh/shared; do
+  docker run --rm --entrypoint ls "$IMG" "/app/node_modules/$m" >/dev/null 2>&1 || MISSING="$MISSING $m"
+done
+if [ -n "$MISSING" ]; then
+  say "镜像缺运行期依赖:$MISSING"
+  say "根因：pnpm deploy --prod 裁掉 devDependencies，被顶层 import 的包必须在 dependencies"
+  die "镜像依赖不完整，先重建镜像再跑（本脚本不判失败归因给环境）"
+fi
+say "deps ok: nats yaml @dsh/shared"
+
 ########## 1. 命名空间 ##########
 say ""
 say "########## 1. 命名空间 ##########"
@@ -64,15 +94,43 @@ say ""
 say "########## 4. dry-run=server + apply ##########"
 kubectl apply -f "$DIR/20-engine-b31.yaml" --dry-run=server 2>&1 | tee -a "$LOG" || die "dry-run-server"
 kubectl apply -f "$DIR/20-engine-b31.yaml" 2>&1 | tee -a "$LOG" || die "apply"
+if [ -n "${DSH_ENGINE_IMAGE:-}" ]; then
+  kubectl -n "$NS" set image deploy/engine-b31 engine-bridge="$IMG" 2>&1 | tee -a "$LOG" || die "set-image"
+fi
+
+# 等 Pod 真正可用：phase=Running 且 engine-bridge ready=true；
+# 一旦命中 CrashLoopBackOff 系 reason，立刻打日志并失败（首跑教训：旧逻辑见 Running 就往下走，
+# 结果在崩溃容器上白跑三轮 exec，全部 unable to upgrade connection）。
+wait_running() {
+  local old="${1:-}" i pod phase reason ready
+  pod=""
+  for i in $(seq 1 60); do
+    pod=$(kubectl -n "$NS" get pod -l app=engine-b31 --sort-by=.metadata.creationTimestamp -o name 2>/dev/null | tail -1 | cut -d/ -f2)
+    if [ -z "$pod" ]; then say "wait[$i] pod=none"; sleep 5; continue; fi
+    if [ -n "$old" ] && [ "$pod" = "$old" ]; then say "wait[$i] 旧 Pod $old 仍在"; sleep 5; continue; fi
+    phase=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    reason=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="engine-bridge")].state.waiting.reason}' 2>/dev/null || true)
+    ready=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="engine-bridge")].ready}' 2>/dev/null || true)
+    say "wait[$i] pod=$pod phase=${phase:-none} bridge_ready=${ready:-none} reason=${reason:-none}"
+    case "${reason:-}" in
+      CrashLoopBackOff|RunContainerError|CreateContainerConfigError|CreateContainerError|ImagePullBackOff|ErrImagePull)
+        kubectl -n "$NS" logs "$pod" -c engine-bridge --tail=30 2>&1 | tee -a "$LOG"
+        POD="$pod"
+        die "engine-bridge 起不来（reason=$reason），见上方容器日志" ;;
+    esac
+    if [ "${phase:-}" = "Running" ] && [ "${ready:-}" = "true" ]; then
+      say "containers: $(kubectl -n "$NS" get pod "$pod" -o jsonpath='{range .status.containerStatuses[*]}{.name}={.ready} {end}' 2>/dev/null)"
+      POD="$pod"; return 0
+    fi
+    sleep 5
+  done
+  POD="$pod"
+  kubectl -n "$NS" describe pod "$pod" --tail=40 2>&1 | tee -a "$LOG"
+  return 1
+}
 
 POD=""
-for i in $(seq 1 60); do
-  POD=$(kubectl -n "$NS" get pod -l app=engine-b31 -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
-  PHASE=$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.status.phase}' 2>/dev/null || true)
-  say "wait[$i] pod=${POD:-none} phase=${PHASE:-none}"
-  [ "$PHASE" = "Running" ] && break
-  sleep 5
-done
+wait_running "" || die "首个 Pod 300s 内未到 Running+ready"
 kubectl -n "$NS" get pod "$POD" -o wide 2>&1 | tee -a "$LOG"
 kubectl -n "$NS" get pod "$POD" -o jsonpath='{range .status.containerStatuses[*]}{.name}{" ready="}{.ready}{"\n"}{end}' 2>&1 | tee -a "$LOG"
 
@@ -116,13 +174,7 @@ OLD_POD="$POD"
 kubectl -n "$NS" delete pod "$OLD_POD" --wait=true 2>&1 | tee -a "$LOG" || die "delete-pod"
 
 POD=""
-for i in $(seq 1 60); do
-  POD=$(kubectl -n "$NS" get pod -l app=engine-b31 -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
-  PHASE=$(kubectl -n "$NS" get pod "$POD" -o jsonpath='{.status.phase}' 2>/dev/null || true)
-  say "wait[$i] pod=${POD:-none} phase=${PHASE:-none}"
-  [ "$PHASE" = "Running" ] && [ "$POD" != "$OLD_POD" ] && break
-  sleep 5
-done
+wait_running "$OLD_POD" || die "重建后 300s 内未到 Running+ready"
 [ "$POD" != "$OLD_POD" ] || die "重建未产生新 Pod"
 kubectl -n "$NS" get pod "$POD" -o wide 2>&1 | tee -a "$LOG"
 
