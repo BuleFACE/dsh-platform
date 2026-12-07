@@ -163,8 +163,8 @@
       "verify_cmd": "git diff --numstat -- docs/baseline/概要与详细设计说明书-v1.9.md（期望 1 增 1 删）；Select-String -Pattern '工作区本体不在' 期望 3 命中且仅 §9.9.5 措辞变化",
       "evidence_tier": "C",
       "on_fail": "出现第二处改动 → PR 退回，另开一条 issue 承载，不许顺手改",
-      "status": "planned",
-      "notes": "GitHub issue #235（2026-12-08 开，指 batch/32）"
+      "status": "merged",
+      "notes": "GitHub issue #235（2026-12-08 开，指 batch/32）；PR #239 合入 6ab88c7，C 档，CI 三绿；§8.5.2/§13.1.1 列待对齐，文档项无真机段"
     },
     {
       "id": "B32-I02",
@@ -179,8 +179,8 @@
       "verify_cmd": "node scripts/ci/check-runtime-deps.mjs; echo $LASTEXITCODE（0）；负向改 package.json 后再跑（1），随后 git checkout -- 复原；PR 检查列表可见 runtime-deps",
       "evidence_tier": "B",
       "on_fail": "脚本无法静态判定某包（动态 require）→ 列白名单并写明理由，不得整体排除该包；CI 无权限加 job → 先只落脚本，job 接线另立并标未接线",
-      "status": "planned",
-      "notes": "GitHub issue #236（2026-12-08 开，指 batch/32）"
+      "status": "merged",
+      "notes": "GitHub issue #236（2026-12-08 开，指 batch/32）；PR #240 合入 af4d201，B 档，CI 四绿（runtime-deps/lint/typecheck/test）；守卫正向退 0、负向夹具退 1"
     },
     {
       "id": "B32-I03",
@@ -194,8 +194,8 @@
       "verify_cmd": "git diff --name-only 只出现该文件；Select-String -Pattern '^## ' 覆盖四节；git diff --stat -- packages deploy 为空",
       "evidence_tier": "C",
       "on_fail": "两条路都定不下来 → issue 转 BLOCKED，两条代价并列报用户，不得自行选一条开工",
-      "status": "planned",
-      "notes": "GitHub issue #237（2026-12-08 开，指 batch/32）"
+      "status": "merged",
+      "notes": "GitHub issue #237（2026-12-08 开，指 batch/32）；PR #241 合入 e87fcd7，C 档；决断选乙（卷属主必须＝运行用户，写成部署前置），产品侧 fail-closed，零代码改动"
     },
     {
       "id": "B32-I04",
@@ -315,8 +315,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/bootstrap src/identity/auth.controller.test.ts src/identity/agents.controller.test.ts; pnpm --filter @dsh/platform-core run test; 真机（R2 批准后）curl -X POST /v1/bootstrap 两次，第二次 409",
       "evidence_tier": "B（+真机段 A）",
       "on_fail": "现有 8 词测试变红 → 一律不合，先修常量与测试；身份面未启用（R2 未批）→ 真机段写「待 R2 批准」，不许写成已验证",
-      "status": "planned",
-      "notes": "GitHub issue #238（2026-12-08 开，指 batch/32）；app.module.ts 归本条；bootstrap 是唯一组织写入口"
+      "status": "merged",
+      "notes": "GitHub issue #238（2026-12-08 开，指 batch/32）；app.module.ts 归本条；bootstrap 是唯一组织写入口。PR #242 合入 e1867c6，B 档，CI 四绿，引导单测 7 条；真机段待 R2 批准（身份面现网动作与 I09 同窗口另批）"
     },
     {
       "id": "B32-I10a",
