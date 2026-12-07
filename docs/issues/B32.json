@@ -1,0 +1,571 @@
+{
+  "batch": "B32",
+  "generated_at": "2026-12-08",
+  "source": "docs/reviews/B32-全周期REST-设计-v2.md（v2.2，含修订说明 v2.1/v2.2）；开工门实证 docs/reviews/B32-开工门实证方案.md；授权 docs/reviews/B32-报批单.md；评审 docs/reviews/B32-全周期REST-设计-v2-评审意见.md；候选登记 docs/reviews/B33-候选范围登记.md（v1.1）",
+  "plan_doc": "docs/reviews/B32-全周期REST-设计-v2.md",
+  "ledger_doc": "docs/issues/B32.md",
+  "base_branch": "batch/32",
+  "base_sha": "73ba67b（github/main；batch/32 自此切出。本地 main 落后 253 条、无本地提交，不作基线）",
+  "pr_target": "batch/32",
+  "merge_to_main": "本批收口时一次性合 main",
+  "total_issues": 19,
+  "waves": {
+    "1": "I01 / I02 / I03 / I09（并行 4 条，文件互斥）",
+    "2": "I04（←G-1/2/3）/ I10a / I10b / I11（并行 4 条；I10a 串行于 I09）",
+    "3": "I05 / I06 / I13（并行 3 条，文件互斥）",
+    "4": "I07",
+    "5": "I08 / I12（I12 串行于 I07）",
+    "6": "I14a / I15（并行 2 条，文件互斥）",
+    "7": "I14b",
+    "8": "I16",
+    "9": "I17"
+  },
+  "critical_path": {
+    "issues": [
+      "B32-I04",
+      "B32-I05",
+      "B32-I07",
+      "B32-I12",
+      "B32-I14a",
+      "B32-I14b",
+      "B32-I16",
+      "B32-I17"
+    ],
+    "length_issues": 8,
+    "length_layers_incl_gate": 9,
+    "equivalent_branch": "G-1/2/3 → I09 → I10a → I12 → … 与主路径等长"
+  },
+  "gates": [
+    {
+      "id": "G-1",
+      "content": "自建会话持久化后端能被引擎配置加载并注册",
+      "pass": "引擎起一次，配置输出里 ctx.sessionPersistence 指向新后端，日志无 MODULE_NOT_FOUND；包内 nats 可解析（J1b）",
+      "result": "pass",
+      "evidence": "2026-12-08 两段实测。①A 路径（投放 $R/node_modules）J3 失败：J1/J1b/J2 过（J1b 需补 nkeys.js@1.1.0+tweetnacl@1.0.3，BD18），但引擎起时报 Cannot find package、5 条 sessionPersistence 依赖 pending、apply 未调用；排除投放缺失后判 loader 解析基准不是 $R/node_modules（BD19）。②按 on_fail 转 C-1 复跑通过（05:35–05:45，隔离 DSH_HOME=/tmp/b32c1h1）：桩包整目录投到 <home>/profiles/sdk/node_modules/@deepseek-ai/，写法 B（jsonl disabled + insert nats）→ dump-config 退出 0、stderr 0 行、dump 内 jsonl disabled:true 且新行 name/config 正确；起一次引擎退出 0、stderr 空、无 Cannot find package；/tmp/b32-g1-apply.json 出现 phase=apply 与 phase=constructed 两条，dshHome=/tmp/b32c1h1、profile=sdk、config 为门用流/桶。结论：C-1 成立，加载器从 profile 目录起解析。live home 未写（grep 计数 0、live profile 无 node_modules）、Pod 0 重启。见 docs/reviews/B32-G1-回执.md 第八节",
+      "on_fail": "先改设计（分发方式/装配位置），不派 I04",
+      "blocks": [
+        "B32-I04"
+      ]
+    },
+    {
+      "id": "G-2",
+      "content": "会话事件能写入 JetStream 并按会话读回",
+      "pass": "写 3 条按会话读回 3 条，序号 0/1/2 连续，subject 为 dsh.session.<会话id>.event；门阶段用独立流 DSH_SESSIONS_GATE（dsh.gate.>）与 KV 桶 dsh_session_headers_gate，不写 live",
+      "result": "pass",
+      "evidence": "2026-12-08 02:0x 门用流 DSH_SESSIONS_GATE（max_bytes 8MiB、max_age 0、discard old、duplicate_window 120s）+ KV dsh_session_headers_gate 实测：3 条连续 seq 0/1/2、ordered consumer 按 by_start_sequence 读回一致、Nats-Msg-Id 幂等（重复 publish 不产生第 4 条）；live DSH_SESSIONS 前后均 521 条无变化；门用流/桶用完即删。见 docs/reviews/B32-G2-回执.md",
+      "on_fail": "先改设计（subject 与序号语义），不派 I04",
+      "blocks": [
+        "B32-I04"
+      ]
+    },
+    {
+      "id": "G-3",
+      "content": "清空引擎执行目录后同一会话可续接并读出历史事件",
+      "pass": "删 home 内容后 open 同一会话，历史事件全部读回且序号连续；首条 seq 与登记首序号一致",
+      "result": "pass",
+      "evidence": "2026-12-08 06:34-06:47 后端级实证通过（用户授权重启 nats 后）。重启前 /data/jetstream 1.8M/15 文件（PVC nats-data，非 emptyDir）；重启后恢复 DSH_SESSIONS 521、KV_dsh_session_headers 585、ORG_EVENTS 2，$JS.API.INFO 返回 streams=3/consumers=2。执行包原定引擎 one-shot 写事件不可行：headless 只调 create/close、无 append（agent-loop 仅在 setup/resume 调 appendUnstoredSuffix，turn 内事件只走 bridge nats-transport）；改为最小 cordis 宿主直驱后端：create+append seq 0/1/2+flush → 报告 DIGEST=7c505f9247229e49 → 清空隔离 home → 新进程按 sessionId 读回 READ_N=3 seqs=[0,1,2] DIGEST=750ff7ab2040e2a4 与清前一致；live DSH_SESSIONS 521 条不变、live patch grep=0、engine-bridge 未重启、门用流/桶已删、hostPath 桩目录已删。见 docs/reviews/B32-G3-回执.md。遗留 BD20（消息体无 seq，I04 须定映射）与 BD21（写手归属 I07，改引擎触 R1）（已并入设计 v2.4）（已并入设计 v2.4）。",
+      "on_fail": "先改设计（恢复路径），不派 I04",
+      "blocks": [
+        "B32-I04"
+      ]
+    }
+  ],
+  "whitelist": {
+    "in_scope": [
+      "会话持久化后端：包骨架、契约、写路径、读路径与恢复（I04/I05/I06）",
+      "REST 控制面：bootstrap、智能体生命周期、凭据、预设版本、插件登记、MCP 连接登记、会话登记（I09-I15）",
+      "REST 使用面：建会话（含 resume）、turn、cancel、事件回放、续接、删除（I07/I15）",
+      "配置运行时层已内置的插件与 MCP 连接，只配置不装包（I12/I13/I14a）",
+      "现网接线与跨 Pod 续聊验证，限 ns dsh23"
+    ],
+    "out_of_scope": [
+      "运行期安装插件包（B33-C03）",
+      "per-session 持久卷、per-user PVC、对象存储物化、插件缓存卷（BL-D01/BL-D13 定案作废）",
+      "会话分叉（B33-C02）",
+      "REST 只写事件、agent worker 消费的异步命令总线（B33-C01）",
+      "组织建/查/改/删（B33-C06）",
+      "暖池清除 D6（B33-C04）、legacy 通道守卫或下线 D7（B33-C05）"
+    ]
+  },
+  "needs_approval": [
+    {
+      "id": "R1",
+      "item": "后端包进运行时镜像（可能改 deploy/docker/dsh-runtime.Dockerfile 或镜像内 node_modules 装配）",
+      "why": "属运行时层交付，是镜像内容变更，本批任务表未分配该改动",
+      "when": "G-1 或 I04 实证发现必须改 Dockerfile 时"
+    },
+    {
+      "id": "R2",
+      "item": "测试机启用身份面（新建两个 Secret、platform-core 追加五键、跑一次 bootstrap）",
+      "why": "改部署态而非清单，超出「现网接线」字面；identity 三表已在 dsh 库，无需迁移（实测）",
+      "when": "I09 开工前一次性动作"
+    },
+    {
+      "id": "R3",
+      "item": "改 ns dsh23 之外的清单（24-engine-real.yaml、deploy/releases/latest.yaml 等）",
+      "why": "白名单只到演示栈",
+      "when": "I08 若发现必须改生产清单"
+    },
+    {
+      "id": "R4",
+      "item": "删改现有 8 个权限词（非新增）",
+      "why": "白名单只允许新增 session:rw、plugin:rw、mcp:rw",
+      "when": "I09 若发现旧词必须调整"
+    },
+    {
+      "id": "R5",
+      "item": "调整现网 DSH_SESSIONS 的 max_bytes/max_age（现为 256MiB、0、file 存储、满额 discard=old）",
+      "why": "改运行中的事件流配置，不在本批清单范围，且属单向动作",
+      "when": "续接验收（I08/I16）前必须解决，可延后到门过之后单独批"
+    }
+  ],
+  "serial_pairs": [
+    {
+      "pair": [
+        "B32-I09",
+        "B32-I10a"
+      ],
+      "shared_file": "packages/platform-core/src/identity/agents.controller.ts",
+      "reason": "I09 改两处词表常量与该文件测试，I10a 同文件加生命周期路由"
+    },
+    {
+      "pair": [
+        "B32-I07",
+        "B32-I12"
+      ],
+      "shared_file": "packages/engine-bridge/src/http-server.ts",
+      "reason": "I07 改建会话分支，I12 追加清单路由注册"
+    },
+    {
+      "pair": [
+        "B32-I09",
+        "B32-I12"
+      ],
+      "shared_file": "packages/platform-core/src/app.module.ts",
+      "reason": "I09 注册 bootstrap 模块，I12 追加一行 import"
+    }
+  ],
+  "evidence_tiers": {
+    "A": "真机/真实进程原始输出（命令+完整输出+时间+Pod 或镜像 tag），落 docs/reviews/assets/B32-Ixx/",
+    "B": "CI 三绿（lint/typecheck/test）+ 用例计数 + 本地退出码原文",
+    "C": "仅代码/文档审阅或静态推断，回执必须写未验证"
+  },
+  "issues": [
+    {
+      "id": "B32-I01",
+      "title": "基线措辞回改（D1）",
+      "wave": 1,
+      "depends_on": [],
+      "files": [
+        "docs/baseline/概要与详细设计说明书-v1.9.md"
+      ],
+      "criteria": "§9.9.5 一处「工作区本体不在 emptyDir 内」改为「工作区本体不在 home emptyDir 内」并加版本注记（v2.0 B32-I01 回改）；该文件 diff 恰好 1 增 1 删；§8.5.2 与 §13.1.1 不得改动，其待对齐写进回执",
+      "verify_cmd": "git diff --numstat -- docs/baseline/概要与详细设计说明书-v1.9.md（期望 1 增 1 删）；Select-String -Pattern '工作区本体不在' 期望 3 命中且仅 §9.9.5 措辞变化",
+      "evidence_tier": "C",
+      "on_fail": "出现第二处改动 → PR 退回，另开一条 issue 承载，不许顺手改",
+      "status": "planned",
+      "notes": ""
+    },
+    {
+      "id": "B32-I02",
+      "title": "运行期依赖守卫（D12）",
+      "wave": 1,
+      "depends_on": [],
+      "files": [
+        "scripts/ci/check-runtime-deps.mjs",
+        ".github/workflows/ci.yml"
+      ],
+      "criteria": "脚本扫描各 workspace 包 src/** 裸模块引用，模块不在该包 dependencies 即退出 1 并打印包名+模块名；当前树退出 0；把 platform-core 的 yaml 从 dependencies 挪到 devDependencies 时退出必须为 1；ci.yml 新增 runtime-deps job（不构建镜像、不登录 ACR）",
+      "verify_cmd": "node scripts/ci/check-runtime-deps.mjs; echo $LASTEXITCODE（0）；负向改 package.json 后再跑（1），随后 git checkout -- 复原；PR 检查列表可见 runtime-deps",
+      "evidence_tier": "B",
+      "on_fail": "脚本无法静态判定某包（动态 require）→ 列白名单并写明理由，不得整体排除该包；CI 无权限加 job → 先只落脚本，job 接线另立并标未接线",
+      "status": "planned",
+      "notes": ""
+    },
+    {
+      "id": "B32-I03",
+      "title": "属主容错决断（D13）",
+      "wave": 1,
+      "depends_on": [],
+      "files": [
+        "docs/reviews/B32-D13-属主容错决断.md"
+      ],
+      "criteria": "只出设计，二选一并给结论：甲＝引擎侧把非属主从致命降为告警（仍强制文件 0600）；乙＝把卷属主必须等于运行用户写成部署前置。必含结论、影响面、迁移动作、不选另一条的理由四节，引用 B31-I09b 的 home-perm-seed initContainer 现状；零代码改动",
+      "verify_cmd": "git diff --name-only 只出现该文件；Select-String -Pattern '^## ' 覆盖四节；git diff --stat -- packages deploy 为空",
+      "evidence_tier": "C",
+      "on_fail": "两条路都定不下来 → issue 转 BLOCKED，两条代价并列报用户，不得自行选一条开工",
+      "status": "planned",
+      "notes": ""
+    },
+    {
+      "id": "B32-I04",
+      "title": "后端包骨架与接口契约",
+      "wave": 2,
+      "depends_on": [
+        "G-1",
+        "G-2",
+        "G-3"
+      ],
+      "files": [
+        "packages/session-persistence-nats/package.json",
+        "packages/session-persistence-nats/tsconfig.json",
+        "packages/session-persistence-nats/tsconfig.build.json",
+        "packages/session-persistence-nats/src/index.ts",
+        "packages/session-persistence-nats/src/types.ts",
+        "packages/session-persistence-nats/test/contract.test.ts",
+        "pnpm-lock.yaml"
+      ],
+      "criteria": "目录名 packages/session-persistence-nats，package.json 的 name 为 dsh-session-persistence-nats，dependencies 含 nats（随包整目录投放）；服务级 5 方法 create/open/flush/stat/list、会话级 4 方法 read/append/flush/close，加 4 个只读属性 id/header/inheritedEventCount/access（照抄说明书 §9.2.11）；契约断言复用 seam 包随附 storage-contract 的六个断言函数（assertStoredId/assertVersion/validateStoredEvents/materializeCreateHeader/materializeAppendBatch/assertContiguous），断言函数来自官方包、不自写同名断言，覆盖 5+4+4 全部成员；包可独立 build 且被 pnpm workspace 认出",
+      "verify_cmd": "pnpm install --frozen-lockfile; pnpm --filter dsh-session-persistence-nats run build; pnpm --filter dsh-session-persistence-nats run test（全绿，计数以实际用例为准）; pnpm ls -r --depth -1 含该包名; 断言测试文件命中 storage-contract、且不含自写的 assertStoredId/assertVersion/assertContiguous 定义",
+      "evidence_tier": "B",
+      "on_fail": "引擎包未导出 seam 类型 → 本地自带类型并在回执写明「类型为本地副本」，禁把相似接口当契约；seam 包未随包分发 storage-contract → 回执写实测路径与版本并报批次头改设计，不许回头自写 13 条；lockfile 冲突 → 批次头统一重锁，不在 issue 分支手改",
+      "status": "planned",
+      "notes": ""
+    },
+    {
+      "id": "B32-I05",
+      "title": "写路径",
+      "wave": 3,
+      "depends_on": [
+        "B32-I04"
+      ],
+      "files": [
+        "packages/session-persistence-nats/src/write-store.ts",
+        "packages/session-persistence-nats/test/write-store.test.ts"
+      ],
+      "criteria": "create 首事件序号为 0；append 序号连续；flush 为唯一持久屏障且返回后立即可读到此前全部事件；同一事件标识重复 append 不产生重复序号",
+      "verify_cmd": "pnpm --filter dsh-session-persistence-nats exec vitest run test/write-store.test.ts; pnpm --filter dsh-session-persistence-nats run test",
+      "evidence_tier": "B",
+      "on_fail": "JetStream 去重语义与不产生重复序号冲突 → 回执写清冲突点报批次头改设计，不放宽判据",
+      "status": "planned",
+      "notes": "不改 src/index.ts（导出归 I04 一次性列全）"
+    },
+    {
+      "id": "B32-I06",
+      "title": "读路径与恢复",
+      "wave": 3,
+      "depends_on": [
+        "B32-I04"
+      ],
+      "files": [
+        "packages/session-persistence-nats/src/read-store.ts",
+        "packages/session-persistence-nats/test/read-store.test.ts"
+      ],
+      "criteria": "open/read/stat/list 通过；租约过期后另一实例可接管且旧写者被拒（KV 比较并交换）；序号缺口会话进入损坏分支并返回固定错误码 SESSION_EVENTS_GAP，不静默跳过",
+      "verify_cmd": "pnpm --filter dsh-session-persistence-nats exec vitest run test/read-store.test.ts; 全包 test 绿; Select-String -Pattern 'SESSION_EVENTS_GAP' src/read-store.ts 命中",
+      "evidence_tier": "B",
+      "on_fail": "租约语义需改传输层 → 本 issue 只读不改桥，提「传输层租约缺口」报批次头，禁顺手改 engine-bridge",
+      "status": "planned",
+      "notes": "不改 src/index.ts"
+    },
+    {
+      "id": "B32-I07",
+      "title": "REST 续接透出（仅引擎桥）",
+      "wave": 4,
+      "depends_on": [
+        "B32-I05",
+        "B32-I06"
+      ],
+      "files": [
+        "packages/engine-bridge/src/http-server.ts",
+        "packages/engine-bridge/src/http-server.resume.test.ts"
+      ],
+      "criteria": "POST /v1/sessions 解析 resume（布尔，字符串 'true' 亦接受）并透传到 runner.openSession；带 resume 时响应新增 resumed 与 eventCount（恢复后事件数）；不带 resume 时响应体与现网逐字一致且现有 http 测试全绿；resume 非法类型 400",
+      "verify_cmd": "pnpm --filter @dsh/engine-bridge exec vitest run src/http-server.resume.test.ts; pnpm --filter @dsh/engine-bridge run test（http-auth/http-lifecycle/bind.http 不得变红）",
+      "evidence_tier": "B",
+      "on_fail": "runner.openSession 不接受 resume → 只做 HTTP 层透传，runner 改造另立；旧用例变红一律不合",
+      "status": "planned",
+      "notes": "platform-core 侧会话接口一律归 I15，本条不碰"
+    },
+    {
+      "id": "B32-I08",
+      "title": "现网接线与跨 Pod 续聊验证",
+      "wave": 5,
+      "depends_on": [
+        "B32-I07"
+      ],
+      "files": [
+        "deploy/k8s/dsh23/",
+        "docs/reviews/B32-I08-跨Pod续聊回执.md",
+        "docs/reviews/assets/B32-I08/"
+      ],
+      "criteria": "必须真机：ns dsh23 删 engine-bridge Pod → 重建 → 对同一 sessionId 发 resume → 续接成功且历史事件序号连续完整；续接前校验该会话首条 seq 与登记首序号一致（不一致即 SESSION_EVENTS_TRIMMED，不算通过）；回执含五段原始输出（重建前条数与末序号、delete 与重建后 Pod 列表、续接请求响应、追加一轮 turn、首条 seq 校验）",
+      "verify_cmd": "ssh 测试机 → df -h / 留痕 → sudo k3s kubectl -n dsh23 delete pod -l app=engine-bridge → 等 2/2 Running → port-forward 18100:8100 → Invoke-RestMethod -Method Post -Uri /v1/sessions -Body '{\"sessionId\":\"<已知>\",\"resume\":true}'",
+      "evidence_tier": "A",
+      "on_fail": "需改镜像内容才能装后端包 → 停并报 R1，不许改判据为 CI 绿即过；续接失败 → 按现象-根因-修法写回执，issue 不合并，退回 I05/I06 或改设计",
+      "status": "planned",
+      "notes": "容量偏差 BD11：现场流 256MiB/max_age=0/discard=old，续接前首 seq 校验为硬要求；现网改流为 R5，未批前不得自行改流"
+    },
+    {
+      "id": "B32-I09",
+      "title": "引导接口与权限词",
+      "wave": 1,
+      "depends_on": [],
+      "files": [
+        "packages/platform-core/src/bootstrap/bootstrap.controller.ts",
+        "packages/platform-core/src/bootstrap/bootstrap.service.ts",
+        "packages/platform-core/src/bootstrap/bootstrap.module.ts",
+        "packages/platform-core/src/identity/auth.controller.ts",
+        "packages/platform-core/src/identity/agents.controller.ts",
+        "packages/platform-core/src/identity/auth.controller.test.ts",
+        "packages/platform-core/src/identity/agents.controller.test.ts",
+        "packages/platform-core/src/app.module.ts"
+      ],
+      "criteria": "空库加预置签名密钥下 POST /v1/bootstrap 返回首把服务令牌（仅创建响应可见）；第二次调用 409 ALREADY_BOOTSTRAPPED；引导令牌缺失/错误 401，未配置时 fail-closed；新增 session:rw/plugin:rw/mcp:rw 三词后现有 8 词的校验与测试全部通过（两处词表常量同步、装配自检仍对未登记词抛错、漂移测试同步）",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/bootstrap src/identity/auth.controller.test.ts src/identity/agents.controller.test.ts; pnpm --filter @dsh/platform-core run test; 真机（R2 批准后）curl -X POST /v1/bootstrap 两次，第二次 409",
+      "evidence_tier": "B（+真机段 A）",
+      "on_fail": "现有 8 词测试变红 → 一律不合，先修常量与测试；身份面未启用（R2 未批）→ 真机段写「待 R2 批准」，不许写成已验证",
+      "status": "planned",
+      "notes": "app.module.ts 归本条；bootstrap 是唯一组织写入口"
+    },
+    {
+      "id": "B32-I10a",
+      "title": "智能体生命周期",
+      "wave": 2,
+      "depends_on": [
+        "B32-I09"
+      ],
+      "files": [
+        "packages/platform-core/src/identity/agents.controller.ts",
+        "packages/platform-core/src/identity/identity.repository.ts",
+        "packages/platform-core/src/identity/agents.controller.test.ts"
+      ],
+      "criteria": "PATCH /v1/agents/:id 状态迁移只允许合法路径（active↔suspended、active/suspended→retired、retired 终态）；DELETE 为软删除（置 retired 并记时间）；非法迁移 409 AGENT_STATUS_TRANSITION_INVALID；已退役智能体不再接受写入",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/identity/agents.controller.test.ts; 全包 test 绿",
+      "evidence_tier": "B",
+      "on_fail": "与 B29 既定状态机冲突 → 只做映射不改写，冲突点写回执报批次头",
+      "status": "planned",
+      "notes": "串行于 I09（同触 agents.controller.ts）；仓储层 setAgentStatus 已在位"
+    },
+    {
+      "id": "B32-I10b",
+      "title": "凭据签发、列表与吊销",
+      "wave": 2,
+      "depends_on": [
+        "B32-I09"
+      ],
+      "files": [
+        "packages/platform-core/src/identity/credentials.controller.ts",
+        "packages/platform-core/src/identity/credentials.controller.test.ts",
+        "packages/platform-core/src/identity/identity.module.ts"
+      ],
+      "criteria": "POST /v1/agents/:id/credentials 只在创建响应返回密钥一次，事后任何接口不可再取；GET 列表响应体不含密钥字段；DELETE 吊销后该令牌立即 401",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/identity/credentials.controller.test.ts; 全包 test 绿; Select-String -Pattern 'secret' src/identity/credentials.controller.ts 仅出现在创建响应路径",
+      "evidence_tier": "B",
+      "on_fail": "仓储缺按智能体查列表 → 只读调用 listCredentials，不新增仓储方法（新增会与 I10a 争 identity.repository.ts）；确需新增则改由 I10a 预置、本条顺延",
+      "status": "planned",
+      "notes": "不改 identity.repository.ts（issueCredential/listCredentials/revokeCredential 已在位）"
+    },
+    {
+      "id": "B32-I11",
+      "title": "预设版本不可变",
+      "wave": 2,
+      "depends_on": [
+        "B32-I09"
+      ],
+      "files": [
+        "packages/platform-core/src/org/preset.controller.ts",
+        "packages/platform-core/src/org/preset.repository.ts",
+        "packages/platform-core/src/org/preset.controller.test.ts",
+        "packages/platform-core/src/org/preset.repository.test.ts"
+      ],
+      "criteria": "PUT 对已发布版本 409 PRESET_IMMUTABLE、对草稿可改；publish 生成新版本且旧版不可变；DELETE 仅允许删草稿；archive 幂等",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/org/preset.controller.test.ts src/org/preset.repository.test.ts; 全包 test 绿",
+      "evidence_tier": "B",
+      "on_fail": "预设表无版本列 → 允许在本 issue 内加列，迁移只动 org/migrations/，不得改 session/migrations/（归 I15）",
+      "status": "planned",
+      "notes": ""
+    },
+    {
+      "id": "B32-I12",
+      "title": "插件登记",
+      "wave": 5,
+      "depends_on": [
+        "B32-I07",
+        "B32-I10a",
+        "B32-I10b"
+      ],
+      "files": [
+        "packages/platform-core/src/plugin/plugin.controller.ts",
+        "packages/platform-core/src/plugin/plugin.repository.ts",
+        "packages/platform-core/src/plugin/plugin.module.ts",
+        "packages/platform-core/src/plugin/plugin.controller.test.ts",
+        "packages/engine-bridge/src/runtime-catalog.ts",
+        "packages/engine-bridge/src/runtime-catalog.test.ts",
+        "packages/engine-bridge/src/http-server.ts",
+        "packages/platform-core/src/app.module.ts"
+      ],
+      "criteria": "POST/GET/PATCH/DELETE /v1/plugins 与 POST /v1/plugins/:id/verify 可用；登记记包名、版本、校验值；未内置插件写入预设时被拒 PLUGIN_NOT_BUILTIN；verify 版本或校验值不符 409；引擎桥提供只读清单 GET /v1/runtime/catalog，控制面据此判可用/未内置",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/plugin; pnpm --filter @dsh/engine-bridge exec vitest run src/runtime-catalog.test.ts; 两侧全包 test 绿; 真机 curl -H 'X-Internal-Token: $T' /v1/runtime/catalog 返回 JSON 数组",
+      "evidence_tier": "B（+清单端点 A）",
+      "on_fail": "桥无法扫描运行时层 → 端点可返回空数组并带 scanned=false，回执写「判定降级为全部未内置」，不得把空清单当全部可用",
+      "status": "planned",
+      "notes": "http-server.ts 与 app.module.ts 只追加，串行于 I07 与 I09"
+    },
+    {
+      "id": "B32-I13",
+      "title": "MCP 连接登记",
+      "wave": 3,
+      "depends_on": [
+        "B32-I10a",
+        "B32-I10b"
+      ],
+      "files": [
+        "packages/platform-core/src/mcp/registry/mcp-registry.controller.ts",
+        "packages/platform-core/src/mcp/registry/mcp-registry.repository.ts",
+        "packages/platform-core/src/mcp/registry/mcp-registry.module.ts",
+        "packages/platform-core/src/mcp/registry/mcp-registry.controller.test.ts",
+        "packages/platform-core/src/mcp/mcp.module.ts"
+      ],
+      "criteria": "POST/GET/PATCH/DELETE /v1/mcp/servers 支持 stdio 与 http 两种传输；明文密钥被拒 MCP_SECRET_INLINE_REJECTED，只接受密钥引用；POST /v1/mcp/servers/:id/test 执行 initialize + tools/list 返回工具列表；响应与日志不含密钥值",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/mcp/registry; 全包 test 绿; Select-String -Path src/mcp/registry -Pattern 'Authorization' 无明文值拼接",
+      "evidence_tier": "B",
+      "on_fail": "真实上游不可达 → 用仓内 fake MCP 端点跑通，回执标注「假端点只证请求与头透传」，不许写对接真实 MCP 已验证",
+      "status": "planned",
+      "notes": ""
+    },
+    {
+      "id": "B32-I14a",
+      "title": "预设渲染增量",
+      "wave": 6,
+      "depends_on": [
+        "B32-I11",
+        "B32-I12",
+        "B32-I13"
+      ],
+      "files": [
+        "packages/platform-core/src/preset-materialize/render.ts",
+        "packages/platform-core/src/preset-materialize/render.test.ts",
+        "packages/platform-core/src/org/preset-composer.ts"
+      ],
+      "criteria": "发布态预设的插件引用与 MCP 引用进入进程级补丁渲染结果（patch 行可见、id 稳定）；渲染幂等（同输入两次字节一致）；工具白名单与 MCP 工具列表取交集，交集为空则该预设不可用于会话并给明确错误码；不改动启动前从 Gitea 物化的既有链路",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/preset-materialize; 全包 test 绿",
+      "evidence_tier": "B",
+      "on_fail": "Gitea 物化与平台补丁两链合并方式不通（风险 7）→ 先停并报批次头在测试机实证，不许自造第三种渲染入口",
+      "status": "planned",
+      "notes": "preset-composer.ts 归本条；preset.controller/repository 归 I11"
+    },
+    {
+      "id": "B32-I14b",
+      "title": "发布门",
+      "wave": 7,
+      "depends_on": [
+        "B32-I14a"
+      ],
+      "files": [
+        "packages/platform-core/src/org/preset-manifest.ts",
+        "packages/platform-core/src/org/preset-manifest.test.ts"
+      ],
+      "criteria": "渲染失败的预设 publish 被拒并返 PRESET_RENDER_FAILED（附原因）；渲染成功时发布固化清单快照，manifest 版本与预设版本同号且事后不可改写；快照被篡改时发布或加载报错",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/org/preset-manifest.test.ts; 全包 test 绿",
+      "evidence_tier": "B",
+      "on_fail": "需改 preset.controller.ts（I11 所有）→ 通过回调接口，不改该文件；确需改则与 I11 协商串行并在 PR 描述写明",
+      "status": "planned",
+      "notes": ""
+    },
+    {
+      "id": "B32-I15",
+      "title": "会话登记与平台侧会话接口",
+      "wave": 6,
+      "depends_on": [
+        "B32-I08",
+        "B32-I10a",
+        "B32-I10b",
+        "B32-I11"
+      ],
+      "files": [
+        "packages/platform-core/src/session/session.controller.ts",
+        "packages/platform-core/src/session/session.service.ts",
+        "packages/platform-core/src/session/session-binding.ts",
+        "packages/platform-core/src/session/session.controller.test.ts",
+        "packages/platform-core/src/session/session-binding.test.ts",
+        "packages/platform-core/src/session/migrations/schema.ts",
+        "packages/platform-core/src/session/migrations/00X_session_registry.up.sql",
+        "packages/platform-core/src/session/migrations/00X_session_registry.down.sql"
+      ],
+      "criteria": "GET /v1/sessions（分页+状态过滤，不含正文）、GET /v1/sessions/:id、DELETE /v1/sessions/:id、POST /v1/sessions/:id/resume 全部可用；已停用或已退役智能体续接 409 AGENT_NOT_ACTIVE；归属表增列（末序号、预设版本、状态）按 schema.ts 与 up/down.sql 三处同改落地",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/session; 全包 test 绿; 真机 curl -H 'Authorization: Bearer $K' /v1/sessions 200 且 POST .../resume 命中续接",
+      "evidence_tier": "B（+真机 A）",
+      "on_fail": "session_binding 既有 DDL 冲突 → 只做增量列 ADD COLUMN IF NOT EXISTS，不动既有列；无法回避则停并报批次头改设计",
+      "status": "planned",
+      "notes": "platform-core 会话接口全部归本条（I07 已让出）"
+    },
+    {
+      "id": "B32-I16",
+      "title": "全链 e2e",
+      "wave": 8,
+      "depends_on": [
+        "B32-I14b",
+        "B32-I15"
+      ],
+      "files": [
+        "packages/platform-core/test/e2e/rest-lifecycle.e2e.test.ts"
+      ],
+      "criteria": "一条 e2e 从 bootstrap → 建智能体 → 取令牌 → 建插件/MCP → 发布预设 → 建会话 → 两轮 turn → 取消 → 回放 → 续接 → 删除 全跑通；用 fake bridge/memory 后端，不依赖真机；断言只落在解析后 JSON 结构；单文件可独立跑且 < 60s",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run test/e2e/rest-lifecycle.e2e.test.ts; 全包 test 绿",
+      "evidence_tier": "B",
+      "on_fail": "e2e 必须真机才能过 → 降级为 fake 全链 + 真机清单两段，真机段进 I17 回执，不许把 e2e 删成单测",
+      "status": "planned",
+      "notes": ""
+    },
+    {
+      "id": "B32-I17",
+      "title": "回执、台账、操作手册",
+      "wave": 9,
+      "depends_on": [
+        "B32-I16"
+      ],
+      "files": [
+        "docs/reviews/B32-*.md",
+        "docs/reviews/B32-REST-操作手册.md",
+        "docs/issues/B32.md",
+        "docs/issues/B32.json"
+      ],
+      "criteria": "回执齐全、未验证项单列、证据标 A/B/C；台账 §7 记录表回填（PR/sha/结论）、B32.json 同步；核查 deploy/ 无新增 PVC/PV 并附清单差异；操作手册给出纯 REST 全链可复制命令",
+      "verify_cmd": "git diff --name-only origin/batch/32...HEAD -- deploy/; git diff origin/batch/32...HEAD -- deploy/ | Select-String '^\\+.*(PersistentVolume|persistentVolumeClaim)' 期望零命中; Select-String -Path docs/issues/B32.md -Pattern '待开工' 期望零命中",
+      "evidence_tier": "A（清单差异）+ B（台账核对）",
+      "on_fail": "出现新增 PVC/PV → 判越界，回退该清单改动并报用户，不许解释成临时卷",
+      "status": "planned",
+      "notes": ""
+    }
+  ],
+  "open_decisions": [
+    "P1（默认值执行）：不拆两批，单批 B32 一次排完 19 条。",
+    "P2（默认值执行）：会话登记落 platform-core 现有归属表，不新引门户侧 Mongo；记为落地偏差 BD3。",
+    "P3（默认值执行）：v1 三项债务 D6/D7/D14 移出本批，D6/D7 落 B33-C04/C05，D14 作为纪律条款随批执行。",
+    "P4（默认值执行）：会话分叉暂缓，落 B33-C02。",
+    "R1–R4（需用户批准）：后端包进运行时镜像、启用现网身份面、动 dsh23 之外清单、删改现有 8 个权限词；未批准前一律不做。",
+    "R5（需用户批准）：调整现网 DSH_SESSIONS 的 max_bytes/max_age；可延后，但续接验收（I08/I16）前必须解决。",
+    "门与身份面的授权集中在 docs/reviews/B32-报批单.md，一次签掉；未批前门不跑、I04 不派。"
+  ],
+  "doc_debt": [
+    "BD1 说明书 §9.9.5（:1357）「工作区本体不在 emptyDir 内」与实测冲突，B32-I01 回改为「不在 home emptyDir 内」。",
+    "BD2 说明书 §8.5.2（:1091）与 §13.1.1（:2558）为同类措辞复述，本批不改，列 I01 回执待对齐项。",
+    "BD3 会话索引落点：基线写门户侧数据库，本批落 platform-core 归属表，按 P2 记为落地偏差。",
+    "BD4 组织接口：本批只有 POST /v1/bootstrap 一个写入口，组织 CRUD 登记 B33-C06。",
+    "BD5 异步命令总线（REST 只写事件、agent worker 消费）登记 B33-C01，本批 REST 同步直连。",
+    "BD6 插件运行期安装与插件缓存卷登记 B33-C03，本批只配置已内置插件。",
+    "BD7 会话分叉登记 B33-C02。",
+    "BD8 暖池残留 D6 与 legacy 通道 D7 登记 B33-C04/C05。",
+    "BD9 sizeLimit 压满、tmpfs medium、SIGKILL 路径仍为未测项（B31 遗留），本批不验。",
+    "BD10 后端包分发方式若需改运行时镜像，属 R1 越界项，待 G-1 实证后再定。",
+    "BD11 容量口径：基线 20GB/365 天，现场 DSH_SESSIONS 实测 max_bytes=268435456（256MiB）、max_age=0、storage=file、满额 discard=old；记为现场偏差 BD-容量，I08 加首 seq 校验，现网改流为 R5 进报批单单列项，续接验收前必须解决。",
+    "BD12 identity 三表已在 dsh 库、403 为配置休眠：设计风险 3 与台账 R2 去掉「迁移数据库」，改为补 DSH__IDENTITY__* 并跑一次 bootstrap。",
+    "BD13 org_config 已有 1 行：bootstrap 组织已存在则复用、只建智能体与凭据，不新建、不撞唯一约束；设计 3.5 与 I09 判据已写死。",
+    "BD14 契约断言复用 @deepseek-ai/dsh-session-persistence 随附 storage-contract 六个断言函数，不自写同名断言（设计 4.2-I04、台账 I04）。",
+    "BD15 运行时层 $R/node_modules 无 nats 客户端（桥的 nats 在 /app/node_modules，跨进程复用不成立）：后端包自带 nats、整目录投放（设计 3.3.4/3.3.5、I04）。",
+    "BD16 运行时层 plugins/llm-echo.mjs 用途未证实（lib/ 内零引用，疑测试残留）：待实证后回填，不得据此设计任何加载机制。",
+    "BD17 切出点口径：batch/32 自 github/main 73ba67b 切出；本地 main 3de4dc7 落后 253 条、0 ahead，不作基线。",
+    "BD18 nats@2.29.3 不是零依赖：依赖 nkeys.js@1.1.0，后者依赖 tweetnacl@1.0.3；「整目录投放」必须是三包（nats+nkeys.js+tweetnacl），设计 3.3.5 与方案 2.3 的「纯 JS 无依赖」表述作废。2026-12-08 实测：只投 nats 时 J1b 报 MODULE_NOT_FOUND nkeys.js，补齐后才通过。",
+    "BD19 分发方式改判：A 路径（宿主 runtime 层 $R/node_modules 投放）在 J3 不成立——包在 Pod 内可见、运行时层为扁平实体目录、宿主侧可按包名解析，但 loader 报 Cannot find package，判定其解析基准不是 $R/node_modules。设计 3.3.4/3.3.5 需改为 C-1（profile 侧 <DSH_HOME>/profiles/<profile>/node_modules 投放 + 扩物化清单，emptyDir 重建需脚本重放），改完重跑 G-1；若最终必须进运行时镜像则触 R1，须另报。",
+    "BD20 现网 DSH_SESSIONS 消息体无 seq 字段（{eventId,sessionId,runId,turnId,type,occurredAt}），会话内序号只能由 NATS stream sequence 或 KV header 的 eventCount 推导；G-3 门桩按 ev.seq 读写属自洽 schema，与现网不一致。I04 必须定映射（建议 msgID=<sid>:<eventId>，读按 subject 过滤 + stream seq 排序），并补一条契约断言（已并入设计 v2.4）。",
+    "BD21 引擎 turn 内不向 sessionPersistence 追加事件：headless one-shot 只调 create/close（trace 无 append），代码里 append 仅发生在 agent setup/resume 的 appendUnstoredSuffix；现行事件写手是 engine-bridge 的 nats-transport。I07 必须承担 append（订阅会话事件→handle.append），若改引擎写入点则触 R1，须另报（已并入设计 v2.4）。",
+    "BD22 G-3 门桩的 NATS 连接不随进程退出关闭，one-shot 进程会挂到超时（exit 124）；生产为常驻进程不受影响，I04 需实现 dispose 时 drain（已并入设计 v2.4）。"
+  ],
+  "self_check": {
+    "file_overlap_within_wave": "已逐波两两比对，无重叠；三组同文件串行对见 serial_pairs",
+    "dag": "依赖边全部指向更早波次，无环；汇聚点 I10a/I10b→I12、I08/I10a/I10b/I11→I15、I14b/I15→I16",
+    "issue_count": 19,
+    "count_matches_design": "设计 4.2 表 19 行，编号 I01–I09、I10a、I10b、I11–I13、I14a、I14b、I15–I17 连续无回退"
+  }
+}
