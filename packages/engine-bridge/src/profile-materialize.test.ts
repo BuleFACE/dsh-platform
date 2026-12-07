@@ -305,9 +305,14 @@ describe('materializeProfile · C4 profile 物化（B31-I06）', () => {
     const parsed = new URL(raw);
     expect(parsed.username).toBe('oauth2');
     expect(parsed.password).toBe('secret-token-abc123');
+    // host 必须就是配置里的 host:port，不能被 `oauth2:<token>@` 顶到 path 里去
+    expect(parsed.host).toBe('192.168.66.10:3300');
     expect(parsed.pathname).toBe('/dsh-user-1/dsh-config.git');
-    // 旧拼法把 `oauth2:<token>@` 写在 host 之后，Gitea 当成 path → 404 `remote: Not found.`
-    expect(raw).not.toContain('/oauth2:');
+    // 旧拼法把 `oauth2:<token>@` 写在 host 之后，落到 pathname 开头 → Gitea 当成仓名，
+    // 回 404 `remote: Not found.`（B31-I09b 第三跑，看起来像令牌失效、其实是 URL 拼错）。
+    // 断言只能落在 pathname 上：正确写法 `http://oauth2:…@host` 的 scheme 双斜杠
+    // 天然含 `/oauth2:` 子串，用 `not.toContain('/oauth2:')` 断言 raw 本身就是假阳性。
+    expect(parsed.pathname.startsWith('/oauth2:')).toBe(false);
   });
 
   it('仓内缺文件：fail-closed 抛 unavailable，不用本地旧文件兜底', async () => {

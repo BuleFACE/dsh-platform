@@ -252,7 +252,13 @@ describe('三层上限与排队出队', () => {
     const mock = new MockK8s();
     const config = makeConfig();
     config.sessionPod.globalMaxSessions = 1;
-    const { pool, store, audit } = buildPool(config, mock);
+    // 步进时钟：`promoteQueue` 按 `lastUsedAt` 升序挑实例（LRU）。真实时钟在同一毫秒内
+    // 可能给两个实例盖出相同时间戳，比较器 `a < b ? -1 : 1` 对相等值两边都返回 1
+    // （不是全序，见 #229），排序结果就变成任意——CI 上偶发把刚释放的 a 挑给 sid-2。
+    // 这里用严格递增的假时钟把「先建 a 再建 b、sid-1 先占 a、释放后 a 变最新」固定下来。
+    let now = Date.parse('2026-01-01T00:00:00.000Z');
+    const clock = () => (now += 1000);
+    const { pool, store, audit } = buildPool(config, mock, clock);
     await seedPool(pool, mock, [makePod('warmpool-a-11111'), makePod('warmpool-b-22222')]);
 
     await pool.allocate('sid-1', undefined, 'u1');
@@ -260,7 +266,7 @@ describe('三层上限与排队出队', () => {
     expect(store.getQueued('sid-2')).toBeDefined();
 
     pool.release('sid-1');
-    // 出队：sid-2 被分配到剩余空闲实例
+    // 出队：sid-2 被分配到剩余空闲实例（b 的 lastUsedAt 比刚释放的 a 更早 → LRU 先挑 b）
     expect(store.getQueued('sid-2')).toBeUndefined();
     const sess2 = store.getSession('sid-2');
     expect(sess2?.pod).toBe('warmpool-b-22222');
