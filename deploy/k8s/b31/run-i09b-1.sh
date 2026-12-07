@@ -132,12 +132,12 @@ wait_running() {
     if printf '%s' "${initfail:-}" | grep -qE 'Error|BackOff|ErrImagePull|CreateContainerError'; then
       kubectl -n "$NS" describe pod "$pod" 2>&1 | tail -20 | tee -a "$LOG"
       POD="$pod"
-      die "initContainer 失败：$initfail" ;;
+      die "initContainer 失败：$initfail"
     fi
     if [ "${trestarts:-0}" -ge 3 ] 2>/dev/null; then
       kubectl -n "$NS" logs "$pod" -c engine-bridge --tail=40 2>&1 | tee -a "$LOG"
       POD="$pod"
-      die "engine-bridge 重启 ${trestarts} 次仍不 ready，判为崩溃循环" ;;
+      die "engine-bridge 重启 ${trestarts} 次仍不 ready，判为崩溃循环"
     fi
     if [ "${phase:-}" = "Running" ] && [ "${ready:-}" = "true" ]; then
       say "containers: $(kubectl -n "$NS" get pod "$pod" -o jsonpath='{range .status.containerStatuses[*]}{.name}={.ready} {end}' 2>/dev/null)"
