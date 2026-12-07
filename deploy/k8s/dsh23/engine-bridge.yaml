@@ -1,0 +1,167 @@
+# dsh23 现网 engine-bridge Deployment（2026-12-07 由 kubectl get -o yaml 导出并清洗）
+# 变更：dsh-home hostPath -> emptyDir(sizeLimit 1Gi)；workspace emptyDir 补 sizeLimit 2Gi；
+# 新增 initContainer home-perm-seed（chown 1000:1000 + home 0700）。
+# 依据：BL-D01/D05、§8.5.2/§8.5.3、B31-I09b；回执 docs/reviews/B31-dsh-home-emptyDir-回执.md。
+# 注：集群对象的 metadata/status 已剔除；Secret 引用名保持不变，值不在仓内。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: engine-bridge
+  namespace: dsh23
+spec:
+  progressDeadlineSeconds: 600
+  replicas: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app: engine-bridge
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/restartedAt: "2026-12-04T00:48:11+08:00"
+      labels:
+        app: engine-bridge
+    spec:
+      containers:
+      - env:
+        - name: DSH_SDK_MODEL
+          value: glm-5-3-flash-260828
+        - name: DSH_HOME
+          value: /app-dsh-home
+        - name: DSH_SDK_PROFILE
+          value: sdk
+        - name: DSH_GITEA_BASE_URL
+          value: http://192.168.66.10:3300
+        - name: DSH_GITEA_REPO
+          value: dsh-user-1/dsh-config
+        - name: DSH_GITEA_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: DSH_GITEA_TOKEN
+              name: gitea-config
+        - name: DSH_BRIDGE_PORT
+          value: "8100"
+        - name: DSH_BRIDGE_HOST
+          value: 0.0.0.0
+        - name: DSH_RUNTIME_DIR
+          value: /app-runtime/dsh
+        - name: DSH_BIN
+          value: node
+        - name: DSH_BIN_ARGS
+          value: /app-runtime/dsh/lib/bin.js
+        - name: DSH_BRIDGE_PASSTHROUGH_ENV
+          value: DEEPSEEK_API_KEY,DEEPSEEK_BASE_URL
+        - name: DSH_EVENT_STORE
+          value: nats
+        - name: NATS_URL
+          value: nats://nats:4222
+        - name: DSH_PRESET_HOME
+          value: /app-dsh-home
+        - name: DSH_PRESET_PROFILE
+          value: headless
+        - name: DSH_PRESET_ENABLED
+          value: "true"
+        - name: DEEPSEEK_BASE_URL
+          value: http://127.0.0.1:3901
+        - name: DOUBAO_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: ARK_KEY
+              name: ark-creds
+        - name: DEEPSEEK_API_KEY
+          valueFrom:
+            secretKeyRef:
+              key: ARK_KEY
+              name: ark-creds
+        - name: DSH_INTERNAL_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: INTERNAL_TOKEN
+              name: dsh-tokens
+        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
+        imagePullPolicy: IfNotPresent
+        name: engine-bridge
+        ports:
+        - containerPort: 8100
+          protocol: TCP
+        resources: {}
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /app-runtime/dsh
+          name: dsh-runtime
+          readOnly: true
+        - mountPath: /workspace
+          name: workspace
+        - mountPath: /app-dsh-home
+          name: dsh-home
+      - command:
+        - node
+        - /shim/ark-messages-shim.mjs
+        env:
+        - name: SHIM_PORT
+          value: "3901"
+        - name: ARK_KEY
+          valueFrom:
+            secretKeyRef:
+              key: ARK_KEY
+              name: ark-creds
+        - name: ARK_UPSTREAM
+          valueFrom:
+            secretKeyRef:
+              key: ARK_UPSTREAM
+              name: ark-creds
+        image: node:24-bookworm-slim
+        imagePullPolicy: IfNotPresent
+        name: ark-shim
+        resources: {}
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /shim
+          name: shim-script
+          readOnly: true
+      dnsPolicy: ClusterFirst
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - chown 1000:1000 /app-dsh-home /workspace && chmod 700 /app-dsh-home && chmod
+          755 /workspace
+        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
+        imagePullPolicy: IfNotPresent
+        name: home-perm-seed
+        resources: {}
+        securityContext:
+          runAsUser: 0
+        terminationMessagePath: /dev/termination-log
+        terminationMessagePolicy: File
+        volumeMounts:
+        - mountPath: /app-dsh-home
+          name: dsh-home
+        - mountPath: /workspace
+          name: workspace
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      terminationGracePeriodSeconds: 30
+      volumes:
+      - hostPath:
+          path: /home/raticat/b31-runtime/runtime/dsh
+          type: Directory
+        name: dsh-runtime
+      - emptyDir:
+          sizeLimit: 2Gi
+        name: workspace
+      - emptyDir:
+          sizeLimit: 1Gi
+        name: dsh-home
+      - hostPath:
+          path: /home/raticat/dsh23-src/deploy/docker
+          type: Directory
+        name: shim-script

@@ -1,4 +1,9 @@
 # 24 批 Phase 2 · 真实引擎上 k3s（dsh23 命名空间增量件；不重 apply 23 批 Secret，避免覆盖部署期注入值）
+# ⚠ 本文件是 B24 样本，镜像与环境变量已落后于现网：现网对象以
+#   `deploy/k8s/dsh23/engine-bridge.yaml` 为准（2026-12-07 导出）。
+#   `dsh-home` 的 hostPath 已在 dsh23 现网切为 emptyDir（sizeLimit 1Gi）+ home-perm-seed；
+#   本文件未同步该改动，避免被误 apply 成旧镜像。依据与证据见
+#   `docs/reviews/B31-dsh-home-emptyDir-回执.md`。
 # ark 凭据：git 仅占位；部署期 kubectl create secret 覆盖（值只从仓外 creds.env source，禁入 git/镜像/报告）。
 #
 # B30-I32（⚠ 未真机验证，k8s 侧）：回声 provider 插件 `dsh-echo`（`llm-echo.mjs`）由
