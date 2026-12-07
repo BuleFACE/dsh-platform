@@ -1,8 +1,7 @@
 # dsh23 现网 engine-bridge Deployment（2026-12-07 由 kubectl get -o yaml 导出并清洗）
-# 变更：dsh-home hostPath -> emptyDir(sizeLimit 1Gi)；workspace emptyDir 补 sizeLimit 2Gi；
-# 新增 initContainer home-perm-seed（chown 1000:1000 + home 0700）。
-# 依据：BL-D01/D05、§8.5.2/§8.5.3、B31-I09b；回执 docs/reviews/B31-dsh-home-emptyDir-回执.md。
-# 注：集群对象的 metadata/status 已剔除；Secret 引用名保持不变，值不在仓内。
+# 存储：dsh-home emptyDir(1Gi)、workspace emptyDir(2Gi)；initContainer home-perm-seed 修属主并种 headless profile。
+# apply 顺序：先 headless-profile-configmap.yaml（ConfigMap dsh-headless-profile），再本文件。
+# 依据：BL-D01/D05、B31-I09b；回执 docs/reviews/B31-dsh-home-emptyDir-回执.md。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -132,7 +131,9 @@ spec:
         - sh
         - -c
         - chown 1000:1000 /app-dsh-home /workspace && chmod 700 /app-dsh-home && chmod
-          755 /workspace
+          755 /workspace && mkdir -p /app-dsh-home/profiles/headless && cp -f /headless-src/package.json
+          /headless-src/cordis.yml /headless-src/cordis.patch.yml /app-dsh-home/profiles/headless/
+          && chown -R 1000:1000 /app-dsh-home/profiles
         image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
         imagePullPolicy: IfNotPresent
         name: home-perm-seed
@@ -146,6 +147,9 @@ spec:
           name: dsh-home
         - mountPath: /workspace
           name: workspace
+        - mountPath: /headless-src
+          name: headless-src
+          readOnly: true
       restartPolicy: Always
       schedulerName: default-scheduler
       securityContext: {}
@@ -165,3 +169,7 @@ spec:
           path: /home/raticat/dsh23-src/deploy/docker
           type: Directory
         name: shim-script
+      - configMap:
+          defaultMode: 420
+          name: dsh-headless-profile
+        name: headless-src
