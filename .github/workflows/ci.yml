@@ -28,6 +28,23 @@ env:
   ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
 jobs:
+  runtime-deps:
+    name: runtime-deps
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # 零三方依赖脚本；不装 pnpm、不构建镜像、不登录 ACR、不 push registry。
+      - name: Runtime dependency guard（登记的运行期依赖必须留在 dependencies，不得落回 devDependencies）
+        run: node scripts/ci/check-runtime-deps.mjs
+
   lint:
     name: lint
     runs-on: ubuntu-latest
