@@ -17,6 +17,7 @@ import type { RenderPlugin } from './profile-render.js';
  * 由假进程自动应答；事件通知由测试经 `runner.feedSdkLine` 注入，断言 legacy NDJSON 同构、
  * 多会话复用引用计数、子智能体新行类型与隔离、失败路径（POOL_FULL / 崩溃退避 / 关闭收尾）。
  */
+const SDK_POOL_PROFILE = 'sdk';
 
 interface FakeChild extends SdkChild {
   readonly stdout: PassThrough;
@@ -199,6 +200,27 @@ function statusLine(sessionId: string, status: 'idle' | 'running'): string {
 }
 
 describe('B30-I13 SDK 常驻通道桥接', () => {
+  it('SDK 池键跟随 DSH_SDK_PROFILE，不被 DSH_PRESET_PROFILE 污染', async () => {
+    const prevSdk = process.env.DSH_SDK_PROFILE;
+    const prevPreset = process.env.DSH_PRESET_PROFILE;
+    process.env.DSH_SDK_PROFILE = 'sdk-pool-key';
+    process.env.DSH_PRESET_PROFILE = 'headless';
+    try {
+      const harness = makeHarness();
+      const record = harness.runner.openSession({ sessionId: 'session-pool-key' });
+      const { sink } = collectSink();
+      harness.runner.startTurn(record.sessionId, 'hello', sink);
+
+      await waitFor(() => harness.host.snapshot().length === 1);
+      expect(harness.host.snapshot()[0]?.key.profile).toBe('sdk-pool-key');
+    } finally {
+      if (prevSdk === undefined) delete process.env.DSH_SDK_PROFILE;
+      else process.env.DSH_SDK_PROFILE = prevSdk;
+      if (prevPreset === undefined) delete process.env.DSH_PRESET_PROFILE;
+      else process.env.DSH_PRESET_PROFILE = prevPreset;
+    }
+  });
+
   it('同 (profile, 路由) 两个并发会话复用同一进程，结束后引用计数归零', async () => {
     const harness = makeHarness();
     const { runner, host, children } = harness;
@@ -214,7 +236,7 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
     await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 2);
     expect(children).toHaveLength(1);
 
-    const entry = host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-x' });
+    const entry = host.get({ profile: SDK_POOL_PROFILE, preset: 'preset-a', modelRoute: 'route-x' });
     expect(entry).toBeDefined();
     harness.runner.feedSdkLine(entry!, eventLine(a.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
     harness.runner.feedSdkLine(entry!, statusLine(a.sessionId, 'idle'));
@@ -245,10 +267,10 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
       new Set(['route-a', 'route-b']),
     );
 
-    harness.runner.feedSdkLine(host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-a' })!, eventLine(a.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
-    harness.runner.feedSdkLine(host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-b' })!, eventLine(b.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
-    harness.runner.feedSdkLine(host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-a' })!, statusLine(a.sessionId, 'idle'));
-    harness.runner.feedSdkLine(host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-b' })!, statusLine(b.sessionId, 'idle'));
+    harness.runner.feedSdkLine(host.get({ profile: SDK_POOL_PROFILE, preset: 'preset-a', modelRoute: 'route-a' })!, eventLine(a.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
+    harness.runner.feedSdkLine(host.get({ profile: SDK_POOL_PROFILE, preset: 'preset-a', modelRoute: 'route-b' })!, eventLine(b.sessionId, { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } }));
+    harness.runner.feedSdkLine(host.get({ profile: SDK_POOL_PROFILE, preset: 'preset-a', modelRoute: 'route-a' })!, statusLine(a.sessionId, 'idle'));
+    harness.runner.feedSdkLine(host.get({ profile: SDK_POOL_PROFILE, preset: 'preset-a', modelRoute: 'route-b' })!, statusLine(b.sessionId, 'idle'));
     await waitFor(() => host.snapshot().every((entry) => entry.refs === 0));
   });
 
@@ -260,7 +282,7 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
     runner.startTurn(record.sessionId, 'hello', sink);
 
     await waitFor(() => harness.queryCount.n > 0);
-    const entry = host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-x' });
+    const entry = host.get({ profile: SDK_POOL_PROFILE, preset: 'preset-a', modelRoute: 'route-x' });
     expect(entry).toBeDefined();
 
     const events: Array<Record<string, unknown>> = [
@@ -324,7 +346,7 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
     runner.startTurn(b.sessionId, 'hello b', sinkB.sink);
     await waitFor(() => harness.queryCount.n === 2);
     await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 2);
-    const entry = host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-x' });
+    const entry = host.get({ profile: SDK_POOL_PROFILE, preset: 'preset-a', modelRoute: 'route-x' });
 
     harness.runner.feedSdkLine(entry!, JSON.stringify({
       jsonrpc: '2.0',
@@ -390,7 +412,7 @@ describe('B30-I13 SDK 常驻通道桥接', () => {
     runner.startTurn(a.sessionId, 'hello', sinkA.sink);
     await waitFor(() => host.snapshot().length === 1 && host.snapshot()[0]?.refs === 1);
     await waitFor(() => harness.queryCount.n > 0);
-    const entry = host.get({ profile: 'headless', preset: 'preset-a', modelRoute: 'route-x' });
+    const entry = host.get({ profile: SDK_POOL_PROFILE, preset: 'preset-a', modelRoute: 'route-x' });
 
     harness.runner.feedSdkStateChange(entry!, 'running', 'restarting');
     await waitFor(() => sinkA.lines.some((line) => JSON.parse(line).code === 'ENGINE_LOST'));
@@ -457,7 +479,7 @@ describe('B30-I18-rework 预设 → patch 单向渲染', () => {
       expect(line.startsWith('  ')).toBe(true);
     }
     // 池键 preset 段保留：进程分组事实不变，预设 id 不参与 profile 槽
-    expect(host.get({ profile: 'headless', preset: 'ps_demo', modelRoute: 'route-x' })).toBeDefined();
+    expect(host.get({ profile: SDK_POOL_PROFILE, preset: 'ps_demo', modelRoute: 'route-x' })).toBeDefined();
     expect(host.get({ profile: 'ps_demo', modelRoute: 'route-x' })).toBeUndefined();
   });
 
