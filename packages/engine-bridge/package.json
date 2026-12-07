@@ -12,9 +12,8 @@
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "dependencies": {
-    "nats": "2.29.3"
-  },
-  "devDependencies": {
+    "@dsh/shared": "workspace:*",
+    "nats": "2.29.3",
     "yaml": "2.9.1"
   }
 }

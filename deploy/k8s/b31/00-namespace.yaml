@@ -1,0 +1,14 @@
+# B31-I09b-1：独立命名空间。
+#
+# 为什么单独开一个 ns 而不是复用 dsh23：
+#   - dsh23 里那套是 rc.3 老闭包（0.2.1-rc.3）+ 老镜像，与 B31 口径（0.2.3-alpha.3 + 本批镜像）
+#     混在一起，失败时分不清是「新版有问题」还是「老栈被扰动」；
+#   - 本条要验证的是**卷生命周期**（dsh-home 改 emptyDir 后删 Pod 重建），必须允许自由
+#     删 Pod/重建，不能碰任何在跑负载。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dsh-b31
+  labels:
+    app.kubernetes.io/part-of: dsh
+    dsh.batch: "31"

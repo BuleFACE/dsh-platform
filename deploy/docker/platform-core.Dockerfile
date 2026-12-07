@@ -28,6 +28,12 @@ ENV DSH_CONFIG_DIR=/app-config
 RUN test ! -e /app-config/admin.local.env && test ! -e /app-config/engine.local.env && test ! -e /app/.env && echo ENV_CLEAN_BAKED
 # 运行期可写目录（.archive-store 等默认落在 cwd=/app），非 root 需预先授权整个 /app
 RUN mkdir -p /app/.archive-store && chown -R node:node /app
+# B31-I02：runtime 阶段加装 git——C4 profile 物化 / C3 workspace checkout-checkin 均以 Pod 内 git 为前提；
+# 2026-12-06 真机实测本镜像与 base-node 基镜像内 git 均 MISSING。单条 RUN 完成 update→install→清索引，
+# root 身份执行（在 USER node 之前）；不引入凭据、不 COPY .env、不产生 .git 元数据。
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 USER node
 EXPOSE 3100
 # 所有运行配置经 DSH__* 环境变量注入（见 deploy/k8s/23-available-set.yaml）；镜像不含任何凭据

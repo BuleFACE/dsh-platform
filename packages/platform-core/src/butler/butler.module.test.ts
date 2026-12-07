@@ -32,6 +32,7 @@ function configOf(over: Partial<ButlerConfig> = {}): ButlerConfig {
     pgUrl: 'postgres://dsh@pg:5432/dsh',
     pgPoolMax: 5,
     tickerEnabled: true,
+    deprecatedEnvWarnings: [],
     ...over,
   };
 }

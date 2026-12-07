@@ -1,0 +1,16 @@
+# B31-I09b-1：profile 级 MCP 传输串。
+# token 只以 ${credential:ECHO_TOKEN} 模板出现；真值由 Pod env DSH_ECHO_CREDENTIAL
+# 经 B31-I10 写入方物化到 $DSH_HOME/.credentials.yaml（0600），再由 mcp-client 解析。
+# 结构逐项对齐 B31-I10 真机实证形状（docs/reviews/assets/B31-I10/seg1-config.txt）。
+- id: mcp-manager
+  name: '@deepseek-ai/dsh-mcp-manager'
+  inject:
+    - credentials
+  config:
+    servers:
+      echo:
+        enabled: true
+        transport: streamable-http
+        url: http://127.0.0.1:8899/mcp
+        headers:
+          Authorization: Bearer ${credential:ECHO_TOKEN}

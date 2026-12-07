@@ -10,7 +10,9 @@
  *
  * 鉴权 / 凭据纪律（硬口径）：
  *   - 事件注入：`DSH__EVENTS__TOKEN`（兼容 `DSH_EVENTS_TOKEN`），`Authorization: Bearer <token>`；
- *   - 内部会话 / 会话读口：`DSH_INTERNAL_TOKEN`（兼容 `DSH__ARCHIVE__INTERNALTOKEN`），`X-Internal-Token`；
+ *   - 桥内部令牌：`DSH__ARCHIVE__INTERNALTOKEN`（兼容回落 `DSH_INTERNAL_TOKEN`，回落即打 deprecation 警告），`X-Internal-Token`；
+ *   - C7 读口令牌：`BUTLER_SMOKE_C7_TOKEN` → `DSH__C7__INTERNALTOKEN`（VM `.env` 名）→ `DSH_INTERNAL_TOKEN`
+ *     （兼容旧调用；回落 `DSH_INTERNAL_TOKEN` 即打 deprecation 警告）；04 步会话读口只认本槽；
  *   - 脚本只从环境变量 / 本地凭据读值，日志与回执一律打 `***`，不回显任何令牌、secret、clientSecret；
  *   - 失败必须带可判读原因：HTTP 码 / 上游错误码 / 表里实际 outcome；不许吞错。
  *
@@ -69,17 +71,45 @@ function parseArgv(argv) {
   return opts;
 }
 
+/**
+ * 按优先级链取令牌：返回 `{ value, source }`；`source` 是实际命中的变量名（用于 dry-run / 回执
+ * 标明取到哪一槽，**不打印值**）；未命中则 `source=null`。
+ */
+function pickToken(env, chain) {
+  for (const name of chain) {
+    const raw = env[name];
+    if (raw !== undefined && String(raw).trim() !== '') {
+      return { value: String(raw).trim(), source: name };
+    }
+  }
+  return { value: '', source: null };
+}
+
 function readConfig(opts, env) {
   const num = (raw, fallback) => {
     const n = Number(raw);
     return Number.isInteger(n) && n >= 1 ? n : fallback;
   };
+  // 桥内部令牌（archive / 内部会话面）与 C7 读口令牌（04 步 agui/events）两槽分离，互不兜底。
+  const bridge = pickToken(env, ['DSH__ARCHIVE__INTERNALTOKEN', 'DSH_INTERNAL_TOKEN']);
+  const c7 = pickToken(env, ['BUTLER_SMOKE_C7_TOKEN', 'DSH__C7__INTERNALTOKEN', 'DSH_INTERNAL_TOKEN']);
+  const deprecationWarnings = [];
+  if (bridge.source === 'DSH_INTERNAL_TOKEN') {
+    deprecationWarnings.push('桥内部令牌走旧口径 DSH_INTERNAL_TOKEN；建议改注 DSH__ARCHIVE__INTERNALTOKEN（B31-I11 起两令牌分离）');
+  }
+  if (c7.source === 'DSH_INTERNAL_TOKEN') {
+    deprecationWarnings.push('C7 读口令牌走旧口径 DSH_INTERNAL_TOKEN；建议改注 BUTLER_SMOKE_C7_TOKEN / DSH__C7__INTERNALTOKEN（B31-I11 起两令牌分离）');
+  }
   return {
     mode: opts.mode || (opts['dry-run'] ? 'dry-run' : opts.run ? 'run' : env.BUTLER_SMOKE_MODE || 'dry-run'),
     baseUrl: (opts['base-url'] || env.DSH_BASE_URL || 'http://127.0.0.1:3100').replace(/\/+$/, ''),
     org: opts.org || env.DSH_ORG || 'org-a',
     eventsToken: env.DSH__EVENTS__TOKEN || env.DSH_EVENTS_TOKEN || '',
-    internalToken: env.DSH_INTERNAL_TOKEN || env.DSH__ARCHIVE__INTERNALTOKEN || '',
+    internalToken: bridge.value,
+    internalTokenSource: bridge.source,
+    c7Token: c7.value,
+    c7TokenSource: c7.source,
+    deprecationWarnings,
     natsUrl: opts['nats-url'] || env.DSH_NATS_URL || 'nats://127.0.0.1:4222',
     // 容器内回环 NATS 地址：宿主侧 CLI 用 natsUrl，平台容器内 fallback 探针用内网服务名。
     natsUrlInternal: opts['nats-url-internal'] || env.BUTLER_NATS_URL_INTERNAL || 'nats://dsh-nats:4222',
@@ -430,7 +460,7 @@ async function step04SessionTurns(cfg, sessionId) {
     return;
   }
   const res = await httpRequest('GET', `${cfg.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/agui/events`, {
-    headers: { 'x-internal-token': cfg.internalToken },
+    headers: { 'x-internal-token': cfg.c7Token },
     timeoutMs: cfg.timeoutMs,
   });
   if (res.status === 0) {
@@ -438,7 +468,11 @@ async function step04SessionTurns(cfg, sessionId) {
     return;
   }
   if (res.status === 401) {
-    record('04-session-turns', 'FAIL', `HTTP 401 UNAUTHORIZED（内部令牌未被会话读口接受）`);
+    record(
+      '04-session-turns',
+      'FAIL',
+      `HTTP 401 UNAUTHORIZED：C7 读口令牌不匹配（令牌未被 C7 会话读口接受；核对 BUTLER_SMOKE_C7_TOKEN / DSH__C7__INTERNALTOKEN 与平台 c7.internalToken 是否同值；当前取值槽=${cfg.c7TokenSource ?? '-'}）`,
+    );
     return;
   }
   if (res.status === 404) {
@@ -471,7 +505,8 @@ function validateConfig(cfg) {
   const problems = [];
   if (!/^https?:\/\/.+/.test(cfg.baseUrl)) problems.push(`base-url 非法：${cfg.baseUrl}`);
   if (!cfg.eventsToken) problems.push('缺 DSH__EVENTS__TOKEN（事件注入 Bearer）');
-  if (!cfg.internalToken) problems.push('缺 DSH_INTERNAL_TOKEN（内部会话 X-Internal-Token）');
+  if (!cfg.internalToken) problems.push('缺 DSH__ARCHIVE__INTERNALTOKEN（桥内部令牌，X-Internal-Token；兼容回落 DSH_INTERNAL_TOKEN）');
+  if (!cfg.c7Token) problems.push('缺 BUTLER_SMOKE_C7_TOKEN（C7 会话读口令牌，X-Internal-Token；兼容回落 DSH__C7__INTERNALTOKEN / DSH_INTERNAL_TOKEN）');
   if (!cfg.pgUrl) problems.push('缺 DSH__SESSION__PG__URL（wake_log 只读查询）');
   return problems;
 }
@@ -480,6 +515,8 @@ async function main() {
   const opts = parseArgv(process.argv.slice(2));
   const cfg = readConfig(opts, process.env);
   const problems = validateConfig(cfg);
+
+  for (const warning of cfg.deprecationWarnings) console.warn(`DEPRECATION: ${warning}`);
 
   if (opts.help || opts['help']) {
     printUsage();
@@ -493,10 +530,11 @@ async function main() {
       return EXIT_USAGE;
     }
     console.log('BUTLER_SMOKE_DRYRUN=OK planned=4');
+    console.log(`  凭据槽位：events-token=*** bridge-internal=***(${cfg.internalTokenSource ?? '-'}) c7-read=***(${cfg.c7TokenSource ?? '-'})`);
     console.log(`  01 POST ${cfg.baseUrl}/v1/events (org=${cfg.org}, events-token=***)`);
     console.log(`  02 查 ${STREAM_NAME} 流（宿主/容器 nats CLI 落空时，由平台容器 bundled nats client 探针独立兜底）`);
     console.log(`  03 只读 SELECT wake_log（容器 ${cfg.pgContainer}，轮询到终态 ok/failed/dead，上限 ${String(cfg.waitMs)}ms）`);
-    console.log(`  04 GET /v1/sessions/:sid/agui/events（X-Internal-Token=***）`);
+    console.log(`  04 GET /v1/sessions/:sid/agui/events（X-Internal-Token=C7 读口令牌=***，取值槽=${cfg.c7TokenSource ?? '-'}）`);
     return EXIT_OK;
   }
 
@@ -547,7 +585,11 @@ function printUsage() {
     --poll-ms <ms>         轮询间隔（默认 3000，BUTLER_SMOKE_POLL_MS）
     --timeout-ms <ms>      单次 HTTP 超时（默认 30000，BUTLER_SMOKE_TIMEOUT_MS）
 
-  凭据从环境变量读取，脚本不回显任何密钥值。`);
+  凭据从环境变量读取，脚本不回显任何密钥值。
+
+  凭据槽位（两令牌分离，互不兜底）:
+    桥内部令牌   DSH__ARCHIVE__INTERNALTOKEN（兼容回落 DSH_INTERNAL_TOKEN，回落打 DEPRECATION 警告）
+    C7 读口令牌  BUTLER_SMOKE_C7_TOKEN → DSH__C7__INTERNALTOKEN → DSH_INTERNAL_TOKEN（兼容回落，回落打 DEPRECATION 警告）`);
 }
 
 main()

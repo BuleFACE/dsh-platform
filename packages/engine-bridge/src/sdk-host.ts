@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { materializeProfile } from './profile-materialize.js';
 
 /**
  * SDK 宿主（常驻 base 进程池，B30-I12）。
@@ -113,6 +114,11 @@ export interface SdkHostOptions {
   readonly sdkProfile?: string;
   /** 注入 profile 目录幂等创建函数（测试用）；缺省 `ensureSdkProfileDir`。 */
   readonly ensureProfileDir?: (home: string, profile: string) => void;
+  /**
+   * 注入 profile 物化函数（测试用）；缺省 `materializeProfile`（B31-I06）。
+   * 时序硬约束：物化先于 `ensureProfileDir` 补缺；物化 fail-closed，失败不拉起子进程。
+   */
+  readonly materializeProfileDir?: (home: string, profile: string) => Promise<void>;
 }
 
 /** 对外暴露的常驻进程视图（实时回读记录字段）。 */
@@ -178,6 +184,10 @@ const DEFAULT_SWEEP_INTERVAL_MS = 5_000;
 
 /** SDK 宿主使用的闭包 profile 名（B30-I25）；`DSH_PRESET_PROFILE` 只留给薄驱动通道。 */
 const DEFAULT_SDK_PROFILE = 'sdk';
+
+/** 默认物化注入位：调用真实物化模块并丢弃回执（端口签名只要求 `Promise<void>`）。 */
+const defaultMaterializeProfileDir = (home: string, profile: string): Promise<void> =>
+  materializeProfile(home, profile).then(() => undefined);
 
 /** SDK profile 目录挂载的 bundle 清单（与闭包 `dsh.profile.bundles` 同构）。 */
 const SDK_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-sdk-app'] as const;
@@ -246,7 +256,7 @@ const defaultSpawn: SpawnFn = (file, argv, options) =>
   spawn(file, argv, options) as unknown as SdkChild;
 
 export class SdkHost {
-  private readonly opts: Required<Omit<SdkHostOptions, 'onStderr' | 'onStdoutLine' | 'onStateChange' | 'spawn' | 'sleep' | 'now' | 'sdkProfile' | 'ensureProfileDir'>> & {
+  private readonly opts: Required<Omit<SdkHostOptions, 'onStderr' | 'onStdoutLine' | 'onStateChange' | 'spawn' | 'sleep' | 'now' | 'sdkProfile' | 'ensureProfileDir' | 'materializeProfileDir'>> & {
     onStderr?: SdkHostOptions['onStderr'];
     onStdoutLine?: SdkHostOptions['onStdoutLine'];
     onStateChange?: SdkHostOptions['onStateChange'];
@@ -255,6 +265,7 @@ export class SdkHost {
     now: () => number;
     sdkProfile: string;
     ensureProfileDir: (home: string, profile: string) => void;
+    materializeProfileDir: (home: string, profile: string) => Promise<void>;
   };
   private readonly pool = new Map<string, PoolRecord>();
   private sweeper: NodeJS.Timeout | null = null;
@@ -281,6 +292,7 @@ export class SdkHost {
       now: options.now ?? (() => Date.now()),
       sdkProfile,
       ensureProfileDir: options.ensureProfileDir ?? ensureSdkProfileDir,
+      materializeProfileDir: options.materializeProfileDir ?? defaultMaterializeProfileDir,
     };
     if (this.opts.maxProcesses < 1) {
       throw new SdkHostError('INVALID_SPEC', 'maxProcesses 必须 >= 1');
@@ -327,7 +339,7 @@ export class SdkHost {
 
     const record = this.createRecord(spec);
     this.pool.set(keyStr, record);
-    this.spawnRecord(record);
+    await this.spawnRecord(record);
     record.refs += 1;
     this.touch(record);
     return this.makeHandle(record);
@@ -450,7 +462,15 @@ export class SdkHost {
     return { file, argv, env };
   }
 
-  private spawnRecord(record: PoolRecord): void {
+  private async spawnRecord(record: PoolRecord): Promise<void> {
+    // B31-I06 时序硬约束（说明书 §6.4.3③）：先从 Gitea 物化三文件，再由补缺函数填空文件；
+    // 物化 fail-closed：不可达 / 鉴权失败不沿用本地副本，记崩溃失败、不拉起子进程。
+    try {
+      await this.opts.materializeProfileDir(record.spec.home, this.opts.sdkProfile);
+    } catch (error) {
+      this.registerSpawnFailure(record, error);
+      return;
+    }
     // 幂等确保 SDK profile 目录存在（package.json bundles / cordis.yml / cordis.patch.yml /
     // pnpm-workspace.yaml）；缺目录闭包启动即报 `profile "xxx" does not exist`。
     try {
@@ -550,7 +570,7 @@ export class SdkHost {
       this.pool.delete(this.keyOf(record.key));
       return;
     }
-    this.spawnRecord(record);
+    await this.spawnRecord(record);
   }
 
   private backoffDelay(crashCount: number): number {

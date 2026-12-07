@@ -1,8 +1,9 @@
 /**
- * B30-I28a · runner 装配收口单测。
+ * B30-I28a · runner 装配收口单测（B31-I11 收口：facade 死字段 `facadeServiceToken` /
+ * `facadeBasePath` 已从配置面删净；`facadeModel` 保留）。
  *
  * 两条守卫（issue 验收判据 1）：
- *   - 「runner 已装配 → org-wake 起」：session 内部令牌 + facade 服务令牌齐备时，装配工厂造出生产
+ *   - 「runner 已装配 → org-wake 起」：session 内部令牌 + 管家绑 agent 服务齐备时，装配工厂造出生产
  *     runner，唤醒循环启动器被调用一次，`reason` 不再是 `wake-runner-not-assembled`；
  *   - 「未装配 → 保持原 reason、不静默起消费者」：缺料时不挂空 runner，启动器 0 次调用，
  *     `reason` 保持 `wake-runner-not-assembled`。
@@ -45,11 +46,12 @@ function baseConfig(over: Partial<ButlerConfig> = {}): ButlerConfig {
     pgPoolMax: 5,
     tickerEnabled: true,
     platformUrl: 'http://127.0.0.1:3100',
-    facadeBasePath: '/v1',
     internalToken: '',
-    facadeServiceToken: '',
     facadeModel: '',
+    butlerAgentModel: '',
+    echoProvider: false,
     portTimeoutMs: 30_000,
+    deprecatedEnvWarnings: [],
     ...over,
   };
 }
@@ -80,7 +82,7 @@ function runtimeHarness(withTokens: boolean) {
     },
   };
   const runtime = new ButlerRuntime(
-    baseConfig(withTokens ? { internalToken: 'int-secret', facadeServiceToken: 'svc-secret' } : {}),
+    baseConfig(withTokens ? { internalToken: 'int-secret' } : {}),
     deps,
   );
   return { runtime, state, warns };
@@ -114,9 +116,9 @@ describe('assembleButlerRunner · 守卫用例', () => {
     expect(assembly).toBeNull();
   });
 
-  it('I49：facade 服务令牌为空也不再挡装配（runner 只挂 session 一面）', () => {
+  it('I49：facade 服务令牌 / 前缀缺省不再挡装配（runner 只挂 session 一面）', () => {
     const assembly = assembleButlerRunner({
-      config: baseConfig({ internalToken: 'int-secret', facadeServiceToken: '' }),
+      config: baseConfig({ internalToken: 'int-secret' }),
       wakeLog: { start: async () => ({ wakeId: 'w-1' }), finish: async () => undefined },
       butlerAgentService: stubAgentService,
     });
@@ -128,30 +130,36 @@ describe('assembleButlerRunner · 守卫用例', () => {
 });
 
 describe('parseButlerConfig · I28a 端口配置', () => {
-  it('内部令牌 / facade 服务令牌 / 平台源站 / 模型 env 归一', () => {
+  it('内部令牌 / 平台源站 / 模型 env 归一', () => {
     const config = parseButlerConfig({
       DSH__ARCHIVE__INTERNALTOKEN: ' int ',
-      DSH__FACADE__APIKEY: 'facade-key',
       BUTLER_PLATFORM_URL: 'http://platform-core:3100',
       BUTLER_FACADE_MODEL: 'qwen-flash',
     });
     expect(config).toMatchObject({
       internalToken: 'int',
-      facadeServiceToken: 'facade-key',
       platformUrl: 'http://platform-core:3100',
-      facadeBasePath: '/v1',
       facadeModel: 'qwen-flash',
     });
   });
 
-  it('优先级：BUTLER_FACADE_SERVICE_TOKEN 覆盖 DSH__FACADE__APIKEY；DSH_INTERNAL_TOKEN 兜底内部令牌', () => {
-    expect(
-      parseButlerConfig({
-        BUTLER_FACADE_SERVICE_TOKEN: 'svc-a',
-        DSH__FACADE__APIKEY: 'svc-b',
-        DSH_INTERNAL_TOKEN: 'int-b',
-      }).facadeServiceToken,
-    ).toBe('svc-a');
+  it('优先级：DSH__ARCHIVE__INTERNALTOKEN 优先；DSH_INTERNAL_TOKEN 兜底内部令牌', () => {
     expect(parseButlerConfig({ DSH_INTERNAL_TOKEN: 'int-b' }).internalToken).toBe('int-b');
+  });
+
+  it('B31-I11：老部署 env 仍传已废弃 facade 字段时只记降级告警，不抛错、不留配置面字段', () => {
+    const config = parseButlerConfig({
+      BUTLER_FACADE_BASEPATH: '/legacy',
+      BUTLER_FACADE_SERVICE_TOKEN: 'svc-a',
+    });
+    expect(config.deprecatedEnvWarnings.length).toBeGreaterThan(0);
+    expect(config).not.toHaveProperty('facadeServiceToken');
+    expect(config).not.toHaveProperty('facadeBasePath');
+  });
+
+  it('B31-I11：DSH__FACADE__APIKEY 是门户 facade 面活密钥，不属于 butler 废弃槽，不记告警', () => {
+    const config = parseButlerConfig({ DSH__FACADE__APIKEY: 'portal-key' });
+    expect(config.deprecatedEnvWarnings).toEqual([]);
+    expect(config).not.toHaveProperty('facadeServiceToken');
   });
 });

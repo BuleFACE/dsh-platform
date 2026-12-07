@@ -1,0 +1,229 @@
+# B31-I09b-1：engine-bridge 最小 Pod（dsh-b31 命名空间）。
+#
+# 本条只验「引擎侧最小 Pod 的卷生命周期」，不含 platform-core / portal / scheduler / 端到端会话
+# （那部分记台账 D10，不在 B31）。判据：
+#   1) 起 Pod → profile 从 Gitea 物化到 profiles/<name>/
+#   2) 凭据写入 emptyDir home，ls -l 看到 600
+#   3) MCP 请求带 Bearer 打通（由同 Pod 的 mcp-fake sidecar 记录 Authorization 头）
+#   4) kubectl delete pod → 重建
+#   5) 重建后：profile 重新物化 + 凭据重放 + MCP 请求再次打通
+#
+# 与 24-engine-real.yaml 的差异只有存储口径 + 运行时闭包版本（不修改那份清单）：
+#   dsh-home   hostPath → emptyDir+sizeLimit（BL-D01/D05，本条验证对象）
+#   dsh-runtime 指 b31 目录（0.2.3-alpha.3），不指 dsh23-runtime（0.2.1-rc.3）
+#   workspace  沿用 B31-I09a 的 emptyDir+2Gi
+#   shim-script / plugins-src 保持只读 hostPath（BL-D07 允许的只读代码/插件层）
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fake-mcp-src
+  namespace: dsh-b31
+data:
+  # 假 MCP 端点：把每个请求的 Authorization 头逐行打到 stdout，
+  # 所以「删 Pod 重建后 MCP 再次打通」的证据只需 kubectl logs -c mcp-fake，干净、不受人工干预。
+  fake-mcp.mjs: |
+    import http from 'node:http';
+
+    const PORT = Number(process.env.FAKE_MCP_PORT ?? 8899);
+    const HOST = process.env.FAKE_MCP_HOST ?? '0.0.0.0';
+
+    const log = (line) => process.stdout.write(`${new Date().toISOString()} ${line}\n`);
+    const json = (res, code, payload) => {
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('MCP-Protocol-Version', '2025-03-26');
+      res.writeHead(code);
+      res.end(payload === undefined ? undefined : JSON.stringify(payload));
+    };
+
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        // 证据行：方法 + 路径 + 收到的 Authorization（客户端没带时为 (none)）
+        log(`${req.method} ${req.url} Authorization=${req.headers['authorization'] ?? '(none)'}`);
+        let rpc = null;
+        try { rpc = JSON.parse(body); } catch { /* GET/空体 */ }
+        if (rpc && rpc.method === 'initialize') {
+          json(res, 200, { jsonrpc: '2.0', id: rpc.id, result: {
+            protocolVersion: '2025-03-26',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'fake-mcp', version: '0.0.1' },
+          } });
+          return;
+        }
+        if (rpc && rpc.method === 'tools/list') {
+          json(res, 200, { jsonrpc: '2.0', id: rpc.id, result: { tools: [] } });
+          return;
+        }
+        if (rpc && rpc.method === 'notifications/initialized') {
+          json(res, 202, undefined);
+          return;
+        }
+        json(res, 200, { jsonrpc: '2.0', id: rpc?.id ?? null, result: { tools: [] } });
+      });
+    });
+
+    server.listen(PORT, HOST, () => log(`[fake-mcp] listening ${HOST}:${PORT}`));
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: engine-b31
+  namespace: dsh-b31
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: engine-b31 }
+  template:
+    metadata:
+      labels: { app: engine-b31 }
+    spec:
+      # 新命名空间不自带仓库凭据（dsh23 那套是历史 import 进 containerd，别照抄），
+      # 部署期用 README §4 的命令建 acr-pull。
+      imagePullSecrets: [{ name: acr-pull }]
+      initContainers:
+        # 把回声 provider 插件投递到 runtime 卷（与 compose dsh-runtime 同口径，幂等）。
+        # 源目录必须是 /home/raticat/dsh23-src/packages/engine-bridge/driver；
+        # 该目录原来只有 preset-driver.mjs，2026-12-07 已把 llm-echo.mjs 补进去
+        # （取自 /home/raticat/dsh-b30/packages/engine-bridge/driver/llm-echo.mjs，
+        #  sha256 bf1beaad…b4f647d 两边一致）。缺源时 init 非零退出，不静默常驻。
+        - name: echo-plugin-seed
+          image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-5c2e311
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              dst=/app-runtime/dsh
+              mkdir -p "$dst/plugins"
+              if [ -f "$dst/plugins/llm-echo.mjs" ]; then
+                echo "[echo-plugin-seed] plugins/llm-echo.mjs 已在卷内，跳过（幂等）"
+                exit 0
+              fi
+              if [ ! -f /plugins-src/llm-echo.mjs ]; then
+                echo "[echo-plugin-seed] 缺源 /plugins-src/llm-echo.mjs（plugins-src 挂载是否正确？）" >&2
+                exit 1
+              fi
+              cp /plugins-src/llm-echo.mjs "$dst/plugins/llm-echo.mjs"
+              echo "[echo-plugin-seed] 已补齐 plugins/llm-echo.mjs"
+          volumeMounts:
+            - { name: dsh-runtime, mountPath: /app-runtime/dsh }
+            - { name: plugins-src, mountPath: /plugins-src, readOnly: true }
+        # 第二跑真机实证：engine-bridge 以 node(1000) 跑，credentials-materialize 的 atomicWrite
+        # 会对 home 目录 chmod 0700（I10 契约：目录 0700、文件 0600）；emptyDir 由 kubelet 以
+        # root 建成，非属主 chmod 直接 EPERM → 容器启动即崩。
+        # 结论：platform 必须把「可写卷的属主」交给运行用户，权限不放松（home 仍 0700）。
+        - name: home-perm-seed
+          image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-5c2e311
+          securityContext:
+            runAsUser: 0
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              chown 1000:1000 /app-dsh-home /workspace
+              chmod 700 /app-dsh-home
+              chmod 755 /workspace
+              ls -ldn /app-dsh-home /workspace
+          volumeMounts:
+            - { name: dsh-home, mountPath: /app-dsh-home }
+            - { name: workspace, mountPath: /workspace }
+      containers:
+        - name: engine-bridge
+          image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-5c2e311
+          ports: [{ containerPort: 8100 }]
+          env:
+            - { name: DSH_BRIDGE_PORT, value: "8100" }
+            - { name: DSH_BRIDGE_HOST, value: "0.0.0.0" }
+            - { name: DSH_RUNTIME_DIR, value: "/app-runtime/dsh" }
+            - { name: DSH_BIN, value: "node" }
+            - { name: DSH_BIN_ARGS, value: "/app-runtime/dsh/lib/bin.js" }
+            # 事件存储 memory：本条判据里没有 history；nats 会把「卷没起来」和「nats 没通」
+            # 两种失败混成一个，违背「第一次失败要看得清是什么失败」。
+            - { name: DSH_EVENT_STORE, value: "memory" }
+            - { name: DSH_WORKSPACE_ROOT, value: "/workspace" }
+            # home 是 emptyDir：Pod 重建即空，profile 必须能从 Gitea 重新物化（I06），
+            # 凭据必须能重放（I10）。这两条就是本条的验证对象。
+            - { name: DSH_PRESET_HOME, value: "/app-dsh-home" }
+            # 必须显式给 DSH_HOME：SDK 常驻进程的 home 取 options.home ?? config.preset?.home ??
+            # process.env.DSH_HOME ?? <workspaceRoot>/.sdk-home，而 SDK 子进程拿到的 DSH_HOME
+            # 就是 spec.home。不给就会指到 /workspace/.sdk-home，读不到 /app-dsh-home 里的
+            # profile 与 .credentials.yaml（判据 3 的 Bearer 正是在这里丢的）。
+            - { name: DSH_HOME, value: "/app-dsh-home" }
+            - { name: DSH_SDK_PROFILE, value: "sdk" }
+            - { name: DSH_PRESET_PROFILE, value: "headless" }
+            - { name: DSH_PRESET_ENABLED, value: "true" }
+            # 第三跑真机实证：集群内 `gitea.gitea.svc.cluster.local:3000` 是 9 天前那套
+            # 旧 Gitea（ns gitea，NodePort 30083），里面没有 dsh-user-1/dsh-config，
+            # clone 一律 `remote: Not found.`。I03/I04 的种子库在宿主那套（端口 3300）。
+            # 故直连宿主地址，避免"以为拉到了、其实拉到空库"。
+            - { name: DSH_GITEA_BASE_URL, value: "http://192.168.66.10:3300" }
+            - { name: DSH_GITEA_REPO, value: "dsh-user-1/dsh-config" }
+            - name: DSH_GITEA_TOKEN
+              valueFrom: { secretKeyRef: { name: gitea-config, key: DSH_GITEA_TOKEN } }
+            - name: DSH_ECHO_CREDENTIAL
+              valueFrom: { secretKeyRef: { name: dsh-echo, key: DSH_ECHO_CREDENTIAL } }
+            - name: DSH_INTERNAL_TOKEN
+              valueFrom: { secretKeyRef: { name: dsh-b31-tokens, key: INTERNAL_TOKEN } }
+          volumeMounts:
+            - { name: dsh-runtime, mountPath: /app-runtime/dsh, readOnly: true }
+            - { name: workspace, mountPath: /workspace }
+            - { name: dsh-home, mountPath: /app-dsh-home }
+        # 假 MCP 端点：Pod 内 sidecar，Pod 重建时自动回来（若用 exec 起进程，重建后那一步就
+        # 成了人工干预出来的，判据会软）。仅用于记录 Authorization 头，不实现真实 MCP 协议兼容。
+        - name: mcp-fake
+          image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-5c2e311
+          command: ["node", "/fake/fake-mcp.mjs"]
+          env:
+            - { name: FAKE_MCP_HOST, value: "0.0.0.0" }
+            - { name: FAKE_MCP_PORT, value: "8899" }
+          ports: [{ containerPort: 8899 }]
+          volumeMounts:
+            - { name: fake-mcp-src, mountPath: /fake, readOnly: true }
+        # ark-shim 保留形态：本轮不调模型（DEEPSEEK_* 未注入），模型链路不在 I09b-1 判据内。
+        - name: ark-shim
+          image: node:24-bookworm-slim
+          command: ["node", "/shim/ark-messages-shim.mjs"]
+          env:
+            - { name: SHIM_PORT, value: "3901" }
+            - name: ARK_KEY
+              valueFrom: { secretKeyRef: { name: ark-creds, key: ARK_KEY } }
+            - name: ARK_UPSTREAM
+              valueFrom: { secretKeyRef: { name: ark-creds, key: ARK_UPSTREAM } }
+          volumeMounts:
+            - { name: shim-script, mountPath: /shim, readOnly: true }
+      volumes:
+        # 只读代码层，保留 hostPath（BL-D07）：0.2.3-alpha.3 闭包，2026-12-07 由
+        # dsh-runtime-test:b30-7b5da8b 解出（node lib/bin.js --version → 0.2.3-alpha.3）。
+        # 绝不能指 dsh23-runtime 那份：那是 0.2.1-rc.3，与镜像不匹配会在第一步给假失败。
+        - name: dsh-runtime
+          hostPath: { path: /home/raticat/b31-runtime/runtime/dsh, type: Directory }
+        # 会话状态卷：hostPath → emptyDir（BL-D01/D05）。
+        # sizeLimit 依据：home 只装 profiles/<name>/（三文件，KB 级）、sessions/（元数据 JSON）、
+        # storages/session_projcache/、.credentials.yaml、scratch/_inbox/<sid>/（暂存上传件）；
+        # 交付产物与项目仓 checkout 在 /workspace（另一卷，2Gi）。取 1Gi ≈ workspace 的一半，
+        # 留足暂存余量又不至于让单个 Pod 撑爆节点（节点可用盘约 21G，单 Pod 上限约 10%）。
+        # 未测项：压满行为（基线 §8.5.5 :1097）仍未测，本条只证清单语义与重建语义。
+        - name: dsh-home
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: workspace
+          # B31-I09a（BL-C18）：基线 §8.4.3（说明书 v1.9:1077）、§8.5.3（:1093）「emptyDir 用
+          # sizeLimit 兜底」；§9.2.24（:1278）风险登记。取 2Gi：checkout + work/ out/ in/，
+          # 节点可用盘 ~21G，单 Pod ≈10%。
+          emptyDir:
+            sizeLimit: 2Gi
+        - name: shim-script
+          hostPath: { path: /home/raticat/dsh23-src/deploy/docker, type: Directory }
+        - name: plugins-src
+          hostPath: { path: /home/raticat/dsh23-src/packages/engine-bridge/driver, type: Directory }
+        - name: fake-mcp-src
+          configMap: { name: fake-mcp-src }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: engine-b31
+  namespace: dsh-b31
+spec:
+  selector: { app: engine-b31 }
+  ports: [{ port: 8100, targetPort: 8100 }]

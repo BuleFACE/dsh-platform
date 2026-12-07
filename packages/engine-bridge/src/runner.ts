@@ -28,6 +28,9 @@ import {
 } from './events/store.js';
 import { RunSupervisor, RunSupervisorError, type RunState } from './run-supervisor.js';
 import { PresetSourceError } from './preset-resolver-http.js';
+import { VCS_FAILED, VcsError } from '@dsh/shared';
+import { checkoutWorkspace, type CheckoutOutcome } from './workspace-checkout.js';
+import { checkinWorkspace } from './workspace-checkin.js';
 import { compactCanonicalPayload } from './canonical-payload.js';
 import {
   SdkHostError,
@@ -402,6 +405,8 @@ export class EngineRunner {
   private presetResolver: PresetManifestResolver | null = null;
   private presetPatchDir: string | null = null;
   private readonly sdkBridges = new Map<string, SdkEntryBridge>();
+  /** B31-I07：会话工作区物化任务（open 起步，子进程拉起前 await；lite 模式立即 resolve）。 */
+  private readonly checkoutTasks = new Map<string, Promise<CheckoutOutcome>>();
   version = 'unknown';
 
   constructor(
@@ -616,6 +621,7 @@ export class EngineRunner {
         return existing;
       }
       const cwd = this.resolveCwd(req.cwd, req.sessionId);
+      this.beginCheckout(cwd, req.sessionId);
       this.ensureDirs(cwd);
       // 24 批 24b：客户端 sid 恒作桥侧会话/事件键（NATS subject、C7 归键）；仅显式 resume=true
       // 才置 dshSid 走 --session-id 磁盘续接，否则引擎会话新建（dshSid 由引擎 session 事件回填，
@@ -635,6 +641,7 @@ export class EngineRunner {
 
     const sessionId = `session-${randomUUID()}`;
     const cwd = this.resolveCwd(req.cwd, sessionId);
+    this.beginCheckout(cwd, sessionId);
     this.ensureDirs(cwd);
     // 不做自动清扫：close 后登记移除但目录保留；新会话 open 不删除其他会话目录，
     // 避免误删回到同一 Pod 的粘滞会话。空间回收靠显式 purge 与 Pod 重建（emptyDir 生命周期）。
@@ -679,12 +686,40 @@ export class EngineRunner {
     }
   }
 
-  /** turn 自然结束/异常收尾后异步触发归档与产物上传；不阻塞响应，失败只记日志。 */
-  private triggerAfterTurn(record: SessionRecord): void {
-    if (!this.archivist) return;
-    void this.archivist.afterTurn(record.sessionId, record.cwd).catch((error: unknown) => {
-      console.warn(`[bridge] afterTurn 归档钩子异常 ${record.sessionId}: ${error instanceof Error ? error.message : String(error)}`);
-    });
+  /**
+   * turn 自然结束/异常收尾后的异步收尾管线；不阻塞响应，失败只记日志。
+   * 顺序（B31-I08，先 git 后 archive）：先跑轮末 checkin 把 `outputs/` 推回真相源；
+   * checkin 内部兜底，失败只置 `pending`、不改本轮 outcome；git 收口（成功或失败）后
+   * 再走既有 archive 路径，git 失败不阻塞归档与产物上传。
+   */
+  private triggerAfterTurn(record: SessionRecord, turn?: ActiveTurn): void {
+    void this.runAfterTurnPipeline(record, turn);
+  }
+
+  private async runAfterTurnPipeline(record: SessionRecord, turn?: ActiveTurn): Promise<void> {
+    // 先 git：checkin 失败收敛为 pending 结果，不向上抛；日志/错误串经模块内 redact 脱敏。
+    try {
+      const checkin = await checkinWorkspace({
+        cwd: record.cwd,
+        sessionId: record.sessionId,
+        turnId: turn?.turnId,
+      });
+      if (checkin.state === 'pending') {
+        console.warn(
+          `[bridge] checkin 未推回（pending）session=${record.sessionId} ` +
+            `code=${checkin.errorCode ?? 'VCS_FAILED'} ${checkin.message ?? ''}`,
+        );
+      }
+    } catch (error) {
+      console.warn(`[bridge] checkin 异常 ${record.sessionId}: ${errorMessage(error)}`);
+    }
+
+    // 后 archive：无论 git 是否推回，既有归档基线 / 增量产物上传路径照常执行。
+    if (this.archivist !== null) {
+      await this.archivist.afterTurn(record.sessionId, record.cwd).catch((error: unknown) => {
+        console.warn(`[bridge] afterTurn 归档钩子异常 ${record.sessionId}: ${errorMessage(error)}`);
+      });
+    }
   }
 
   /**
@@ -793,6 +828,23 @@ export class EngineRunner {
     for (const sub of ['work', 'out', 'in']) {
       mkdirSync(path.join(cwd, sub), { recursive: true });
     }
+  }
+
+  /** B31-I07：起步工作区物化任务（Gitea checkout 到仓根）；不阻塞 open 注册。 */
+  private beginCheckout(cwd: string, sessionId: string): void {
+    this.checkoutTasks.set(sessionId, checkoutWorkspace({ cwd }));
+  }
+
+  /** 子进程拉起前等待物化完成；未起步直接放行；失败按 I05 闭集码上抛。 */
+  private async awaitCheckout(sessionId: string): Promise<void> {
+    const task = this.checkoutTasks.get(sessionId);
+    if (task === undefined) return;
+    await task;
+  }
+
+  /** 物化失败错误码：复用 I05 闭集；非 VcsError 兜底 VCS_FAILED，本条不另造码表。 */
+  private checkoutFailureCode(err: unknown): string {
+    return err instanceof VcsError ? err.code : VCS_FAILED;
   }
 
   /** 是否存在尚未收尾的活动 turn（BLK-9：同 session 在途并发拦截）。 */
@@ -1302,6 +1354,13 @@ export class EngineRunner {
   }
 
   private async runSdkTurn(record: SessionRecord, input: string, turn: ActiveTurn): Promise<void> {
+    // B31-I07：子进程拉起前等待工作区物化完成；失败不常驻进程、不进 turn。
+    try {
+      await this.awaitCheckout(record.sessionId);
+    } catch (err) {
+      this.failSdkTurn(turn, this.checkoutFailureCode(err), errorMessage(err));
+      return;
+    }
     const host = this.sdkHost;
     const opts = this.sdkOptions;
     if (host === null || opts === null) {
@@ -1431,6 +1490,8 @@ export class EngineRunner {
       };
       this.sessions.set(sessionId, record);
     }
+    // 惰性登记路径补起步物化任务（open 路径已起步的不重复起）。
+    if (!this.checkoutTasks.has(sessionId)) this.beginCheckout(record.cwd, sessionId);
 
     const runId = `run_${randomUUID()}`;
     const turnId = `turn_${randomUUID()}`;
@@ -1605,7 +1666,6 @@ export class EngineRunner {
     }
     return { sessionId, runId, turnId };
   }
-
   private captureSessionId(record: SessionRecord, line: string): void {
     if (record.dshSid) return;
     try {
@@ -1854,7 +1914,7 @@ export class EngineRunner {
           }
         }
       }
-      if (record !== undefined && runAfterTurn) this.triggerAfterTurn(record);
+      if (record !== undefined && runAfterTurn) this.triggerAfterTurn(record, turn);
     }).finally(() => {
       // canonical 落库可能失败，也必须释放 run -> turn 映射与活动登记。
       this.turnsByRun.delete(turn.runId);

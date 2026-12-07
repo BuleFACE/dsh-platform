@@ -1,0 +1,2 @@
+[probe-mcp] list=[{"name":"echo","configured":true,"status":{"state":"connected","toolCount":0,"connectedAt":1796579509386}}]
+[probe-mcp] resolve OK resolved=Bearer s3cr3t-echo-123

@@ -106,7 +106,14 @@ spec:
         - name: dsh-runtime
           hostPath: { path: /home/raticat/dsh23-runtime/runtime/dsh, type: Directory }
         - name: workspace
-          emptyDir: {}
+          # B31-I09a（BL-C18）：emptyDir 用 sizeLimit 兜底——基线 §8.4.3（说明书 v1.9:1077）、
+          # §8.5.3（:1093）同句「emptyDir 用 sizeLimit 兜底」；§9.2.24 风险登记（:1278）
+          # 「emptyDir 大小（须设 sizeLimit，防大会话撑爆节点）」。
+          # 估算依据：/workspace/<sid> 内为项目仓 checkout + work/ out/ in/ 产物与临时件；测试节点
+          # 根盘 139G 单盘、kubelet 可用 <15%（约 21G）即驱逐，单 Pod 取 2Gi ≈ 节点可用盘 10%。
+          # 未测项声明：sizeLimit 压满行为仍是未测项（基线 §8.5.5 :1097），本条只证清单语义，压满路径未实测。
+          emptyDir:
+            sizeLimit: 2Gi
         - name: dsh-home
           hostPath: { path: /home/raticat/dsh23-runtime/dsh-home-24, type: Directory }
         - name: shim-script

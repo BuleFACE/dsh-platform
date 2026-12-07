@@ -1,0 +1,3 @@
+lockfileVersion: '9.0'
+
+# B31-I04 最小占位 lockfile；依赖安装 / 卸载动作时由进程内工具提交完整锁定结果。
