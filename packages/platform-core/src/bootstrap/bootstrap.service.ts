@@ -17,7 +17,6 @@ import type {
   AgentCredential,
   AgentIdentity,
   AgentKind,
-  AgentStatus,
 } from '../identity/identity.repository.js';
 
 /* ───────────────────────────── 端口 ───────────────────────────── */
@@ -34,10 +33,8 @@ export interface BootstrapOrgPort {
 
 /** 智能体 / 凭据端口（`IdentityRepository` 结构上即满足；本条只用到这三个方法）。 */
 export interface BootstrapAgentPort {
-  listAgents(
-    orgId: string,
-    options?: { status?: AgentStatus; limit?: number },
-  ): Promise<AgentIdentity[]>;
+  /** 全表非退役智能体计数：>0 即已引导过（引导只允许空库一次）。 */
+  countActive(): Promise<number>;
   createAgent(input: {
     orgId: string;
     displayName: string;
@@ -87,6 +84,12 @@ export class BootstrapService {
   ) {}
 
   async bootstrap(input: { agentName?: string; orgName?: string }): Promise<BootstrapResult> {
+    // 空库判定不按组织限定：智能体表已有非退役记录 → 引导已完成，拒绝重复引导。
+    const activeCount = await this.agents.countActive();
+    if (activeCount > 0) {
+      throw new BootstrapConflictError('ALREADY_BOOTSTRAPPED');
+    }
+
     const existing = await this.orgs.list({ limit: 1 });
     const org = existing[0];
 
@@ -95,11 +98,7 @@ export class BootstrapService {
     let orgName: string;
 
     if (org !== undefined) {
-      // 复用路径：该组织下已有智能体（含历史创建）→ 引导已完成，拒绝重复引导。
-      const existingAgents = await this.agents.listAgents(org.orgId, { limit: 1 });
-      if (existingAgents.length > 0) {
-        throw new BootstrapConflictError('ALREADY_BOOTSTRAPPED');
-      }
+      // 复用路径：既有组织下补建首智能体，不新建、不撞唯一约束。
       orgId = org.orgId;
       orgCreated = false;
       orgName = org.name;

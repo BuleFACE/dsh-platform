@@ -64,7 +64,7 @@ function fakeOrgs(existing: Array<{ orgId: string; name: string }> = []): FakeOr
 
 interface FakeAgents {
   port: {
-    listAgents: (orgId: string) => Promise<AgentIdentity[]>;
+    countActive: () => Promise<number>;
     createAgent: (input: { orgId: string; displayName: string; responsibleId: string; agentKind?: string }) => Promise<AgentIdentity>;
     issueCredential: (input: { agentId: string }) => Promise<{ credential: { credentialId: string; agentId: string; status: string; expiresAt: string | null; createdAt: string }; secret: string }>;
   };
@@ -72,15 +72,15 @@ interface FakeAgents {
   credentials: Array<Record<string, unknown>>;
 }
 
-function fakeAgents( existingAgents: AgentIdentity[] = [] ): FakeAgents {
+function fakeAgents(existingAgents: AgentIdentity[] = []): FakeAgents {
   const created: FakeAgents['created'] = [];
   const credentials: FakeAgents['credentials'] = [];
   return {
     created,
     credentials,
     port: {
-      async listAgents() {
-        return existingAgents;
+      async countActive() {
+        return existingAgents.length;
       },
       async createAgent(input) {
         created.push({ ...input });
@@ -149,7 +149,7 @@ describe('B32-I09 · POST /v1/bootstrap', () => {
     expect(body.orgId).toMatch(/^org_/);
     expect(body.agentId).toBe('agt_01J9BOOTSTRAP');
     expect(body.credentialId).toBe('cred_01J9BOOTSTRAP');
-    expect(String(body.secret)).toStartWith('dsh_sk_');
+    expect(String(body.secret)).toMatch(/^dsh_sk_/);
     expect(orgs.upserts).toHaveLength(1);
     expect(agents.created).toHaveLength(1);
     expect(agents.credentials).toHaveLength(1);
