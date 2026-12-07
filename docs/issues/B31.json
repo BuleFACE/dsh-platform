@@ -249,6 +249,7 @@
     "D10 暖池残留定性连带结论：I09a 不给 warmpool-deployment.yaml 补 sizeLimit（给待删文件做增强），只改 24-engine-real.yaml 一处。",
     "D11 I09b 只做到引擎侧最小 Pod：platform-core/portal/scheduler 全栈进 k3s 与端到端真实模型回合未做（I09b-2），dsh23 仍是 0.2.1-rc.3 旧闭包且 home 是 hostPath。别拿 I09b-1 替 I09b-2 背书。",
     "D12 运行期依赖边界靠人盯：yaml 只列 devDependencies，pnpm deploy --prod 裁掉后镜像启动即 MODULE_NOT_FOUND，单测测不出；run-i09b-1.sh 已加运行期依赖预检止血，根因需 CI 加镜像内 require 守卫。",
-    "D13 atomicWrite 假定 home 目录属主=运行用户：k8s emptyDir 由 kubelet 以 root 建、容器以 node(1000) 跑，chmod 0700 必 EPERM；B31 用 initContainer 移交属主解决（权限不放松），产品侧未做容错，非 k8s 挂载点属主不同会同样崩。"
+    "D13 atomicWrite 假定 home 目录属主=运行用户：k8s emptyDir 由 kubelet 以 root 建、容器以 node(1000) 跑，chmod 0700 必 EPERM；B31 用 initContainer 移交属主解决（权限不放松），产品侧未做容错，非 k8s 挂载点属主不同会同样崩。",
+    "D14 回归测试假阳性 + 带红合并（自查）：I09b 断言 expect(raw).not.toContain('/oauth2:') 在任何正确实现下都必红（http://oauth2: 的 scheme 双斜杠天然含该子串）；PR #224 合并时 test check 实为 failure（mergeable_state=unstable）未等绿即合。已在 PR #228 改为 URL.host + pathname 断言并拉绿。纪律：test 红/unstable 一律不合。"
   ]
 }
