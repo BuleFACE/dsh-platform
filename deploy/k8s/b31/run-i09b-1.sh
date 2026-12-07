@@ -102,7 +102,7 @@ fi
 # 一旦命中 CrashLoopBackOff 系 reason，立刻打日志并失败（首跑教训：旧逻辑见 Running 就往下走，
 # 结果在崩溃容器上白跑三轮 exec，全部 unable to upgrade connection）。
 wait_running() {
-  local old="${1:-}" i pod phase reason ready
+  local old="${1:-}" i pod phase reason ready tstate trestarts initfail
   pod=""
   for i in $(seq 1 60); do
     pod=$(kubectl -n "$NS" get pod -l app=engine-b31 --sort-by=.metadata.creationTimestamp -o name 2>/dev/null | tail -1 | cut -d/ -f2)
@@ -110,14 +110,35 @@ wait_running() {
     if [ -n "$old" ] && [ "$pod" = "$old" ]; then say "wait[$i] 旧 Pod $old 仍在"; sleep 5; continue; fi
     phase=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)
     reason=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="engine-bridge")].state.waiting.reason}' 2>/dev/null || true)
+    tstate=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="engine-bridge")].state.terminated.reason}' 2>/dev/null || true)
+    trestarts=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="engine-bridge")].restartCount}' 2>/dev/null || true)
     ready=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{.status.containerStatuses[?(@.name=="engine-bridge")].ready}' 2>/dev/null || true)
-    say "wait[$i] pod=$pod phase=${phase:-none} bridge_ready=${ready:-none} reason=${reason:-none}"
+    say "wait[$i] pod=$pod phase=${phase:-none} bridge_ready=${ready:-none} reason=${reason:-none} term=${tstate:-none} restarts=${trestarts:-0}"
     case "${reason:-}" in
       CrashLoopBackOff|RunContainerError|CreateContainerConfigError|CreateContainerError|ImagePullBackOff|ErrImagePull)
         kubectl -n "$NS" logs "$pod" -c engine-bridge --tail=30 2>&1 | tee -a "$LOG"
         POD="$pod"
-        die "engine-bridge 起不来（reason=$reason），见上方容器日志" ;;
+        die "engine-bridge 起不来（waiting.reason=$reason），见上方容器日志" ;;
     esac
+    # 第二跑教训：容器崩完停在 Terminated(Error) 时 waiting.reason 是空的，旧逻辑会白等 300s。
+    # 现在只要看到 Terminated 的非正常 reason、或重启已达 3 次，立刻打日志并失败。
+    case "${tstate:-}" in
+      Error|OOMKilled|ContainerCannotRun|StartError|Completed)
+        kubectl -n "$NS" logs "$pod" -c engine-bridge --previous --tail=40 2>&1 | tee -a "$LOG"
+        POD="$pod"
+        die "engine-bridge 已终止（terminated.reason=$tstate），见上方容器日志" ;;
+    esac
+    initfail=$(kubectl -n "$NS" get pod "$pod" -o jsonpath='{range .status.initContainerStatuses[*]}{.name}:{.state.terminated.reason}:{.state.waiting.reason}{";"}{end}' 2>/dev/null || true)
+    if printf '%s' "${initfail:-}" | grep -qE 'Error|BackOff|ErrImagePull|CreateContainerError'; then
+      kubectl -n "$NS" describe pod "$pod" 2>&1 | tail -20 | tee -a "$LOG"
+      POD="$pod"
+      die "initContainer 失败：$initfail" ;;
+    fi
+    if [ "${trestarts:-0}" -ge 3 ] 2>/dev/null; then
+      kubectl -n "$NS" logs "$pod" -c engine-bridge --tail=40 2>&1 | tee -a "$LOG"
+      POD="$pod"
+      die "engine-bridge 重启 ${trestarts} 次仍不 ready，判为崩溃循环" ;;
+    fi
     if [ "${phase:-}" = "Running" ] && [ "${ready:-}" = "true" ]; then
       say "containers: $(kubectl -n "$NS" get pod "$pod" -o jsonpath='{range .status.containerStatuses[*]}{.name}={.ready} {end}' 2>/dev/null)"
       POD="$pod"; return 0
