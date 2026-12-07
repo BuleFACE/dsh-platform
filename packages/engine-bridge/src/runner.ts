@@ -474,10 +474,10 @@ export class EngineRunner {
       provider: options.provider ?? resolveSdkProvider(),
       model: options.model ?? process.env.DSH_SDK_MODEL ?? 'deepseek-v4-flash',
       home,
-      // 内置 profile 名（`--profile` 槽位）；缺省对齐薄驱动：DSH_PRESET_PROFILE 或 headless。
+      // SDK 池键必须跟随 SdkHost 实际拉起的 profile（DSH_SDK_PROFILE，缺省 sdk）。
+      // 不得回落到 DSH_PRESET_PROFILE：那会让池键/日志显示 headless，而子进程实际跑 sdk。
       profile:
-        (options.profile ?? this.config.preset?.profile ?? process.env.DSH_PRESET_PROFILE ?? '').trim() ||
-        'headless',
+        (options.profile ?? process.env.DSH_SDK_PROFILE ?? '').trim() || 'sdk',
     };
     this.sdkRouteResolver = options.resolveModelRoute ?? null;
     this.presetResolver = options.presetResolver ?? null;
