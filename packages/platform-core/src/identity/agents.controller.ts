@@ -495,7 +495,7 @@ export class AgentController {
 }
 
 /**
- * 8 词定稿（第 12 波裁定 2，铁律）。**`/v1/agents` 只用 `agent:rw` 这一个词**：
+ * 词表铁律（第 12 波裁定 2）。**`/v1/agents` 只用 `agent:rw` 这一个词**：
  * `POST` 与 `GET` 都判它，`rw` 本身就是读写超集，不需要再造 `agent:read`/`agent:write`。
  *
  * 这道闸门的意义（`I16fix` 的由来）：I16 初版判的是 `agent:read`/`agent:write`——那是词表外的
@@ -505,7 +505,10 @@ export class AgentController {
  */
 export const AGENT_SCOPE = 'agent:rw';
 
-/** 第 12 波裁定的 8 词（逐字照抄，唯一权威；改它必须改契约）。 */
+/**
+ * scope 词表（逐字照抄 `auth.controller.ts`，唯一权威；改它必须改契约）。
+ * 基础 8 词逐字未动（R4）；B32-I09 增补 `session:rw` / `plugin:rw` / `mcp:rw` 三词。
+ */
 export const AGENT_SCOPE_VOCABULARY = [
   'org:read',
   'org:write',
@@ -515,15 +518,18 @@ export const AGENT_SCOPE_VOCABULARY = [
   'event:write',
   'session:read',
   'ticker:fire',
+  'session:rw',
+  'plugin:rw',
+  'mcp:rw',
 ] as const;
 
 /**
- * 装配期自检：`/v1/agents` 认的词必须在 8 词定稿内。**抛错而不是打日志**——
- * 词表漂移是契约级缺陷，宁可起不来也别带着第 9 个词上线。
+ * 装配期自检：`/v1/agents` 认的词必须在词表内。**抛错而不是打日志**——
+ * 词表漂移是契约级缺陷，宁可起不来也别带着未登记词上线。
  */
 export function assertAgentScopeInVocabulary(): void {
   if (!(AGENT_SCOPE_VOCABULARY as readonly string[]).includes(AGENT_SCOPE)) {
-    throw new Error(`agents 端点用了词表外的 scope：${AGENT_SCOPE}（8 词定稿只许 ${AGENT_SCOPE_VOCABULARY.join('/')}）`);
+    throw new Error(`agents 端点用了词表外的 scope：${AGENT_SCOPE}（词表只许 ${AGENT_SCOPE_VOCABULARY.join('/')}）`);
   }
 }
 
