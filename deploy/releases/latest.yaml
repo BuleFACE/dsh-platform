@@ -1,4 +1,6 @@
-# B28 发布清单（同步器唯一真源）。
+# B31 发布清单（同步器唯一真源）。
+# B31 变更（2026-12-07）：main f640b63（PR #227）→ build run 23 → v23/v23；portal 仍 v6。
+#   实机部署与验证见 docs/reviews/B31-部署回执.md。
 # 口径：本文件存在时，dsh-sync.sh 先过 targets.env 刹车（hold 优先），未被 hold 时
 #       只读清单内三个组件 tag，不回落按 created 自动发现；清单条目缺失/空 → 该组件
 #       本轮硬失败跳过，禁止空 DEPLOY 下发。
@@ -18,14 +20,14 @@
 registry:
   host: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
   namespace: dsh-agent
-batch: 28
+batch: 31
 components:
   platform-core:
-    tag: v7
-    digest: "sha256:1a0a4fa7825b4e0e36509201391f3d74e4b1bcc29b94d34db86f5d3126cbef84"
+    tag: v23
+    digest: "sha256:6d0d1cccccc4f947d5863d6bfb9611e11e5b2d81360ffc831820f0def1b16b6d"
   engine-bridge:
-    tag: v7
-    digest: "sha256:f60d6e56f8baf2ac333f3ccd9797082abc6676db58c60063c836b6f641e30c55"
+    tag: v23
+    digest: "sha256:aeb3cccb5fd9fb8bead3a4a7f2fd84e9206f5cc62d2845a7b844a51df96cc646"
   portal:
     tag: v6
     digest: "sha256:4a58d563c9370c5fcffe575dacac200659b4be040d71d039cf49e06325ca5bca"
