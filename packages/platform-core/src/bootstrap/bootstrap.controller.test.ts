@@ -64,7 +64,7 @@ function fakeOrgs(existing: Array<{ orgId: string; name: string }> = []): FakeOr
 
 interface FakeAgents {
   port: {
-    countActive: () => Promise<number>;
+    countActiveAgents: () => Promise<number>;
     createAgent: (input: { orgId: string; displayName: string; responsibleId: string; agentKind?: string }) => Promise<AgentIdentity>;
     issueCredential: (input: { agentId: string }) => Promise<{ credential: { credentialId: string; agentId: string; status: string; expiresAt: string | null; createdAt: string }; secret: string }>;
   };
@@ -79,7 +79,7 @@ function fakeAgents(existingAgents: AgentIdentity[] = []): FakeAgents {
     created,
     credentials,
     port: {
-      async countActive() {
+      async countActiveAgents() {
         return existingAgents.length;
       },
       async createAgent(input) {

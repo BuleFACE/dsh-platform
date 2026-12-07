@@ -34,7 +34,7 @@ export interface BootstrapOrgPort {
 /** 智能体 / 凭据端口（`IdentityRepository` 结构上即满足；本条只用到这三个方法）。 */
 export interface BootstrapAgentPort {
   /** 全表非退役智能体计数：>0 即已引导过（引导只允许空库一次）。 */
-  countActive(): Promise<number>;
+  countActiveAgents(): Promise<number>;
   createAgent(input: {
     orgId: string;
     displayName: string;
@@ -85,7 +85,7 @@ export class BootstrapService {
 
   async bootstrap(input: { agentName?: string; orgName?: string }): Promise<BootstrapResult> {
     // 空库判定不按组织限定：智能体表已有非退役记录 → 引导已完成，拒绝重复引导。
-    const activeCount = await this.agents.countActive();
+    const activeCount = await this.agents.countActiveAgents();
     if (activeCount > 0) {
       throw new BootstrapConflictError('ALREADY_BOOTSTRAPPED');
     }
