@@ -144,11 +144,19 @@ spec:
             # home 是 emptyDir：Pod 重建即空，profile 必须能从 Gitea 重新物化（I06），
             # 凭据必须能重放（I10）。这两条就是本条的验证对象。
             - { name: DSH_PRESET_HOME, value: "/app-dsh-home" }
+            # 必须显式给 DSH_HOME：SDK 常驻进程的 home 取 options.home ?? config.preset?.home ??
+            # process.env.DSH_HOME ?? <workspaceRoot>/.sdk-home，而 SDK 子进程拿到的 DSH_HOME
+            # 就是 spec.home。不给就会指到 /workspace/.sdk-home，读不到 /app-dsh-home 里的
+            # profile 与 .credentials.yaml（判据 3 的 Bearer 正是在这里丢的）。
+            - { name: DSH_HOME, value: "/app-dsh-home" }
             - { name: DSH_SDK_PROFILE, value: "sdk" }
             - { name: DSH_PRESET_PROFILE, value: "headless" }
             - { name: DSH_PRESET_ENABLED, value: "true" }
-            # 集群内 Service，避免 Pod→节点 IP 绕回（真机实测该 Service/Endpoints 均在）。
-            - { name: DSH_GITEA_BASE_URL, value: "http://gitea.gitea.svc.cluster.local:3000" }
+            # 第三跑真机实证：集群内 `gitea.gitea.svc.cluster.local:3000` 是 9 天前那套
+            # 旧 Gitea（ns gitea，NodePort 30083），里面没有 dsh-user-1/dsh-config，
+            # clone 一律 `remote: Not found.`。I03/I04 的种子库在宿主那套（端口 3300）。
+            # 故直连宿主地址，避免"以为拉到了、其实拉到空库"。
+            - { name: DSH_GITEA_BASE_URL, value: "http://192.168.66.10:3300" }
             - { name: DSH_GITEA_REPO, value: "dsh-user-1/dsh-config" }
             - name: DSH_GITEA_TOKEN
               valueFrom: { secretKeyRef: { name: gitea-config, key: DSH_GITEA_TOKEN } }
