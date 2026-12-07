@@ -225,9 +225,9 @@
       ],
       "criteria": "删 Pod 重建后 profile 从 Gitea 重建、凭据重放、会话能起来（唯一判据，必须真机；过不了不合）",
       "status": "merged",
-      "notes": "真机五条判据全通过（双轮：首个 Pod + 删 Pod 重建后各一遍）：turns 走到 turn_end（模型层缺 DEEPSEEK_API_KEY，属未覆盖）、.credentials.yaml 600 node:node、假 MCP 端点收到 Authorization=Bearer s3cr3t-echo-123、重建后 home 归零再重物化重放，Bearer 命中 26 行。镜像 b30-975a2dc（digest sha256:b5b369f8…，run 47750692738 四 job 绿）。本条只覆盖引擎侧最小 Pod；全栈进 k3s 记 D11。期间修掉三个真实缺陷：yaml 错放 devDependencies、emptyDir 属主 root 致 atomicWrite chmod EPERM（initContainer home-perm-seed 移交 1000）、buildRemoteUrl 把 oauth2:<token>@ 拼在 host 之后致 Gitea 404。回执 docs/reviews/B31-I09b-回执.md，原始输出 docs/reviews/assets/B31-I09b/run-console.log",
+      "notes": "真机五条判据全通过（双轮：首个 Pod + 删 Pod 重建后各一遍）：turns 走到 turn_end（模型层缺 DEEPSEEK_API_KEY，属未覆盖）、.credentials.yaml 600 node:node、假 MCP 端点收到 Authorization=Bearer s3cr3t-echo-123、重建后 home 归零再重物化重放，Bearer 命中 26 行。合入 7129183（分支头 975a2dc）。镜像 b30-975a2dc（digest sha256:b5b369f8…，run 47750692738 四 job 绿）。本条只覆盖引擎侧最小 Pod；全栈进 k3s 记 D11。期间修掉三个真实缺陷：yaml 错放 devDependencies、emptyDir 属主 root 致 atomicWrite chmod EPERM（initContainer home-perm-seed 移交 1000）、buildRemoteUrl 把 oauth2:<token>@ 拼在 host 之后致 Gitea 404。回执 docs/reviews/B31-I09b-回执.md，原始输出 docs/reviews/assets/B31-I09b/run-console.log",
       "pr": 224,
-      "merge_sha": "975a2dc",
+      "merge_sha": "7129183",
       "head_sha": "975a2dc"
     }
   ],
