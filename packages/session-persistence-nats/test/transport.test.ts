@@ -206,6 +206,22 @@ describe('B32-I08b-2a transport 适配层（假 connector）', () => {
     });
   });
 
+  it('listHeaders：同桶里桥 event store 的外来记录（无 header）被过滤，只吐本后端 header', async () => {
+    const connector = new FakeConnector();
+    seedHeader(connector, sid, 2);
+    // 桥自研 event store 的 msgId 去重键与本后端共用 header 桶（BD32），形状不是 header 记录。
+    connector.headers.set(
+      `event.${String(sid)}.ZXZ0XzE`,
+      { eventId: 'evt-1', sessionId: String(sid) } as unknown as LeasedHeaderRecord,
+    );
+    const transport = new NatsTransport(connector, { subjectPrefix: PREFIX });
+
+    const records = await transport.listHeaders();
+
+    expect(records).toHaveLength(1);
+    expect(records[0]?.header.id).toBe(String(sid));
+  });
+
   it('close：drain 连接，connector 关闭恰好一次', async () => {
     const connector = new FakeConnector();
     const transport = new NatsTransport(connector, { subjectPrefix: PREFIX });

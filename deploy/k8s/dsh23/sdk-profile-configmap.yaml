@@ -5,7 +5,15 @@
 apiVersion: v1
 data:
   cordis.patch.yml: |
-    []
+    # B32-I08b-2：会话持久化后端由 jsonl 切到 NATS 后端包（同根解析依赖 b32-pkg 已投放的 peer 闭包）。
+    # 语义按 loader Entry Options：非 insert 补丁按 id 改字段（config 整体替换），insert 追加新条目。
+    - id: session-persistence-jsonl
+      disabled: true
+    - insert:
+        - id: session-persistence-nats
+          name: '@deepseek-ai/dsh-session-persistence-nats'
+          config:
+            natsUrl: nats://nats:4222
   cordis.yml: |
     []
   package.json: |

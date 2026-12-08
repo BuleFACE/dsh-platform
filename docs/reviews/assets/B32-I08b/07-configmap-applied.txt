@@ -1,0 +1,29 @@
+# 07 · I08b-2 ConfigMap 写入 + apply + 重启（部署侧）
+
+改动（仓库 deploy/k8s/dsh23/sdk-profile-configmap.yaml 的 data."cordis.patch.yml"，原为 `[]`）：
+
+    - id: session-persistence-jsonl
+      disabled: true
+    - insert:
+        - id: session-persistence-nats
+          name: '@deepseek-ai/dsh-session-persistence-nats'
+          config:
+            natsUrl: nats://nats:4222
+
+apply 前用 `--patch /…/nats.patch.yml --dump-config` 做过 overlay 干跑，语义确认：
+「An insert appends entries, optionally inside the group identified by id. Other patches replace supplied fields.」
+dump 结果：jsonl 行出现 `disabled: true`，末尾新增 `- id: session-persistence-nats / name: … / config: natsUrl: nats://nats:4222`。
+
+apply / 重启（原文）：
+
+    configmap/dsh-sdk-profile configured
+    2483625                     <- 新 resourceVersion（原 2474750）
+    deployment.apps/engine-bridge restarted
+    deployment "engine-bridge" successfully rolled out
+    engine-bridge-559fdf884d-dx4gr   2/2   Terminating   2 (3h14m ago)   3h49m
+    engine-bridge-58dbc4699f-bhrfr   2/2   Running       0               2s
+
+新 Pod 内 initContainer seed 结果（cat /app-dsh-home/profiles/sdk/cordis.patch.yml）与上表逐字一致；
+`--dump-config` 第 86-90 行 `- id: session-persistence-jsonl … disabled: true`，第 466-469 行 `- id: session-persistence-nats … natsUrl: nats://nats:4222`。
+
+注：natsUrl 显式写 `nats://nats:4222`（与 engine-bridge 的 NATS_URL 一致）；插件默认值 127.0.0.1:4222 在 Pod 内不通，不靠默认。
