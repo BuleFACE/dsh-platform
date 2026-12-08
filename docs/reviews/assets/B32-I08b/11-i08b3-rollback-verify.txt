@@ -1,0 +1,76 @@
+# 11 · I08b-3 止损：回退 persistence-nats 并验真机恢复（BD33）
+
+时间：2026-12-08 23:03–23:10（CST） · 环境：ns dsh23，VM 192.168.66.10（k3s v1.36.5+k3s1）
+纪律：只改 ConfigMap 的 `cordis.patch.yml` 一处 + `rollout restart`；secret / deploy auth env / `DSH_SESSIONS` 流 / 镜像 / PVC 全未动。
+
+## 1. 回退动作（原文）
+
+    === 0. before ===
+    rv=2483625                     <- 回退前（persistence-nats 激活态）
+    === 1. patch cordis.patch.yml -> [] ===
+    configmap/dsh-sdk-profile patched
+    rv=2484449
+    data=[[]]
+    === 2. rollout restart ===
+    deployment.apps/engine-bridge restarted
+    deployment "engine-bridge" successfully rolled out
+    === 3. pods ===
+    engine-bridge-58dbc4699f-bhrfr   2/2   Terminating   0   23m   10.42.0.219
+    engine-bridge-67b589fcf5-4n62r   2/2   Running       0   1s    10.42.0.220
+
+新 Pod 详情（`kubectl get pod -o json` 摘取）：`phase=Running`；`engine-bridge: ready/restarts=0`、`ark-shim: ready/restarts=0`；
+`home-perm-seed`（initContainer）`terminated exitCode=0 reason=Completed`；`startedAt=2026-12-08T15:03:50Z`。
+
+## 2. 种子与配置复查（原文）
+
+    === seeded cordis.patch.yml ===
+    []
+    --- installed persistence pkgs ---
+    dsh-session-persistence
+    dsh-session-persistence-nats      <- 包仍在（不动安装），只是不再被 patch 激活
+
+    === dump-config persistence lines ===
+    exit=0
+    lines=461
+    --- session-persistence entries ---
+    85:- id: session-persistence-jsonl
+    86:  name: '@deepseek-ai/dsh-session-persistence-jsonl'
+    --- nats mentions ---
+    （空：无 persistence-nats 行、无 natsUrl）
+
+判据：dump-config 已回到 jsonl 单后端（第 85-86 行，无 `disabled: true`），**全文无 nats 行**。
+
+## 3. 功能验证：建会话 + 跑一轮（探针 `/app-dsh-home/profiles/sdk/.probe/i08b3rollback.js`，原文）
+
+    TOK_LEN=32                     <- X-Internal-Token（secret dsh-tokens/INTERNAL_TOKEN）
+    BASELINE messages=546 first_seq=1 last_seq=546
+    CREATE status=200
+    CREATE_BODY {"sessionId":"session-202d81c1-1c9c-4da3-b122-6931798ea485","cwd":"/workspace/session-202d81c1-…"}
+    SID=session-202d81c1-1c9c-4da3-b122-6931798ea485
+    AFTER_CREATE messages=546 last_seq=546        <- 建会话不落事件（符合设计）
+    TURN status=200 ndjson_lines=9
+    TURN_END {"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+    SUMMARY turn_end=true error=false             <- 无 EVENT_STORE_FAILURE / 无 run.error
+    AFTER_TURN messages=553 first_seq=1 last_seq=553 delta=7     <- 事件真落了
+    KV_KEYS_TOTAL=619
+    KV_HEADER_KEYS=header.session-202d81c1-1c9c-4da3-b122-6931798ea485
+    HEADER_RAW {"version":1,"sessionId":"session-202d81c1-…","writerId":"bridge-engine-bridge-67b589fcf5-4n62r-1",
+                "writerEpoch":1,"leaseExpiresAt":1796742361735,"lastSequence":6}
+    HEADER_SHAPE version=1 sessionId=session-202d81c1-… writerId=present writerEpoch=1 leaseExpiresAt=present lastSequence=6
+    KV_EVENT_KEYS_FOR_SID=7
+
+## 4. 判据对照（全绿才叫止损完成）
+
+| 判据 | 结果 |
+|---|---|
+| ConfigMap 回退、Pod 重建 2/2、0 重启、initContainer 重 seed | ✅ rv 2483625→2484449，`engine-bridge-67b589fcf5-4n62r` 2/2 restarts 0/0，init exit=0 |
+| `--dump-config` 回到 jsonl、无 nats 行 | ✅ 第 85-86 行 jsonl、461 行全文无 nats |
+| 建会话后跑一轮：`DSH_SESSIONS.messages` 增长 | ✅ 546 → 553（+7），KV `event.<sid>.*` 7 条 |
+| header 写回 v1 形状 | ✅ `version=1` + `sessionId` + `writerId=bridge-…` + `writerEpoch=1` + `leaseExpiresAt` + `lastSequence=6` |
+| 无 `EVENT_STORE_FAILURE` | ✅ `turn_end reason=completed`、无 error 行 |
+
+## 5. 性质说明
+
+**这是止损，不是方案定案**。当前集群处于「persistence-nats 未激活」的临时态：canonical 事件由桥侧自研 `NatsEventStore` 独写，
+引擎侧 `sessionPersistence` 回到 jsonl。BD33 的过渡方案（键/桶分离 + 桥侧 `header.<sid>` 唯一权威）尚未落地，
+且事件通道归属另有阻塞（见证据 12 与 BD34），二处必须一起改，不允许只改 header 键就重新激活。
