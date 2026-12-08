@@ -1,5 +1,7 @@
 # dsh23 现网 engine-bridge Deployment（2026-12-07 由 kubectl get -o yaml 导出并清洗）
 # 存储：dsh-home emptyDir(1Gi)、workspace emptyDir(2Gi)；initContainer home-perm-seed 修属主并种 headless profile。
+# B32-I08a：b32-pkg hostPath 整目录投到 profiles/sdk/node_modules（后端包 + nats/nkeys.js/tweetnacl），只读子路径挂载；
+# materializeProfile 只写 profile 三件、不删 node_modules。不改 dsh-runtime.Dockerfile（R1）。
 # apply 顺序：先 headless-profile-configmap.yaml（ConfigMap dsh-headless-profile），再本文件。
 # 依据：BL-D01/D05、B31-I09b；回执 docs/reviews/B31-dsh-home-emptyDir-回执.md。
 apiVersion: apps/v1
@@ -99,6 +101,9 @@ spec:
           name: workspace
         - mountPath: /app-dsh-home
           name: dsh-home
+        - mountPath: /app-dsh-home/profiles/sdk/node_modules
+          name: b32-pkg
+          readOnly: true
       - command:
         - node
         - /shim/ark-messages-shim.mjs
@@ -173,3 +178,7 @@ spec:
           defaultMode: 420
           name: dsh-headless-profile
         name: headless-src
+      - hostPath:
+          path: /home/raticat/b32-pkg
+          type: Directory
+        name: b32-pkg
