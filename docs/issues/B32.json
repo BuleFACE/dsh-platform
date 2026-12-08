@@ -335,7 +335,7 @@
       "evidence_tier": "A",
       "on_fail": "需改镜像内容才能装后端包 → 停并报 R1，不许改判据为 CI 绿即过；续接失败 → 按现象-根因-修法写回执，issue 不合并，退回 I05/I06 或改设计",
       "status": "in_progress",
-      "notes": "容量偏差 BD11：现场流 256MiB/max_age=0/discard=old，续接前首 seq 校验为硬要求；现网改流为 R5，未批前不得自行改流；2026-12-08 巡检：I08a 包投放判通过（b32-pkg 挂载 + 容器内 require.resolve 通过，Pod engine-bridge-684dd9dd58-2bdpl 2/2）；I08b 真机续接卡两处——现网镜像 v23 非 batch/32（无 I07 的 resume 透出）、sdk profile 未物化（仅有 node_modules）。已触发测试镜像构建 run 48029352870（push_test_image=true，ref batch/32），决断见 docs/reviews/B32-I08-真机续接阻塞与拆分决断.md"
+      "notes": "容量偏差 BD11：现场流 256MiB/max_age=0/discard=old，续接前首 seq 校验为硬要求；现网改流为 R5，未批前不得自行改流；2026-12-08 巡检：I08a 包投放判通过（b32-pkg 挂载 + 容器内 require.resolve 通过，Pod engine-bridge-684dd9dd58-2bdpl 2/2）；I08b 真机续接卡两处——现网镜像 v23 非 batch/32（无 I07 的 resume 透出）、sdk profile 未物化（仅有 node_modules）。已触发测试镜像构建 run 48029352870（push_test_image=true，ref batch/32），决断见 docs/reviews/B32-I08-真机续接阻塞与拆分决断.md；2026-12-08 17:38 已把 dsh23 engine-bridge 换到 engine-bridge-test:b30-a7c5436（rollout success，新 Pod engine-bridge-f6bfd46f9-z8fvb 2/2 Running、0 重启、healthz ok、日志 dsh=0.2.3-alpha.3 eventStore=nats），旧 RS 保留可 rollout undo；sdk profile 三件仍缺且 /app-dsh-home/profiles/sdk 属主 root、node(1000) 不可写（touch 被拒），seed 需 hostPath 新卷或改 initContainer"
     },
     {
       "id": "B32-I09",
