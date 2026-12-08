@@ -23,11 +23,12 @@ import {
 } from '@deepseek-ai/dsh-session-persistence';
 import {
   SessionLogOffset,
+  type Session,
   type SessionEvent,
   type SessionHeader,
   type SessionId,
 } from '@deepseek-ai/dsh-session';
-import { NatsWriteStore, type NatsWriteTransport } from './write-store.js';
+import { NatsWriteStore, type NatsWriteHandle, type NatsWriteTransport } from './write-store.js';
 import { NatsReadStore, type NatsReadTransport } from './read-store.js';
 
 /** 持久化服务装配配置。 */
@@ -59,6 +60,10 @@ export class NatsSessionPersistence extends SessionPersistence {
   private readonly writeStore: NatsWriteStore;
   private readonly readStore: NatsReadStore;
   private readonly transport: PersistenceTransport;
+  /** 本实例持有写属主的会话 → 写句柄（`session/event` 按 id 路由到这里）。 */
+  private readonly writers = new Map<string, NatsWriteHandle>();
+  /** 每个会话的追加串行链：保证 `session/event` 逐条到达时序号不乱序。 */
+  private readonly chains = new Map<string, Promise<void>>();
   private disposed = false;
 
   constructor(ctx: Context, transport: PersistenceTransport, config: NatsSessionPersistenceConfig) {
@@ -71,14 +76,70 @@ export class NatsSessionPersistence extends SessionPersistence {
     });
     // fiber 卸载时按登记逆序排空；disposer 异步，cordis 卸载会 await。
     ctx.effect(() => () => this.dispose(), 'session-persistence-nats resources');
+    // 活会话路由（对照内置 jsonl/sqlite 后端的 install()）：seam 的落盘入口是
+    // `sessions.flush()` 分发的 `session/flush`，事件来自 `session/event`；
+    // 后端不订阅这两条就永远不会被 turn 路径触达（I08b-3 段① 首次实测暴露）。
+    ctx.effect(function* () {
+      yield ctx.on('session/event', (session: Session, event: SessionEvent) => {
+        this.enqueueAppend(session.id, event);
+      });
+      yield ctx.on('session/flush', (session: Session) => this.flushSession(session.id));
+      yield ctx.on('session/disposed', (session: Session) => {
+        void this.closeSession(session.id);
+      });
+    }, 'session-persistence-nats live routing');
   }
 
-  /** 建档并取写属主；句柄归本实例写注册表持有。 */
+  /**
+   * 把一条活会话事件排进该会话的串行链：**只记账不发布**（(b) 口径），
+   * 失败降级为告警并保留内存水位，等下一次 `session/flush` 重试。
+   */
+  private enqueueAppend(id: SessionId, event: SessionEvent): void {
+    const handle = this.writers.get(String(id));
+    if (handle === undefined) return;
+    const key = String(id);
+    const previous = this.chains.get(key) ?? Promise.resolve();
+    const next = previous
+      .then(() => handle.append([event]))
+      .catch((error: unknown) => {
+        this.ctx.logger?.warn?.(
+          `session-persistence-nats: accounting for session "${key}" failed (retained in memory): ${String(error)}`,
+        );
+      });
+    this.chains.set(key, next);
+  }
+
+  /** `session/flush` 屏障：先排空该会话的记账链，再落 header 物化标记。 */
+  private async flushSession(id: SessionId): Promise<void> {
+    const key = String(id);
+    const handle = this.writers.get(key);
+    if (handle === undefined) return;
+    await (this.chains.get(key) ?? Promise.resolve());
+    await handle.flush();
+  }
+
+  /** `session/disposed`：排空后关闭写句柄并摘除路由。 */
+  private async closeSession(id: SessionId): Promise<void> {
+    const key = String(id);
+    const handle = this.writers.get(key);
+    if (handle === undefined) return;
+    try {
+      await (this.chains.get(key) ?? Promise.resolve());
+      await handle.close();
+    } finally {
+      this.writers.delete(key);
+      this.chains.delete(key);
+    }
+  }
+
+  /** 建档并取写属主；句柄进本实例写路由表，`session/event` 才能按 id 记账。 */
   async create(
     header: SessionHeader,
     options?: SessionPersistenceCreateOptions,
   ): Promise<SessionHandle> {
-    return this.writeStore.create(header, options);
+    const handle = await this.writeStore.create(header, options);
+    this.writers.set(String(handle.id), handle);
+    return handle;
   }
 
   /**
@@ -114,15 +175,18 @@ export class NatsSessionPersistence extends SessionPersistence {
       await readHandle.close();
     }
 
-    return this.writeStore.openWrite(
+    const handle = await this.writeStore.openWrite(
       record.header,
       SessionLogOffset(record.inheritedEventCount),
       events,
     );
+    this.writers.set(String(handle.id), handle);
+    return handle;
   }
 
-  /** 服务级屏障：一次性 flush 本实例全部活动写句柄。 */
+  /** 服务级屏障：先排空全部会话的记账链，再一次性 flush 本实例全部写句柄。 */
   async flush(): Promise<void> {
+    await Promise.allSettled([...this.chains.values()]);
     await this.writeStore.flush();
   }
 
@@ -146,6 +210,9 @@ export class NatsSessionPersistence extends SessionPersistence {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    await Promise.allSettled([...this.chains.values()]);
+    this.writers.clear();
+    this.chains.clear();
     await this.writeStore.close();
     await this.readStore.close();
     await this.transport.close();
