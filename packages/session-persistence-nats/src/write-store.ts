@@ -94,7 +94,7 @@ function eventBody(sessionId: SessionId, event: SessionEvent): Record<string, un
 export class NatsWriteHandle implements SessionHandle {
   readonly access = 'write' as const;
   /** 本句柄已接受（已入本后端实例可见前缀）的事件，按逻辑 seq 升序。 */
-  private events: SessionEvent[] = [];
+  private events: SessionEvent[];
   /** 已接受事件的 seq 集合，用于重复 append 幂等识别。 */
   private readonly committedSeqs = new Set<number>();
   private closed = false;
@@ -106,7 +106,15 @@ export class NatsWriteHandle implements SessionHandle {
     readonly inheritedEventCount: SessionLogOffset,
     /** 句柄关闭时从所属 store 的注册表摘除。 */
     private readonly release: () => void,
-  ) {}
+    /**
+     * 续接种子事件：从已存会话恢复时，用已校验的历史事件初始化句柄日志。
+     * 默认空数组（建档路径）；可选入参，向后兼容既有调用与断言。
+     */
+    seed: readonly SessionEvent[] = [],
+  ) {
+    this.events = [...seed];
+    for (const event of seed) this.committedSeqs.add(event.seq);
+  }
 
   get id(): SessionId {
     return this.header.id;
@@ -206,6 +214,32 @@ export class NatsWriteStore {
       materialized: false,
     });
     this.handles.set(materialized.id, handle);
+    return handle;
+  }
+
+  /**
+   * 续接一条已存会话的写句柄（B32-I08b-2a）。与 `create` 不同：不建档、不重写
+   * header、不检查占用冲突；调用方已先读过 header、认领写属主并取回已校验事件。
+   * 注册表与 release 摘除逻辑与 `create` 一致。
+   *
+   * @param header 已校验、深快照的不可变会话头。
+   * @param inheritedEventCount 分叉继承前缀长度（未分叉为 0）。
+   * @param seed 已校验的历史事件，作为句柄日志前缀。
+   */
+  async openWrite(
+    header: SessionHeader,
+    inheritedEventCount: SessionLogOffset,
+    seed: readonly SessionEvent[],
+  ): Promise<NatsWriteHandle> {
+    const handle = new NatsWriteHandle(
+      this.transport,
+      this.config.subjectPrefix,
+      header,
+      inheritedEventCount,
+      () => this.handles.delete(header.id),
+      seed,
+    );
+    this.handles.set(header.id, handle);
     return handle;
   }
 
