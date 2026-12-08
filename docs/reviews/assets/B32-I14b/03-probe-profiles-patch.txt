@@ -1,0 +1,259 @@
+# B32-I14b 风险 7 真机实证 · 03 两 profile 物化文件与补丁加载点
+# 主机: 192.168.66.10 (raticat) · 执行: 2026-12-09 · 脚本: scratch/probe3.sh · 只读探测，未写现网
+
+
+===== headless =====
+
+
+Defaulted container "engine-bridge" out of: engine-bridge, ark-shim, home-perm-seed (init)
+
+
+
+--- .materialized.json
+
+
+
+
+
+
+
+--- cordis.yml
+
+
+
+[]
+
+
+
+
+
+
+
+--- cordis.patch.yml
+
+
+
+- id: agent-default-model
+
+
+
+  config:
+
+
+
+    provider: deepseek-official
+
+
+
+    model: glm-5-3-flash-260828
+
+
+
+
+
+
+
+--- package.json
+
+
+
+{"name":"dsh-profile-headless","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-headless"]}}}
+
+
+
+
+
+
+
+--- pnpm-lock.yaml
+
+
+
+
+
+
+
+===== sdk =====
+
+
+Defaulted container "engine-bridge" out of: engine-bridge, ark-shim, home-perm-seed (init)
+
+
+
+--- .materialized.json
+
+
+
+
+
+
+
+--- cordis.yml
+
+
+
+[]
+
+
+
+
+
+
+
+--- cordis.patch.yml
+
+
+
+[]
+
+
+
+--- package.json
+
+
+
+{"name":"dsh-profile-sdk","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-sdk-app"]}}}
+
+
+
+
+
+
+
+--- pnpm-lock.yaml
+
+
+
+
+
+
+
+===== bridge source: how patch is loaded (grep cordis.patch) =====
+
+
+Defaulted container "engine-bridge" out of: engine-bridge, ark-shim, home-perm-seed (init)
+
+
+
+/app/src/profile-store.ts:20: *    `cordis.patch.yml` ＋ 版本记录 ＋ 生效判定」，不重新渲染、不查库、不读 env。
+
+
+
+/app/src/sdk-host.ts:220:  const patchPath = join(dir, 'cordis.patch.yml');
+
+
+
+/app/src/sdk-host.ts:474:    // 幂等确保 SDK profile 目录存在（package.json bundles / cordis.yml / cordis.patch.yml /
+
+
+
+/app/src/bind.http.test.ts:196:    expect(patchFile).toBe(path.join(bridge.patchStateDir, sid, 'patch.yml'));
+
+
+
+/app/src/profile-store.test.ts:81:    const patchPath = path.join(dir, 'cordis.patch.yml');
+
+
+
+/app/src/profile-store.test.ts:113:    const patchPath = path.join(dir, 'cordis.patch.yml');
+
+
+
+/app/src/profile-store.test.ts:148:    const patchPath = path.join(dir, 'cordis.patch.yml');
+
+
+
+/app/src/profile-store.test.ts:168:    const patchPath = path.join(dir, 'cordis.patch.yml');
+
+
+
+/app/src/profile-store.test.ts:201:    const patchPath = path.join(dir, 'cordis.patch.yml');
+
+
+
+/app/src/profile-store.test.ts:215:    const patchPath = path.join(dir, 'cordis.patch.yml');
+
+
+
+/app/src/profile-store.test.ts:239:    const patchPath = path.join(dir, 'cordis.patch.yml');
+
+
+
+/app/src/workspace-checkout.test.ts:153:    expect(outcome.mode).toBe('materialized');
+
+
+
+/app/src/workspace-checkout.test.ts:190:    expect(first.mode).toBe('materialized');
+
+
+
+/app/src/workspace-checkout.test.ts:193:    expect(second.mode).toBe('materialized');
+
+
+
+/app/src/workspace-checkout.test.ts:263:    expect(outcome.mode).toBe('materialized');
+
+
+
+/app/src/profile-materialize.ts:6: *    起之前把三文件 `package.json` / `cordis.patch.yml` / `pnpm-lock.yaml` 物化到
+
+
+
+/app/src/profile-materialize.ts:11: *  - 幂等＋本地手改保护：目标目录下落状态文件 `.materialized.json`，逐文件记录
+
+
+
+/app/src/profile-materialize.ts:77:  'cordis.patch.yml',
+
+
+
+/app/src/profile-materialize.ts:82:export const STATE_FILE = '.materialized.json';
+
+
+
+/app/src/config.test.ts:15:    expect(config.patchPath).toBe('/opt/dsh/patch.yml');
+
+
+
+/app/src/workspace-checkout.ts:62:  /** `materialized`＝已 checkout 仓根；`lite`＝未配置，退回 B30 只建目录。 */
+
+
+
+/app/src/workspace-checkout.ts:63:  mode: 'materialized' | 'lite';
+
+
+
+/app/src/workspace-checkout.ts:142: * @returns `{ mode: 'lite', cwd }` 未配置仓（B30 行为）；`{ mode: 'materialized', cwd }` 已 checkout。
+
+
+
+/app/src/workspace-checkout.ts:177:  return { mode: 'materialized', cwd };
+
+
+
+/app/src/runner.ts:1030:    const file = path.join(dir, 'patch.yml');
+
+
+
+/app/src/sdk-host.test.ts:323:  it('写 bundle manifest / cordis.yml / cordis.patch.yml / pnpm-workspace.yaml；二次调用不覆盖既有文件', () => {
+
+
+
+/app/src/sdk-host.test.ts:332:    expect(readFileSync(join(dir, 'cordis.patch.yml'), 'utf8')).toBe('[]\n');
+
+
+
+/app/src/profile-materialize.test.ts:28:  'cordis.patch.yml': '[]\n',
+
+
+
+/app/src/profile-materialize.test.ts:163:    const state = JSON.parse(readFileSync(join(dir, '.materialized.json'), 'utf8')) as {
+
+
+
+/app/src/profile-materialize.test.ts:184:    const stateBefore = readFileSync(join(dir, '.materialized.json'), 'utf8');
+
+
+
+
+[exit=0]
