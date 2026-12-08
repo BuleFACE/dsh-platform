@@ -86,7 +86,7 @@ spec:
             secretKeyRef:
               key: INTERNAL_TOKEN
               name: dsh-tokens
-        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-a7c5436
+        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833
         imagePullPolicy: IfNotPresent
         name: engine-bridge
         ports:

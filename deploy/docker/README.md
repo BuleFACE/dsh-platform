@@ -14,6 +14,7 @@
 
 - 根 `package.json` engines：`node >=24 <25`、`pnpm >=9`。基镜像标签虽写 `24-bookworm-slim`，镜像内实际 Node 版本以运行核验为准（见下节）。
 - 基镜像为私有仓，拉取需 ACR 凭据。凭据存于仓库 Actions secrets：`ACR_REGISTRY` / `ACR_USERNAME` / `ACR_PASSWORD`；workflow 先登录再拉取/构建，文件内零硬编码。
+- **B32 起基镜像改由流水线双臂构建**：`deploy/docker/base-node.Dockerfile` 以上游 `node:24-bookworm-slim` 为底，由 `build.yml` 的 `base` job 经 buildx 构建 `linux/amd64,linux/arm64` 双臂推送；历史上为仓外手工交付的 amd64 单臂产物。
 - `portal.Dockerfile` 为仓库重组前遗留，门户镜像在独立仓构建，不在本流水线范围内。
 
 ## 2. 基镜像 Node 版本核验命令
@@ -55,7 +56,7 @@ docker run --rm <registry>/dsh-agent/base-node:24-bookworm-slim node -v
 | 体积增量预估 | **+40~50MB/镜像**（git 及依赖、ca-certificates）；实测待构建后以 `docker images` / 分层对比留痕 |
 | 离线构建影响 | 构建机需可达 Debian apt 源；纯离线环境需预置 apt 镜像源或本地包源，否则该层构建失败（见回执风险节） |
 
-**为什么不由 base-node 带**：`base-node:24-bookworm-slim` 基镜像**不在本仓构建**，属仓外手工交付产物，本仓无权改其 Dockerfile；本轮只在三个业务镜像 runtime 阶段补齐。若后续要把 git 下沉到基镜像，需在基镜像交付侧同步重新打包推 ACR，不在本条范围。
+**为什么不由 base-node 带**：B32 起 `base-node:24-bookworm-slim` 虽由本仓流水线双臂构建，但基镜像仍刻意不烤 git/ca-certificates（只保留上游 node 运行时，减小基镜像体积与双臂维护面）；git 由三个业务镜像 runtime 阶段补齐。若后续要把 git 下沉到基镜像，改 `base-node.Dockerfile` 并在 `base` job 重建即可。
 
 **纪律重申**：apt 层不引入任何凭据、不 COPY `.env`、不产生 `.git` 元数据；运行配置仍一律部署期经 env / Secret 注入。
 
@@ -66,6 +67,7 @@ docker run --rm <registry>/dsh-agent/base-node:24-bookworm-slim node -v
 - 不推送的原因：功能分支镜像若与主干共用 `v<run_number>` 命名空间，一是每次推送烧构建额度，二是污染 ACR 版本序列，三是自动更新放开后同步器按 `created` 排序，会把未验收的功能分支镜像当成最新版部署上机。
 - B30-I02 测试镜像口径：`workflow_dispatch` 提供 `push_test_image` 输入项；勾选后推送到**独立测试仓库名** `<镜像名>-test`，tag 为 `b30-<提交号前 7 位>`；发布仓库名与 `v<run_number>` 口径不变。隔离原因：同步器在清单缺失时按"最新创建"自动发现，测试镜像若落在发布仓库名下，会被误选为升级目标。
 - 凭据缺失或登录失败时，守卫步骤直接 `::error::` 退出，不静默超时。
+- **B32 多架构**：`platform-core` / `engine-bridge` 构建 `linux/amd64,linux/arm64` 双臂；`dsh-runtime` 暂只构 `linux/amd64`（R1 未批、运行时闭包为 x64 构建，arm64 未验）。多架构在 amd64 runner 上经 QEMU 模拟 arm64；镜像一律走本流水线构建，不在测试机本地 build。
 
 ## 6. 回滚
 
