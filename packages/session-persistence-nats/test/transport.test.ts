@@ -256,8 +256,9 @@ describe('B32-I08b-2a transport 适配层（假 connector）', () => {
   it('P-a（BD35）：流首条业务 seq > canonical 起点（前缀被裁）→ 必报 TRIMMED', async () => {
     const connector = new FakeConnector();
     seedHeader(connector, sid, 97);
-    connector.canonicalHeaders.set(String(sid), 62);
-    // 条数对得上（60 条），但首条 seq 从 3 起——前缀 3 条已被裁掉。
+    // 条数对得上（60 条，expected = lastSequence 59 + 1），但首条 seq 从 3 起——
+    // 前缀 3 条已被裁掉，等价于日志起点丢了。
+    connector.canonicalHeaders.set(String(sid), 59);
     for (let seq = 3; seq < 63; seq += 1) {
       connector.messages.push(message(100 + seq, sid, event(seq, 'step/start')));
     }
