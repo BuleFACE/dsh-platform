@@ -39,6 +39,7 @@ function agentRow(over: Partial<AgentIdentity> = {}): AgentIdentity {
     presetId: 'ps_01JTESTPRESET00000000000000',
     agentKind: 'butler',
     createdAt: '',
+    retiredAt: null,
     ...over,
   };
 }

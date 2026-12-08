@@ -32,6 +32,7 @@ import {
   type AgentStatus,
   IdentityConflictError,
   type IdentityRepository,
+  canTransitionAgent,
   isAgentStatus,
 } from './identity.repository.js';
 
@@ -123,14 +124,14 @@ export interface AgentHttpResponse {
 
 export interface AgentControllerOptions {
   auth: AgentAuthPort;
-  repository: Pick<IdentityRepository, 'createAgent' | 'listAgents' | 'getAgent'>;
+  repository: Pick<IdentityRepository, 'createAgent' | 'listAgents' | 'getAgent' | 'setAgentStatus'>;
   /**
    * 预设存在性探针（B30-I19）：`presetId` 给定时先验存在性，不存在 → 404 `PRESET_NOT_FOUND`。
    * 由装配侧注入 `PresetRepository.get` 的薄封装；缺省时不做存在性校验（保留既有调用方口径）。
    */
   presetExists?: (presetId: string) => Promise<boolean>;
   maxBodyBytes?: number;
-  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' }) => void;
+  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' | 'patch' | 'delete' }) => void;
 }
 
 function jsonResponse(status: number, payload: unknown): AgentHttpResponse {
@@ -265,6 +266,33 @@ export function parseAgentCreateBody(raw: string): AgentBodyParse {
   };
 }
 
+export type AgentStatusBodyParse =
+  | { ok: true; body: { status: AgentStatus } }
+  | { ok: false; field: string; message: string };
+
+/**
+ * PATCH `/v1/agents/:id` 请求体：只认 `{status}`；取值必须落在三态内。
+ * 非法迁移由控制器对照状态机再判 409（`AGENT_STATUS_TRANSITION_INVALID`）。
+ */
+export function parseAgentStatusBody(raw: string): AgentStatusBodyParse {
+  const trimmed = raw.trim();
+  if (trimmed === '') return { ok: false, field: 'body', message: 'body 不能为空' };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, field: 'body', message: 'body 不是合法 JSON' };
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, field: 'body', message: 'body 必须是对象' };
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (!isAgentStatus(obj.status)) {
+    return { ok: false, field: 'status', message: `status 只能是 ${AGENT_STATUSES.join(' / ')}` };
+  }
+  return { ok: true, body: { status: obj.status } };
+}
+
 export interface AgentListQuery {
   orgId: string;
   status?: AgentStatus;
@@ -366,6 +394,8 @@ export class AgentController {
     if (route.kind === 'collection' && method === 'POST') return this.handleCreate(request, subject);
     if (route.kind === 'collection' && method === 'GET') return this.handleList(request, subject);
     if (route.kind === 'item' && method === 'GET') return this.handleGet(route.agentId, subject);
+    if (route.kind === 'item' && method === 'PATCH') return this.handlePatch(route.agentId, request, subject);
+    if (route.kind === 'item' && method === 'DELETE') return this.handleDelete(route.agentId, subject);
     // 契约 §5 无 405：与 I21/I23/I25/I37 口径一致按 NOT_FOUND 回
     return agentError(404, 'NOT_FOUND', `不支持 ${method} ${clean}`);
   }
@@ -485,7 +515,94 @@ export class AgentController {
     return jsonResponse(200, toAgentDetailView(agent));
   }
 
-  private notify(error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' }): void {
+  /**
+   * 写路径（PATCH / DELETE）预检：scope → agentId 非空 → 取 agent → 404 → 跨 org 403。
+   * 状态机判定与退役终态拦截在各处理器内做。
+   */
+  private async authorizeWritable(
+    agentId: string,
+    subject: AgentSubject,
+    phase: 'patch' | 'delete',
+  ): Promise<{ ok: true; agent: AgentIdentity } | { ok: false; response: AgentHttpResponse }> {
+    if (!hasAgentScope(subject)) {
+      return { ok: false, response: agentError(403, 'TOKEN_SCOPE_MISMATCH', `令牌 scope 不覆盖 ${AGENT_SCOPE}`) };
+    }
+    if (agentId.trim() === '') {
+      return { ok: false, response: agentError(400, 'INVALID_ARGUMENT', 'agentId 不能为空') };
+    }
+    let agent: AgentIdentity | null;
+    try {
+      agent = await this.options.repository.getAgent(agentId);
+    } catch (error) {
+      this.notify(asError(error), { phase });
+      return { ok: false, response: agentError(503, 'UPSTREAM_UNAVAILABLE', 'agent 读取失败，稍后重试') };
+    }
+    if (agent === null) return { ok: false, response: agentError(404, 'AGENT_NOT_FOUND', `agent 不存在（${agentId}）`) };
+    if (subject.orgId !== undefined && agent.orgId !== subject.orgId) {
+      return { ok: false, response: agentError(403, 'ORG_MISMATCH', '跨组织访问被拒绝', { orgId: agent.orgId }) };
+    }
+    return { ok: true, agent };
+  }
+
+  private async handlePatch(agentId: string, request: AgentHttpRequest, subject: AgentSubject): Promise<AgentHttpResponse> {
+    const preflight = await this.authorizeWritable(agentId, subject, 'patch');
+    if (!preflight.ok) return preflight.response;
+
+    const parsed = parseAgentStatusBody(request.body ?? '');
+    if (!parsed.ok) return agentError(400, 'INVALID_ARGUMENT', parsed.message, { field: parsed.field });
+    const target = parsed.body.status;
+
+    // retired 是终态：已退役智能体不再接受任何写入（含复活 / 再退役）。
+    if (preflight.agent.status === 'retired') {
+      return agentError(409, 'AGENT_STATUS_TRANSITION_INVALID', '已退役智能体不接受写入', {
+        from: preflight.agent.status,
+        to: target,
+      });
+    }
+    if (!canTransitionAgent(preflight.agent.status, target)) {
+      return agentError(409, 'AGENT_STATUS_TRANSITION_INVALID', '非法状态迁移', {
+        from: preflight.agent.status,
+        to: target,
+      });
+    }
+
+    try {
+      const updated = await this.options.repository.setAgentStatus(agentId, target);
+      return jsonResponse(200, toAgentDetailView(updated));
+    } catch (error) {
+      if (error instanceof IdentityConflictError) {
+        return agentError(409, 'CONFLICT', 'agent 状态冲突', { agentId });
+      }
+      this.notify(asError(error), { phase: 'patch' });
+      return agentError(503, 'UPSTREAM_UNAVAILABLE', 'agent 状态更新失败，稍后重试');
+    }
+  }
+
+  private async handleDelete(agentId: string, subject: AgentSubject): Promise<AgentHttpResponse> {
+    const preflight = await this.authorizeWritable(agentId, subject, 'delete');
+    if (!preflight.ok) return preflight.response;
+
+    // 软删除 = 置 retired；已退役是终态，重复退役仍按非法迁移 409（不做幂等 200）。
+    if (preflight.agent.status === 'retired') {
+      return agentError(409, 'AGENT_STATUS_TRANSITION_INVALID', '智能体已退役（软删除终态）', {
+        from: 'retired',
+        to: 'retired',
+      });
+    }
+
+    try {
+      const retired = await this.options.repository.setAgentStatus(agentId, 'retired');
+      return jsonResponse(200, toAgentDetailView(retired));
+    } catch (error) {
+      if (error instanceof IdentityConflictError) {
+        return agentError(409, 'CONFLICT', 'agent 状态冲突', { agentId });
+      }
+      this.notify(asError(error), { phase: 'delete' });
+      return agentError(503, 'UPSTREAM_UNAVAILABLE', 'agent 退役失败，稍后重试');
+    }
+  }
+
+  private notify(error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' | 'patch' | 'delete' }): void {
     try {
       this.options.onError?.(error, context);
     } catch {
@@ -566,7 +683,8 @@ export function createAgentNodeHandler(
     void (async () => {
       let body = '';
       try {
-        if ((req.method ?? 'GET').toUpperCase() === 'POST') {
+        const shellMethod = (req.method ?? 'GET').toUpperCase();
+        if (shellMethod === 'POST' || shellMethod === 'PATCH') {
           body = await readBody(req, controller.maxBodyBytes);
         }
       } catch {

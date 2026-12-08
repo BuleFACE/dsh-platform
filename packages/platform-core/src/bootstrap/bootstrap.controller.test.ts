@@ -34,6 +34,7 @@ function agent(over: Partial<AgentIdentity> = {}): AgentIdentity {
     presetId: null,
     agentKind: 'member',
     createdAt: NOW,
+    retiredAt: null,
     ...over,
   };
 }
