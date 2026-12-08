@@ -1,0 +1,19 @@
+B32-I08 五段 · 段1 重建前：磁盘 / live 计数 / 目标会话事件条数与末序号（只读，未写 live）
+日期：2026-12-08  ns dsh23  续接目标 sid = s-xo4kwl45
+
+=== df -h / ===
+/dev/sda2 139G 95G 37G 73% /
+
+=== live 基线计数（重建前） ===
+BASELINE stream=DSH_SESSIONS messages=521 first_seq=1 last_seq=521
+BASELINE kv=dsh_session_headers stream_messages=585 keys=585
+
+=== 目标会话事件（探针 probe-session-events.mjs，subject dsh.session.s-xo4kwl45.event） ===
+EVENTS sid=s-xo4kwl45 subject=dsh.session.s-xo4kwl45.event count=19 first_seq=0 last_seq=18 dup=0 missing=[]
+HEADER sid=s-xo4kwl45 lastSequence=18 writerId=bridge-engine-bridge-c789687d6-kmcrc-1 epoch=1 expectedEventCount=19 match=true
+
+口径：该会话业务 seq 0..18 连续、无重复、无缺口；header lastSequence=18，eventCount 应为 19（=lastSequence+1）。
+
+=== 重建前 Pod ===
+NAME                            READY   STATUS    RESTARTS   AGE   IP            NODE
+engine-bridge-559fdf884d-njjq2  2/2     Running   0          --    10.42.0.185   raticat

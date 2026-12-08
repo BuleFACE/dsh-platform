@@ -1,0 +1,46 @@
+B32-I08 五段 · 段4：追加一轮 turn（新 Pod dx4gr，续接会话 s-xo4kwl45）
+日期：2026-12-08  ns dsh23
+
+=== 请求 ===
+POST /v1/sessions/s-xo4kwl45/turns
+Headers: X-Internal-Token: <32 字符，secret dsh-tokens/INTERNAL_TOKEN>
+Body: {"input":"续接自检：回复收到"}
+
+=== 响应头 ===
+STATUS 200
+RUN_ID  run_82b881b3-dba2-46d2-9c58-387736e4c292
+TURN_ID turn_368cb565-3904-4235-8f14-1a548b8fee3e
+Content-Type: application/x-ndjson
+
+=== NDJSON 原始行（27 行） ===
+LINE 1  {"type":"bridge.session","sessionId":"s-xo4kwl45","cwd":"/workspace/s-xo4kwl45","runId":"run_82b881b3-dba2-46d2-9c58-387736e4c292","turnId":"turn_368cb565-3904-4235-8f14-1a548b8fee3e"}
+LINE 2  {"type":"session","sessionId":"s-xo4kwl45","cwd":"/workspace/s-xo4kwl45"}
+LINE 3  {"type":"status","phase":"turn_start","turn":1}
+LINE 4  {"type":"status","phase":"step_start","turn":1,"step":1}
+LINE 5  {"type":"thinking","text":"...session resume/continuation self-check..."}
+LINE 6  {"type":"tool_call","callId":"call_1cde4965c1c74ffbadf16641","tool":"get_goal","input":{}}
+LINE 7  {"type":"tool_result","callId":"call_1cde4965c1c74ffbadf16641","status":"completed","result":"{\"goal\":null}"}
+LINE 8  {"type":"tool_call","callId":"call_d059ada285014a26b0f674a0","tool":"bash","input":{"command":"ls -la /workspace/s-xo4kwl45 ..."}}
+LINE 9  {"type":"tool_result","callId":"call_d059ada285014a26b0f674a0","status":"completed","result":"total 20 ... in/ out/ work/"}
+LINE 10 {"type":"status","phase":"step_end","turn":1,"step":1}
+LINE 11 {"type":"status","phase":"step_start","turn":1,"step":2}
+LINE 12 {"type":"thinking","text":"...check list_agents, job_list, schedule_list..."}
+LINE 13 {"type":"tool_call","callId":"call_5d4e6421dad54a6da656c06c","tool":"list_agents","input":{}}
+LINE 14 {"type":"tool_call","callId":"call_be1113698ec143269aa3aebb","tool":"job_list","input":{}}
+LINE 15 {"type":"tool_call","callId":"call_755074b04b3445149905540d","tool":"schedule_list","input":{}}
+LINE 16 {"type":"tool_result","callId":"call_5d4e6421dad54a6da656c06c","status":"completed","result":"Subagent capacity: running=0, limit=8; lead [running] — root agent"}
+LINE 17 {"type":"tool_result","callId":"call_be1113698ec143269aa3aebb","status":"completed","result":"(no background jobs)"}
+LINE 18 {"type":"tool_result","callId":"call_755074b04b3445149905540d","status":"completed","result":"{\"items\":[],\"shown\":0,\"total\":0,\"limit\":100,\"offset\":0}"}
+LINE 19 {"type":"tool_call","callId":"call_6000f273571c4be0aead727a","tool":"bash","input":{"command":"find .../in .../out .../work -type f ..."}}
+LINE 20 {"type":"tool_result","callId":"call_6000f273571c4be0aead727a","status":"completed","result":"exit: 0"}
+LINE 21 {"type":"status","phase":"step_end","turn":1,"step":2}
+LINE 22 {"type":"status","phase":"step_start","turn":1,"step":3}
+LINE 23 {"type":"thinking","text":"...concise self-check report confirming the state..."}
+LINE 24 {"type":"text","text":"收到，自检完成。当前会话状态如下：\n\n- 工作目录：/workspace/s-xo4kwl45，结构 in/ out/ work/ 三个空目录，无任何文件\n- 进行中的目标：无\n- 子代理：仅 root（lead），running=0 / limit=8，空闲\n- 后台任务：无\n- 定时任务：无\n- 工具沙箱：workspace-write 正常生效\n\n一切就绪，没有需要续接的未完成工作。"}
+LINE 25 {"type":"status","phase":"step_end","turn":1,"step":3}
+LINE 26 {"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+LINE 27 {"type":"final","sessionId":"s-xo4kwl45","reason":{"kind":"completed"},"text":"收到，自检完成。...（同 LINE 24）"}
+END lines=27
+
+=== 判定 ===
+HTTP 200；turn 经 headless one-shot 子进程跑通，thinking/tool_call/tool_result/text/final 事件链完整，turn_end reason=completed，无 run.error、无 SESSION_BUSY、无 MISSING_CREDENTIAL。
