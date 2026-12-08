@@ -178,7 +178,17 @@ const STATIC_SUBJECT: PluginSubject = { uid: 'service:plugin', scopes: ['plugin:
 @Module({
   providers: [
     { provide: PLUGIN_REPOSITORY, useFactory: (): PluginRepository => new InMemoryPluginRepository() },
-    { provide: PLUGIN_RUNTIME_CATALOG, useFactory: (): RuntimeCatalogPort => new HttpRuntimeCatalog(parsePluginConfig()) },
+    {
+      provide: PLUGIN_RUNTIME_CATALOG,
+      useFactory: (): RuntimeCatalogPort => {
+        const config = parsePluginConfig();
+        return new HttpRuntimeCatalog({
+          engineBaseUrl: config.engineBaseUrl,
+          internalToken: config.internalToken,
+          timeoutMs: config.catalogTimeoutMs,
+        });
+      },
+    },
     {
       provide: PLUGIN_CONTROLLER,
       inject: [PLUGIN_REPOSITORY, PLUGIN_RUNTIME_CATALOG],
