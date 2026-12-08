@@ -23,6 +23,7 @@
 import { BOOTSTRAP_PATH, BootstrapController, type BootstrapEndpoint } from '../bootstrap/bootstrap.controller.js';
 import { BootstrapService } from '../bootstrap/bootstrap.service.js';
 import { AgentController } from '../identity/agents.controller.js';
+import { CredentialController, matchCredentialRoute } from '../identity/credentials.controller.js';
 import { IdentityRepository } from '../identity/identity.repository.js';
 import {
   createIdentityRuntime,
@@ -164,12 +165,15 @@ export function createMountRuntime(
 
   /* ── /v1/agents：要仓储（PG）但不该被"缺 ES256 私钥"连坐 ── */
   let agentsEndpoint: IdentityHttpEndpoint;
+  let credentialsEndpoint: IdentityHttpEndpoint;
   let agentRepository: IdentityRepository | undefined;
   if (pool === undefined) {
     agentsEndpoint = dormantEndpoint('/v1/agents', orgDormantReason);
+    credentialsEndpoint = dormantEndpoint('/v1/agents/:id/credentials', orgDormantReason);
   } else {
     agentRepository = identityRuntime.repository ?? new IdentityRepository(pool);
     agentsEndpoint = new AgentController({ auth: alsSubjectAuth(), repository: agentRepository });
+    credentialsEndpoint = new CredentialController({ auth: alsSubjectAuth(), repository: agentRepository });
   }
 
   /* ── B32-I09：/v1/bootstrap：复用本运行时 org/identity 仓储，不自建池 ── */
@@ -250,7 +254,9 @@ export function createMountRuntime(
           ? presetEndpoint
           : match.route === 'tasks'
             ? taskEndpoint
-            : agentsEndpoint;
+            : matchCredentialRoute(path) !== null
+              ? credentialsEndpoint
+              : agentsEndpoint;
 
     // ④ 主体进 ALS，控制器同步的 auth 端口从那里读（不再验第二遍）
     return runWithSubject(outcome.subject, () => endpoint.handleHttp(httpRequest));
