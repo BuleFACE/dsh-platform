@@ -1,0 +1,61 @@
+# I15 真机段 REST 取证 · 测试机 dsh23
+# 目标：http://10.43.16.68:3100（platform-core ClusterIP:3100）
+# 鉴权头：x-internal-token: <INTERNAL_TOKEN，取自 secret dsh-tokens / key INTERNAL_TOKEN，长度 32，原值不落盘>
+# 负例口径：Authorization: Bearer 一律 401；内部端点只认 x-internal-token，不复用 Bearer。
+# 说明：容器内无 curl，探针从测试机主机经 ClusterIP 发起；下方保留请求行 / 响应行 / HTTP 码 / 响应体。
+
+## ① GET /v1/sessions（x-internal-token）
+请求：GET /v1/sessions HTTP/1.1
+      Header: x-internal-token: <INTERNAL_TOKEN>
+响应行：HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+HTTP=200
+body（节选，total=13）：
+{"items":[{"sessionId":"s-tp46lb17","orgId":"org-23","principalType":"user","principalId":"key:d31e2f45db4a","executorId":"local","homeId":"legacy","state":"terminated","lastSeq":0,"presetVersion":null,"sourceVersion":2,"createdAt":"2026-12-07T14:05:03.010Z","updatedAt":"2026-12-07T14:05:05.362Z"},{"sessionId":"s-911mjkzk",...}, ...],"limit":50,"offset":0,"total":13}
+# 结论：列表端点 200；响应含 004 新增字段 lastSeq / presetVersion（旧 v23 镜像此端点 404）。
+
+## ②a GET /v1/sessions/s-tp46lb17（详情）
+请求：GET /v1/sessions/s-tp46lb17 HTTP/1.1
+      Header: x-internal-token: <INTERNAL_TOKEN>
+响应行：HTTP/1.1 200 OK
+HTTP=200
+body：
+{"sessionId":"s-tp46lb17","orgId":"org-23","principalType":"user","principalId":"key:d31e2f45db4a","executorId":"local","homeId":"legacy","state":"terminated","lastSeq":0,"presetVersion":null,"sourceVersion":2,"createdAt":"2026-12-07T14:05:03.010Z","updatedAt":"2026-12-07T14:05:05.362Z"}
+
+## ②b POST /v1/sessions/s-tp46lb17/resume（续接）
+请求：POST /v1/sessions/s-tp46lb17/resume HTTP/1.1
+      Header: x-internal-token: <INTERNAL_TOKEN>
+响应行：HTTP/1.1 201 Created
+HTTP=201
+body：
+{"sessionId":"s-tp46lb17","engineRef":"http://engine-bridge:8100#s-tp46lb17","status":"ready","resumed":true}
+# 结论：命中续接，响应含 resumed:true；status=ready，engineRef 指向 engine-bridge:8100。
+# 副作用（已记录）：续接成功后绑定由 terminated 回写为 active（见 05 末节）。
+
+## ③ POST /v1/sessions/s-b32-i15-retired/resume（退役智能体 → 409）
+前置样例（psql，取证后已清理）：
+- agent_identity: agent_id=agent-b32-i15-retired, org_id=org-23, status=retired
+- session_binding: session_id=s-b32-i15-retired, principal_type=agent,
+  principal_id=agent-b32-i15-retired, state=suspended
+请求：POST /v1/sessions/s-b32-i15-retired/resume HTTP/1.1
+      Header: x-internal-token: <INTERNAL_TOKEN>
+响应行：HTTP/1.1 409 Conflict
+HTTP=409
+body：
+{"error":{"code":"AGENT_NOT_ACTIVE","message":"智能体 agent-b32-i15-retired 状态为 retired，不能续接"}}
+# 取证后绑定状态未被改动：仍 suspended（agent 闸拒绝，未回写 active）。
+# 清理：DELETE session_binding / agent_identity 两条样例行；残留计数均为 0。
+
+## ④a 负例：Authorization: Bearer（无 x-internal-token）
+请求：GET /v1/sessions HTTP/1.1
+      Header: Authorization: Bearer <INTERNAL_TOKEN>
+响应行：HTTP/1.1 401 Unauthorized
+HTTP=401
+body：
+{"error":{"code":"UNAUTHORIZED","message":"无效的内部令牌"}}
+
+## ④b 负例：缺令牌
+请求：GET /v1/sessions HTTP/1.1（无鉴权头）
+HTTP=401
+body：
+{"error":{"code":"UNAUTHORIZED","message":"无效的内部令牌"}}

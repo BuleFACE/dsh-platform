@@ -1,0 +1,68 @@
+=== A. b32-pkg: 17M, files=1820 ===
+-- native .node --
+/home/raticat/b32-pkg/node-addon-require-builtin-linux-x64-gnu/prebuilt/linux-x64-gnu-napi-v9.node
+-- top-level --
+@deepseek-ai
+nats
+nkeys.js
+node-addon-native-custom-loader
+node-addon-require-builtin
+node-addon-require-builtin-linux-x64-gnu
+@standard-schema
+tweetnacl
+yaml
+zod
+
+=== B. dsh-runtime: 810M, files=41712 ===
+-- x64/arm64 原生目录 --
+node_modules/@vscode/ripgrep-linux-x64
+node_modules/@img/sharp-linux-x64
+node_modules/@img/sharp-libvips-linux-x64
+node_modules/@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/darwin-x64
+node_modules/@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/darwin-arm64
+node_modules/@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/win32-x64
+node_modules/@deepseek-ai/libreoffice-kit/frame-forwarding/prebuilds/win32-arm64
+node_modules/@deepseek-ai/node-addon-system-linux-x64
+node_modules/@deepseek-ai/libreoffice-kit-linux-x64-glibc
+node_modules/node-addon-require-builtin-linux-x64-gnu
+node_modules/node-pty/prebuilds/darwin-x64
+node_modules/node-pty/prebuilds/darwin-arm64
+node_modules/node-pty/prebuilds/win32-x64
+node_modules/node-pty/prebuilds/linux-x64
+node_modules/node-pty/prebuilds/linux-arm64
+node_modules/node-pty/prebuilds/win32-arm64
+node_modules/node-pty/third_party/conpty/1.25.260303002/win10-arm64
+node_modules/node-pty/third_party/conpty/1.25.260303002/win10-x64
+node_modules/@koromix/koffi-linux-x64
+node_modules/@koromix/koffi-linux-x64/linux_x64
+node_modules/@koromix/koffi-linux-x64/musl_x64
+node_modules/sherpa-onnx-linux-x64
+-- aarch64 二进制命中 --
+node_modules/node-pty/prebuilds/linux-arm64/pty.node
+-- 16 个 x86-64 ELF/原生件 --
+x86-64  node_modules/@vscode/ripgrep-linux-x64/bin/rg
+x86-64  node_modules/@img/sharp-linux-x64/lib/sharp-linux-x64-0.35.5.node
+x86-64  node_modules/@img/sharp-libvips-linux-x64/lib/libvips-cpp.so.8.18.7
+x86-64  node_modules/@deepseek-ai/node-addon-system-linux-x64/bin/musl/system.node
+x86-64  node_modules/@deepseek-ai/node-addon-system-linux-x64/bin/landlock-run
+x86-64  node_modules/@deepseek-ai/node-addon-system-linux-x64/bin/glibc/system.node
+x86-64
+x86-64  node_modules/@deepseek-ai/libreoffice-kit-linux-x64-glibc/bin/dsoffice
+x86-64  node_modules/node-addon-require-builtin-linux-x64-gnu/prebuilt/linux-x64-gnu-napi-v9.node
+x86-64  node_modules/node-pty/prebuilds/linux-x64/pty.node
+aarch64  node_modules/node-pty/prebuilds/linux-arm64/pty.node
+x86-64  node_modules/@koromix/koffi-linux-x64/linux_x64/koffi.node
+x86-64  node_modules/@koromix/koffi-linux-x64/musl_x64/koffi.node
+x86-64  node_modules/sherpa-onnx-linux-x64/libsherpa-onnx-c-api.so
+x86-64  node_modules/sherpa-onnx-linux-x64/libonnxruntime.so
+x86-64  node_modules/sherpa-onnx-linux-x64/sherpa-onnx.node
+x86-64  node_modules/sherpa-onnx-linux-x64/libsherpa-onnx-cxx-api.so
+
+=== C. shim-script: 40K, files=5 ===
+platform-core.Dockerfile
+ark-messages-shim.mjs
+engine-bridge.Dockerfile
+ensure-nats-stream.mjs
+portal.Dockerfile
+
+[exit=0]

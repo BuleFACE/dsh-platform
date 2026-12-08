@@ -1,0 +1,161 @@
+############ ACR 自建镜像 ############
+==== crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/base-node:24-bookworm-slim
+Name:      crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/base-node:24-bookworm-slim
+MediaType: application/vnd.docker.distribution.manifest.v2+json
+==== crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core:v23
+Name:      crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core:v23
+MediaType: application/vnd.oci.image.index.v1+json
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core:v23@sha256:8e1b7add4b0097c449fba20d6ab00f9bb5b31da8e3acf66e6937aba15f0251cc
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core:v23@sha256:8a774a6f009e4cf0b46a9080a85aee3a3cd78696098ad02da7b89984acbcb792
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+==== crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
+Name:      crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
+MediaType: application/vnd.oci.image.index.v1+json
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23@sha256:fcaa7a199c64be973053648431f2c494f696b40f39c5f61c70601f48c6893ac6
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23@sha256:64466cab3f68acd9c6102a7ad668c13b64eec4767c2d9a64b07c087c6701389f
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+==== crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-a7c5436
+Name:      crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-a7c5436
+MediaType: application/vnd.oci.image.index.v1+json
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-a7c5436@sha256:9908141d383224dae48f8fc874c5d67cc0b9da9bc4ff2360934e63f708654289
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-a7c5436@sha256:40d07fd7e81cbfda8110459b5c9a75ee69a44e0c9791c4f7c5a310b701db4a60
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+==== crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/portal:v6
+Name:      crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/portal:v6
+MediaType: application/vnd.oci.image.index.v1+json
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/portal:v6@sha256:136c2543a66e508710857090dc165d087e5ead2bab1211e569972aca0dde7c9e
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/portal:v6@sha256:842ccb0df0ec0471d60250ed5fe61bc5f6826ef172b6a563054e5e199cce93c2
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+==== crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core-test:b30-16ba833
+Name:      crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core-test:b30-16ba833
+MediaType: application/vnd.oci.image.index.v1+json
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core-test:b30-16ba833@sha256:ad15a224cad231a2e02c5707ac42c6d61d81b0073b52d88c16e6d32c8948175a
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core-test:b30-16ba833@sha256:3c46a4807fbb49b268b1ade3a0b947607bc289d420d270be16949c3cf13c9159
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+==== crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833
+Name:      crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833
+MediaType: application/vnd.oci.image.index.v1+json
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833@sha256:8c9926a10c26f4229f9acc7cd477919cfd62ccd10b5d7d73b02a26043726a3dc
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833@sha256:1935e1781935e6120b707afc4c63ee4ecc16ec1278bd7e8eab150f4f39d29040
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+==== crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/dsh-runtime-test:b30-16ba833
+Name:      crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/dsh-runtime-test:b30-16ba833
+MediaType: application/vnd.oci.image.index.v1+json
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/dsh-runtime-test:b30-16ba833@sha256:1b6e7578f227b5765c27d68e703779669a1b82b7b27826de3648de9b2e1f57ae
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    linux/amd64
+  Name:        crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/dsh-runtime-test:b30-16ba833@sha256:963231c5f00abcfe939078c6e56a6346558e4b828fa4a0c82dc0b98b60db6945
+  MediaType:   application/vnd.oci.image.manifest.v1+json
+  Platform:    unknown/unknown
+############ Docker Hub 上游 ############
+==== docker.io/library/node:24-bookworm-slim
+Name:      docker.io/library/node:24-bookworm-slim
+  Name:        docker.io/library/node:24-bookworm-slim@sha256:8e12e31d005d7c14673383bdc64449a483168ec397230792c493fce5c28013e8
+  Platform:    linux/amd64
+  Name:        docker.io/library/node:24-bookworm-slim@sha256:47f8b45876f8d78aaf05c25e8da2f1c818fdc09c396979d59ff75531e69d6b7d
+  Platform:    unknown/unknown
+  Name:        docker.io/library/node:24-bookworm-slim@sha256:93da562578f137588e8f1c01684c502b82637e2b914c98e70f8fd623499d156e
+  Platform:    linux/arm64/v8
+  Name:        docker.io/library/node:24-bookworm-slim@sha256:cc62235fce955657043fa90d5bf2416f77d2df3662b4e9e37f60a990f87ddf9a
+  Platform:    unknown/unknown
+  Name:        docker.io/library/node:24-bookworm-slim@sha256:11cabfb264b394bfb5e33036490564333d5775ea085ba6ede8fc163c0621a93b
+  Platform:    linux/ppc64le
+  Name:        docker.io/library/node:24-bookworm-slim@sha256:79207a53dd1e103b5013994a8bbb2a39125f4f1661bfc62f287b3b11f31147b2
+  Platform:    unknown/unknown
+==== docker.io/library/nats:2.10-alpine
+Name:      docker.io/library/nats:2.10-alpine
+  Name:        docker.io/library/nats:2.10-alpine@sha256:7e2f895a12d5bc4586191452f5dd20968e8c800d53622073a2730c38d6b0eccb
+  Platform:    linux/amd64
+  Name:        docker.io/library/nats:2.10-alpine@sha256:18fe03649c252db4d621d5085cc9408fcedd399f748feaf41445b760a426d27c
+  Platform:    unknown/unknown
+  Name:        docker.io/library/nats:2.10-alpine@sha256:10087506aa65ae5145a2fe51d7f1aa2ca483f70fd89a18698d82eaf163ca25e2
+  Platform:    linux/arm/v6
+  Name:        docker.io/library/nats:2.10-alpine@sha256:a26b1a1a3997e0f9abd0806845bbc77c40c960e279d9b97f21feca885c3d1641
+  Platform:    unknown/unknown
+  Name:        docker.io/library/nats:2.10-alpine@sha256:a4f071087fc7165b2cb16d6dc5fa905004a7886f02138e3c88f0c5d16c7f136a
+  Platform:    linux/arm/v7
+  Name:        docker.io/library/nats:2.10-alpine@sha256:861864032bc0e0ef6932fe6a39d3028506dd62763fbbd132903efd72e35f4cad
+  Platform:    unknown/unknown
+  Name:        docker.io/library/nats:2.10-alpine@sha256:e3998ee69d4f40928019753acacce3275c038d209748de6587f6a21de0667fa1
+  Platform:    linux/arm64/v8
+  Name:        docker.io/library/nats:2.10-alpine@sha256:196d392583924c7e1d11ac538797ec6ab051d97763902d34f0d7a3efe3d59344
+  Platform:    unknown/unknown
+  Name:        docker.io/library/nats:2.10-alpine@sha256:0fe6494fdf557b2b9ca133f5b8270139ecfdf79eb4dab5ae1b05fdb73906b2f8
+  Platform:    linux/ppc64le
+  Name:        docker.io/library/nats:2.10-alpine@sha256:e81b0ebfefe11ed14670eb163ff54eb9654a5f2c6e2ed55e6f5b6f893815ff71
+  Platform:    unknown/unknown
+  Name:        docker.io/library/nats:2.10-alpine@sha256:aacb1cc8a294212ba09c2aa4d7572ddd3ea183f3ce80e4f354aefe030cdb42ed
+  Platform:    linux/s390x
+  Name:        docker.io/library/nats:2.10-alpine@sha256:2d1143957179bee840faaad9ee9560eb5e9f41003e6cd1b2aae1c031f808c086
+  Platform:    unknown/unknown
+==== docker.io/library/mongo:7
+Name:      docker.io/library/mongo:7
+  Name:        docker.io/library/mongo:7@sha256:b0a2eaadfed52aa4dab7b84d324f8d7ca3c6989793695aa9e05c81fe282642b0
+  Platform:    linux/amd64
+  Name:        docker.io/library/mongo:7@sha256:ea5a87e067404b51bef57e76233e2c13b0c58cc6552430fb2bc4c3576e12b60e
+  Platform:    unknown/unknown
+  Name:        docker.io/library/mongo:7@sha256:73833ef4e14bb6838e0225c081ce83c38f6d9e604fc608929010ccd54a0a0818
+  Platform:    linux/arm64/v8
+  Name:        docker.io/library/mongo:7@sha256:61326df485e6a4dfdd2e577d3887d956dc099514434f114198eec0fb992109dd
+  Platform:    unknown/unknown
+  Name:        docker.io/library/mongo:7@sha256:f15d7477515616803f5830434347086b51a433c29d64fc800fb4d82e5cdd3b25
+  Platform:    windows/amd64
+  Name:        docker.io/library/mongo:7@sha256:63dfed9a06cd38ca9d7a06893abda96820e1dab21ca0a8fd94ddaa2dd3902468
+  Platform:    windows/amd64
+==== docker.io/library/postgres:16-alpine
+Name:      docker.io/library/postgres:16-alpine
+  Name:        docker.io/library/postgres:16-alpine@sha256:5d522d0586817f1c679d9ae2c1952fc2989fefe65d48738982b48501c558f6ee
+  Platform:    linux/amd64
+  Name:        docker.io/library/postgres:16-alpine@sha256:b12a2492ba31d8117125b3e1e56d66a537cfa0656dfa040ac5afc47b4e1ed429
+  Platform:    unknown/unknown
+  Name:        docker.io/library/postgres:16-alpine@sha256:8e23b8ba17ccacc44257e41b78d60d78804d6c657871cfe8c36ffb9d96a4ffde
+  Platform:    linux/arm/v6
+  Name:        docker.io/library/postgres:16-alpine@sha256:b9ffb04a90e90a854d571deb20955613450773a043fa9da8fa4d376d9386f2c2
+  Platform:    unknown/unknown
+  Name:        docker.io/library/postgres:16-alpine@sha256:be4c2818829efcc31c7097c559542df1fcf62f01c46c882e41e69cfcad88b504
+  Platform:    linux/arm/v7
+  Name:        docker.io/library/postgres:16-alpine@sha256:97acb0898c874bde9edf35ab4334515bdd26c320558babad92aa132dfa66951e
+  Platform:    unknown/unknown
+  Name:        docker.io/library/postgres:16-alpine@sha256:5b14fc9616acf889e2ed93fb21c5c74a2dbc905ee73950a5bae31a0f6c81f5ce
+  Platform:    linux/arm64/v8
+  Name:        docker.io/library/postgres:16-alpine@sha256:e93efaad50f8ef31edf09751d1d925c5b39b01a11518e88adbf4717131de4a2d
+  Platform:    unknown/unknown
+  Name:        docker.io/library/postgres:16-alpine@sha256:ca8906a75529e9b32edbebba33a074d9e7d089f4f5e12e0dd14adfe5fc8142cc
+  Platform:    linux/386
+  Name:        docker.io/library/postgres:16-alpine@sha256:38a8f986c7368a0af3e785404cc846719869f7c1b8bfaf470473a949cf41c677
+  Platform:    unknown/unknown
+  Name:        docker.io/library/postgres:16-alpine@sha256:86e3f8ff3c14a2728cbba5c7609552cf57fa6fdcb3b7bf88785c4c4c8ee1e08f
+  Platform:    linux/ppc64le
+  Name:        docker.io/library/postgres:16-alpine@sha256:3e27112e071d3a967be0b20a60edff8785413d23f9d94db1505be46c455fc267
+  Platform:    unknown/unknown
+  Name:        docker.io/library/postgres:16-alpine@sha256:0619e1e31ed680afb4ee5ea553876f7b5c2e5cc60eda102e023d5bc40b403276
+  Platform:    linux/riscv64
+  Name:        docker.io/library/postgres:16-alpine@sha256:9b84b6d332b4c2575e52dd646b9b7f15f2d1feaac75dfeef78d27e0a56b89903
+  Platform:    unknown/unknown
+  Name:        docker.io/library/postgres:16-alpine@sha256:2045834df03111eb6ad471f5295c32f83625567bc07476fb3047e23c557b2654
+  Platform:    linux/s390x
+  Name:        docker.io/library/postgres:16-alpine@sha256:5a865990438f374202dbd2a26559fa447819c5a36cec0f33f6e6dfddd1125dd9
+  Platform:    unknown/unknown
+############ base-node 配置架构 ############
+architecture=amd64 os=linux
+v24.23.0
+
+[exit=0]

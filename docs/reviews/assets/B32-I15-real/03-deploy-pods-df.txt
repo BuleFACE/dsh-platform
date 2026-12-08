@@ -1,0 +1,42 @@
+# 投放记录 · 测试机 192.168.66.10（x86_64, k3s, docker 26.1.5, buildx 0.13.1）
+# 时间：2026-12-09（UTC+8）；命名空间 dsh23
+
+## 投放前 df（/）
+/dev/sda2       139G  101G   31G   77% /
+
+## 投放前现网镜像
+NAME            IMAGES
+engine-bridge   crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-a7c5436, node:24-bookworm-slim
+                INIT: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
+platform-core   crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core:v23
+                INIT: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core:v23
+portal          crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/portal:v6
+mongo           mongo:7
+nats            nats:2.10-alpine
+postgres        postgres:16-alpine
+
+## 投放动作（kubectl set image，未改 hostPath / PVC / DSH_SESSIONS）
+- platform-core 容器 platform-core 与 initContainer ensure-nats-stream →
+  crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core-test:b30-16ba833
+- engine-bridge 容器 engine-bridge →
+  crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833
+- engine-bridge initContainer home-perm-seed 保持 engine-bridge:v23（仅种 profile ConfigMap，架构中立）
+
+## 滚动结果（rollout status 均 successfully rolled out）
+NAME                             READY   STATUS      RESTARTS   AGE
+engine-bridge-59d6ccf565-pltqk  2/2     Running     0          102s
+platform-core-db7b77c9d-spzlp   1/1     Running     0          102s
+mongo-6b95c85fcc-8knn9           1/1     Running     4 (6h13m ago) 6d18h
+nats-669958b754-2cn7z           1/1     Running     1 (6h13m ago) 19h
+portal-68bf7755d9-gd77j          1/1     Running     12 (6h10m ago) 5d1h
+postgres-0                       1/1     Running     3 (6h13m ago) 4d18h
+
+## 投放后现网镜像
+NAME            IMAGES
+engine-bridge   crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833, node:24-bookworm-slim
+platform-core   crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core-test:b30-16ba833
+portal          crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/portal:v6
+
+## 投放后 df（/）
+/dev/sda2       139G  101G   31G   77% /
+# 结论：根盘占用前后不变（101G used / 31G free），新镜像复用既有层；两个新 Pod READY、RESTARTS=0。
