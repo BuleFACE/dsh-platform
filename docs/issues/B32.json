@@ -354,8 +354,8 @@
       "verify_cmd": "宿主机核对 /home/raticat/b32-pkg/node_modules/@deepseek-ai/ 含两个 peer 及其闭包；kubectl -n dsh23 rollout restart deploy/engine-bridge 后等 2/2；容器内 --profile sdk --dump-config 与启动日志可见 persistence-nats 后端已注册、jsonl 已禁用；按 I08 五段复跑：重建前条数/末序号 → delete Pod 重建 → resume resumed/eventCount → 追加 turn → 首条 seq 与 header eventCount 对齐，无 SESSION_EVENTS_TRIMMED",
       "evidence_tier": "A",
       "on_fail": "peer 闭包无法整目录投放或同根解析仍 MODULE_NOT_FOUND → 停并报批次头，不许改判据为 resolve 通过即过；后端包实例化证据不足（仅 resolve 无加载链痕迹）→ 回执写清缺口，issue 不合并；需改镜像内容才打通 → 停并报 R1",
-      "status": "planned",
-      "notes": "承接 I08 未覆盖项：后端包 persistence-nats 仅 node_modules 可 resolve，尚未在 cordis.patch.yml 注册进引擎加载链；peer 跨挂载根不可达见 BD30。装配口径已由批次头拍板：首选整目录投 b32-pkg 同根，软链为备选一，NODE_PATH 为备选二（不优先）；R1（dsh-runtime.Dockerfile）不动。I08 五段验的是 bridge 自研 NatsEventStore，本条验后端包在生产链上实例化并复跑五段。"
+      "status": "in_progress",
+      "notes": "承接 I08 未覆盖项：后端包 persistence-nats 仅 node_modules 可 resolve，尚未在 cordis.patch.yml 注册进引擎加载链；peer 跨挂载根不可达见 BD30。装配口径已由批次头拍板：首选整目录投 b32-pkg 同根，软链为备选一，NODE_PATH 为备选二（不优先）；R1（dsh-runtime.Dockerfile）不动。I08 五段验的是 bridge 自研 NatsEventStore，本条验后端包在生产链上实例化并复跑五段。2026-12-08 I08b-1 完成（第一步，只到解析层，未到实例化）：两个 peer 及其依赖闭包共 21 包 / 13.8 MB 已在宿主侧整目录投到 /home/raticat/b32-pkg/（与 nats/nkeys.js/tweetnacl/@deepseek-ai/dsh-session-persistence-nats 同根；b32-pkg 2.1 M→16 M），容器内 createRequire('/app-dsh-home/profiles/sdk/') 实测 @deepseek-ai/dsh-session 与 @deepseek-ai/dsh-session-persistence 均解析到 profile 子树 lib/index.js 且 require 成功、无 MODULE_NOT_FOUND（NODE_PATH 空、node v24.23.0）；既有四项未被覆盖（inode/mtime 未变）、未新增卷、b32-pkg 仍 ro 挂到 profiles/sdk/node_modules。未做：未改 cordis.patch.yml、未重启 deploy、未跑五段；引擎持久化后端仍默认 jsonl，解析通不等于实例化。遗留交 I08b-2：profile 侧与 runtime 侧各有一份 @deepseek-ai/cordis@4.2.0-alpha.3（实测 same path? false，双实例风险）、persistence-nats@0.1.0 兼容性未验。附查明 engine-bridge-559fdf884d-dx4gr RESTARTS=2 = ark-shim/engine-bridge 两容器各 1 次，因宿主 2026-12-08 19:25:27 整机硬重启（非应用崩溃、非本轮操作）。证据 docs/reviews/assets/B32-I08b/01..03，回执 docs/reviews/B32-I08b-回执.md。"
     },
     {
       "id": "B32-I09",

@@ -1,0 +1,113 @@
+# B32-I08b-1 证据 01：peer 闭包宿主侧投放（/home/raticat/b32-pkg）
+# 采集时间：2026-12-08 21:04 CST（UTC+8）；测试机 192.168.66.10（Debian 13 trixie / k3s v1.36.5+k3s1）
+# 执行位置：宿主侧 sudo（容器内 /app-dsh-home/profiles/sdk 属 root、node 用户不可写，故投放在宿主侧做）
+# 包源：/home/raticat/b31-runtime/runtime/dsh/node_modules —— 即容器内 /app-runtime/dsh/node_modules 的同一份 rc.3 发行闭包
+# 口径：按 dependencies + peerDependencies + optionalDependencies 做 BFS 求闭包，逐包整目录 copytree，目标已存在即中止（绝不覆盖）
+# 结果：投放 21 包 / 13.8 MB；b32-pkg 2.1 M → 16 M；既有 @deepseek-ai / nats / nkeys.js / tweetnacl 未被覆盖
+# 未做：未新增卷、未改动挂载（b32-pkg 仍只读挂到 /app-dsh-home/profiles/sdk/node_modules）、未重启 deploy、未改 cordis.patch.yml
+# ---------------------------------------------------------------------------------------------------------
+########## 投递前基线 ##########
+2026-12-08T21:04:20+08:00
+$ ls -la /home/raticat/b32-pkg
+总计 36
+drwxrwxr-x  6 raticat raticat  4096 12月 8日 16:28 .
+drwx------ 93 raticat raticat 16384 12月 8日 18:54 ..
+drwxrwxr-x  3 raticat raticat  4096 12月 8日 16:27 @deepseek-ai
+drwxrwxr-x  4 raticat raticat  4096 12月 8日 16:28 nats
+drwxrwxr-x  3 raticat raticat  4096 12月 8日 16:28 nkeys.js
+drwxrwxr-x  2 raticat raticat  4096 12月 8日 16:28 tweetnacl
+$ stat -c '%n inode=%i mtime=%y size=%s' (既有四目录)
+/home/raticat/b32-pkg/@deepseek-ai inode=5138108 mtime=2026-12-08 16:27:33.000000000 +0800 size=4096
+/home/raticat/b32-pkg/nats inode=5138217 mtime=2026-12-08 16:28:17.617798313 +0800 size=4096
+/home/raticat/b32-pkg/nkeys.js inode=5138439 mtime=2026-12-08 16:28:17.625798479 +0800 size=4096
+/home/raticat/b32-pkg/tweetnacl inode=5138470 mtime=2026-12-08 16:28:17.625798479 +0800 size=4096
+$ du -sh /home/raticat/b32-pkg ; du -sh /home/raticat/b32-pkg/*
+2.1M	/home/raticat/b32-pkg
+108K	/home/raticat/b32-pkg/@deepseek-ai
+1.6M	/home/raticat/b32-pkg/nats
+212K	/home/raticat/b32-pkg/nkeys.js
+196K	/home/raticat/b32-pkg/tweetnacl
+$ df -h /home/raticat | tail -1
+/dev/sda2       139G   95G   37G   73% /
+########## 投递（同根整目录） ##########
+copy plan: 21 packages, src=/home/raticat/b31-runtime/runtime/dsh/node_modules dst=/home/raticat/b32-pkg
+  copied @deepseek-ai/cordis                            @deepseek-ai/cordis
+  copied @deepseek-ai/cordis-plugin-include             @deepseek-ai/cordis-plugin-include
+  copied @deepseek-ai/cordis-plugin-loader              @deepseek-ai/cordis-plugin-loader
+  copied @deepseek-ai/cosmokit                          @deepseek-ai/cosmokit
+  copied @deepseek-ai/dsh-brand                         @deepseek-ai/dsh-brand
+  copied @deepseek-ai/dsh-error                         @deepseek-ai/dsh-error
+  copied @deepseek-ai/dsh-llm                           @deepseek-ai/dsh-llm
+  copied @deepseek-ai/dsh-scope                         @deepseek-ai/dsh-scope
+  copied @deepseek-ai/dsh-session                       @deepseek-ai/dsh-session
+  copied @deepseek-ai/dsh-session-persistence           @deepseek-ai/dsh-session-persistence
+  copied @deepseek-ai/dsh-timeout                       @deepseek-ai/dsh-timeout
+  copied @deepseek-ai/dsh-typert-protocol               @deepseek-ai/dsh-typert-protocol
+  copied @deepseek-ai/dsh-util-crypto                   @deepseek-ai/dsh-util-crypto
+  copied @deepseek-ai/dsh-util-values                   @deepseek-ai/dsh-util-values
+  copied @deepseek-ai/schemastery                       @deepseek-ai/schemastery
+  copied @standard-schema/spec                          @standard-schema/spec
+  copied node-addon-native-custom-loader                node-addon-native-custom-loader
+  copied node-addon-require-builtin                     node-addon-require-builtin
+  copied node-addon-require-builtin-linux-x64-gnu       node-addon-require-builtin-linux-x64-gnu
+  copied yaml                                           yaml
+  copied zod                                            zod
+copied OK
+rc=0
+########## 投递后 ##########
+$ ls -1 /home/raticat/b32-pkg
+@deepseek-ai
+nats
+nkeys.js
+node-addon-native-custom-loader
+node-addon-require-builtin
+node-addon-require-builtin-linux-x64-gnu
+@standard-schema
+tweetnacl
+yaml
+zod
+$ ls -1 /home/raticat/b32-pkg/@deepseek-ai
+cordis
+cordis-plugin-include
+cordis-plugin-loader
+cosmokit
+dsh-brand
+dsh-error
+dsh-llm
+dsh-scope
+dsh-session
+dsh-session-persistence
+dsh-session-persistence-nats
+dsh-timeout
+dsh-typert-protocol
+dsh-util-crypto
+dsh-util-values
+schemastery
+$ stat 既有四目录（应与基线 inode/mtime 一致）
+/home/raticat/b32-pkg/@deepseek-ai inode=5138108 mtime=2026-12-08 21:04:20.680264778 +0800 size=4096
+/home/raticat/b32-pkg/nats inode=5138217 mtime=2026-12-08 16:28:17.617798313 +0800 size=4096
+/home/raticat/b32-pkg/nkeys.js inode=5138439 mtime=2026-12-08 16:28:17.625798479 +0800 size=4096
+/home/raticat/b32-pkg/tweetnacl inode=5138470 mtime=2026-12-08 16:28:17.625798479 +0800 size=4096
+$ stat 新投两个 peer
+/home/raticat/b32-pkg/@deepseek-ai/dsh-session inode=5138753 mtime=2026-12-07 02:15:21.000000000 +0800 size=4096
+/home/raticat/b32-pkg/@deepseek-ai/dsh-session-persistence inode=5138832 mtime=2026-12-07 02:15:19.000000000 +0800 size=4096
+$ du -sh /home/raticat/b32-pkg ; du -sh 各顶层条目
+16M	/home/raticat/b32-pkg
+4.0M	/home/raticat/b32-pkg/@deepseek-ai
+1.6M	/home/raticat/b32-pkg/nats
+212K	/home/raticat/b32-pkg/nkeys.js
+52K	/home/raticat/b32-pkg/node-addon-native-custom-loader
+28K	/home/raticat/b32-pkg/node-addon-require-builtin
+324K	/home/raticat/b32-pkg/node-addon-require-builtin-linux-x64-gnu
+48K	/home/raticat/b32-pkg/@standard-schema
+196K	/home/raticat/b32-pkg/tweetnacl
+1.4M	/home/raticat/b32-pkg/yaml
+8.2M	/home/raticat/b32-pkg/zod
+$ find /home/raticat/b32-pkg -maxdepth 2 -type d | wc -l
+42
+$ df -h /home/raticat | tail -1
+/dev/sda2       139G   95G   37G   73% /
+########## 容器内挂载核对（同一 hostPath，ro） ##########
+engine-bridge-559fdf884d-dx4gr  engine-bridge:/app-dsh-home/profiles/sdk/node_modules(ro=true) ark-shim: 
+
+--- exit=0 ---

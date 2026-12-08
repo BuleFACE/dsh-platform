@@ -1,0 +1,87 @@
+# B32-I08b-1 附证 03：engine-bridge Pod RESTARTS=2 追溯（纯只读采集，未做任何重启动作）
+# 采集时间：2026-12-08 21:10 CST
+# 结论：RESTARTS=2 = 两个容器（ark-shim / engine-bridge）各重启 1 次，原因是宿主整机在 2026-12-08 19:25:27 CST 重启（非应用崩溃，非本轮操作）
+# ---------------------------------------------------------------------------------------------------------
+########## B32-I08b-1 附证：engine-bridge Pod RESTARTS=2 追溯（纯只读） ##########
+2026-12-08T21:10:49+08:00
+
+$ kubectl -n dsh23 get pods
+NAME                             READY   STATUS      RESTARTS        AGE
+engine-bridge-559fdf884d-dx4gr   2/2     Running     2 (105m ago)    139m
+mongo-6b95c85fcc-8knn9           1/1     Running     4 (105m ago)    6d13h
+mongo-db9bcbc49-49zh2            0/1     Completed   0               6d21h
+mongo-db9bcbc49-d4wgh            0/1     Completed   0               6d19h
+nats-669958b754-2cn7z            1/1     Running     1 (105m ago)    14h
+platform-core-67965ffd7d-t27zc   1/1     Running     1 (105m ago)    27h
+portal-68bf7755d9-gd77j          1/1     Running     12 (101m ago)   4d20h
+postgres-0                       1/1     Running     3 (105m ago)    4d14h
+
+$ uptime / who -b / 内核启动时刻
+ 21:10:49 up  1:45,  1 user,  load average: 0.64, 0.67, 0.52
+         系统引导     2026-12-08 19:25
+kernel boot: 2026-12-08 19:25:28 CST
+
+$ last -x | head -8   （wtmp 记录，只读）
+reboot   system boot  6.12.113+deb13-a Tue Dec  8 19:25 - still running
+raticat  pts/2        192.168.66.12    Mon Dec  7 22:10 - 06:51  (08:40)
+raticat  pts/0        192.168.66.12    Mon Dec  7 21:57 - 06:51  (08:53)
+raticat  pts/0        192.168.66.12    Mon Dec  7 21:44 - 21:45  (00:00)
+reboot   system boot  6.12.113+deb13-a Sun Dec  6 23:59 - crash 
+reboot   system boot  6.12.113+deb13-a Sat Dec  5 19:54 - 23:46 (1+03:52)
+shutdown system down  6.12.113+deb13-a Sun Dec  6 23:46 - 23:59  (00:13)
+raticat  pts/0        192.168.66.9     Thu Dec  3 23:36 - 23:36  (00:00)
+
+$ journalctl --list-boots | tail -3
+ -2 59965931d06f466ca8920b4ba2c58a8a Sat 2026-12-05 19:54:38 CST Sun 2026-12-06 23:46:53 CST
+ -1 ec7e29f295e246f0b427485cb49c06cf Sun 2026-12-06 23:59:54 CST Tue 2026-12-08 19:24:05 CST
+  0 b2c0906c544f41e8b720693c2909a647 Tue 2026-12-08 19:25:27 CST Tue 2026-12-08 21:10:49 CST
+
+$ journalctl -b -1 末尾2行（观察上一轮 boot 是否留下干净落盘记录）
+2026-12-08T19:24:03+08:00 raticat k3s[1017]: E1208 19:24:03.616480    1017 pod_workers.go:1338] "Error syncing
+2026-12-08T19:24:05+08:00 raticat k3s[1017]: E1208 19:24:05.616494    1017 pod_workers.go:1338] "Error syncing
+
+$ systemctl show k3s -p ExecMainStartTimestamp -p ActiveEnterTimestamp （只读查询）
+ExecMainStartTimestamp=Tue 2026-12-08 19:25:31 CST
+ActiveEnterTimestamp=Tue 2026-12-08 19:25:40 CST
+
+$ engine-bridge Pod 两容器 start/lastState
+engine-bridge-559fdf884d-dx4gr  podStart=2026-12-08T10:50:50Z
+  ark-shim: restarts=1 startedAt=2026-12-08T11:25:52Z lastTerminated reason=Unknown exitCode=255 finishedAt=2026-12-08T11:25:35Z
+  engine-bridge: restarts=1 startedAt=2026-12-08T11:25:52Z lastTerminated reason=Unknown exitCode=255 finishedAt=2026-12-08T11:25:35Z
+
+$ kubectl -n dsh23 describe pod（Events 段）
+Events:                      <none>
+
+$ 当前容器日志末6行
+未配置 echo 凭据（DSH_ECHO_CREDENTIAL），跳过重放（lite 边界，不阻断启动）
+[bridge] 归档钩子未接线（platform-url），回落 NOOP；出站平台地址与内部令牌请在部署侧配置
+[bridge] 预设源未接线（platform-url）；带预设会话将以 PRESET_NOT_FOUND 收尾，不静默跑无预设
+[bridge] 预设装载通道已接线（profile=headless，薄驱动 agents.create/resume + agentPresets.mount）
+[bridge] engine-bridge listening on 0.0.0.0:8100 dsh=0.2.3-alpha.3 eventStore=nats auth=token
+
+$ 旧容器（--previous）日志末5行
+[bridge] 预设装载通道已接线（profile=headless，薄驱动 agents.create/resume + agentPresets.mount）
+[bridge] engine-bridge listening on 0.0.0.0:8100 dsh=0.2.3-alpha.3 eventStore=nats auth=token
+[bridge] DSH_WORKSPACE_REPO 未配置：工作区不物化，保持 B30 只建目录行为（lite 边界）
+profile 文件 package.json 已被本地修改（与上次物化记录不符），保留本地不覆盖（PROFILE_DIRTY）
+profile 文件 cordis.patch.yml 已被本地修改（与上次物化记录不符），保留本地不覆盖（PROFILE_DIRTY）
+
+$ 全 ns Pod 重启计数/起始时间（同期波及面）
+NAME                             RESTARTS   START
+engine-bridge-559fdf884d-dx4gr   1,1        2026-12-08T10:50:50Z
+mongo-6b95c85fcc-8knn9           4          2026-12-01T23:12:42Z
+mongo-db9bcbc49-49zh2            0          2026-12-01T15:47:25Z
+mongo-db9bcbc49-d4wgh            0          2026-12-01T17:17:22Z
+nats-669958b754-2cn7z            1          2026-12-07T22:34:13Z
+platform-core-67965ffd7d-t27zc   1          2026-12-07T09:34:24Z
+portal-68bf7755d9-gd77j          12         2026-12-03T16:27:36Z
+postgres-0                       3          2026-12-03T23:04:43Z
+
+$ 双 cordis 副本核对（供 I08b-2 参考）
+profile ctx cordis => /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/cordis/lib/index.js
+runtime ctx cordis => /app-runtime/dsh/node_modules/@deepseek-ai/cordis/lib/index.js
+same path? false
+profile version= 4.2.0-alpha.3
+runtime version= 4.2.0-alpha.3
+
+--- exit=0 ---
