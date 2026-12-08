@@ -84,7 +84,7 @@ describe('I18 · 激活：三个面各就各位', () => {
     expect(runtime.tokenService?.kid).toBe('dsh-1');
     expect(runtime.revocationService).toBeDefined();
     expect(runtime.portalAdapter).toBeDefined();
-    expect(IDENTITY_ROUTES).toEqual(['/v1/auth/exchange', '/v1/auth/token', '/v1/agents']);
+    expect(IDENTITY_ROUTES).toEqual(['/v1/auth/exchange', '/v1/auth/token', '/v1/agents', '/v1/agents/:id/credentials']);
   });
 
   it('激活态下 /v1/agents 命中未带令牌 → 401（不是 403 休眠、也不是 404）', async () => {
