@@ -26,6 +26,7 @@ import { composeMsgId, SESSION_EVENTS_TRIMMED } from '../src/types.js';
 import {
   NatsEventsTrimmedError,
   NatsTransport,
+  type CanonicalHeaderRecord,
   type NatsConnector,
   type RawStreamMessage,
 } from '../src/transport.js';
@@ -59,6 +60,8 @@ function envelope(sessionId: SessionId, evt: SessionEvent): Record<string, unkno
 class FakeConnector implements NatsConnector {
   readonly messages: RawStreamMessage[] = [];
   readonly headers = new Map<string, LeasedHeaderRecord>();
+  /** 桥侧 canonical header（`header.<sid>`）的 lastSequence；缺省视为不存在。 */
+  readonly canonicalHeaders = new Map<string, number>();
   readonly publishCalls: Array<{ subject: string; msgId: string; body: unknown }> = [];
   closeCalls = 0;
   closed = false;
@@ -76,6 +79,13 @@ class FakeConnector implements NatsConnector {
 
   async readHeader(sessionId: SessionId): Promise<LeasedHeaderRecord | null> {
     return this.headers.get(String(sessionId)) ?? null;
+  }
+
+  async readCanonicalHeader(
+    sessionId: SessionId,
+  ): Promise<CanonicalHeaderRecord | null> {
+    const lastSequence = this.canonicalHeaders.get(String(sessionId));
+    return lastSequence === undefined ? null : { lastSequence };
   }
 
   async putHeader(sessionId: SessionId, record: StoredHeaderRecord): Promise<void> {
@@ -204,6 +214,64 @@ describe('B32-I08b-2a transport 适配层（假 connector）', () => {
     await expect(transport.readEvents(sid)).rejects.toMatchObject({
       code: SESSION_EVENTS_TRIMMED,
     });
+  });
+
+  it('P-a（BD35）：pheader 水位 ≠ canonical lastSequence+1 时**不**报 TRIMMED（判定权归 canonical 写手）', async () => {
+    const connector = new FakeConnector();
+    // 真机同形：引擎侧会话日志 97 条（pheader），桥侧 canonical 落流 63 条。
+    seedHeader(connector, sid, 97);
+    connector.canonicalHeaders.set(String(sid), 62);
+    for (let seq = 0; seq < 63; seq += 1) {
+      connector.messages.push(message(100 + seq, sid, event(seq, 'step/start')));
+    }
+    const transport = new NatsTransport(connector, { subjectPrefix: PREFIX });
+
+    const events = await transport.readEvents(sid);
+    expect(events).toHaveLength(63);
+    expect(events.map((item) => item.event.seq)).toEqual([...Array(63).keys()]);
+  });
+
+  it('P-a（BD35）：canonical 条数与实读不符（流被裁）→ 必报 TRIMMED，expected 取 lastSequence+1', async () => {
+    const connector = new FakeConnector();
+    seedHeader(connector, sid, 97);
+    connector.canonicalHeaders.set(String(sid), 62);
+    for (let seq = 0; seq < 60; seq += 1) {
+      connector.messages.push(message(100 + seq, sid, event(seq, 'step/start')));
+    }
+    const transport = new NatsTransport(connector, { subjectPrefix: PREFIX });
+
+    try {
+      await transport.readEvents(sid);
+      throw new Error('expected NatsEventsTrimmedError');
+    } catch (error: unknown) {
+      expect(error).toBeInstanceOf(NatsEventsTrimmedError);
+      const trimmed = error as NatsEventsTrimmedError;
+      expect(trimmed.code).toBe(SESSION_EVENTS_TRIMMED);
+      // expected 来自桥侧 canonical（63），不是 pheader 的 97。
+      expect(trimmed.expectedEventCount).toBe(63);
+      expect(trimmed.retainedCount).toBe(60);
+    }
+  });
+
+  it('P-a（BD35）：流首条业务 seq > canonical 起点（前缀被裁）→ 必报 TRIMMED', async () => {
+    const connector = new FakeConnector();
+    seedHeader(connector, sid, 97);
+    // 条数对得上（60 条，expected = lastSequence 59 + 1），但首条 seq 从 3 起——
+    // 前缀 3 条已被裁掉，等价于日志起点丢了。
+    connector.canonicalHeaders.set(String(sid), 59);
+    for (let seq = 3; seq < 63; seq += 1) {
+      connector.messages.push(message(100 + seq, sid, event(seq, 'step/start')));
+    }
+    const transport = new NatsTransport(connector, { subjectPrefix: PREFIX });
+
+    try {
+      await transport.readEvents(sid);
+      throw new Error('expected NatsEventsTrimmedError');
+    } catch (error: unknown) {
+      expect(error).toBeInstanceOf(NatsEventsTrimmedError);
+      expect((error as NatsEventsTrimmedError).code).toBe(SESSION_EVENTS_TRIMMED);
+      expect((error as NatsEventsTrimmedError).retainedCount).toBe(3);
+    }
   });
 
   it('listHeaders：同桶里桥 event store 的外来记录（无 header）被过滤，只吐本后端 header', async () => {

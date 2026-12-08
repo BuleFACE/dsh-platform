@@ -62,6 +62,14 @@ export interface NatsConnector {
   readStream(subject: string): Promise<readonly RawStreamMessage[]>;
   /** 读取会话 header 记录；不存在返回 `null`。 */
   readHeader(sessionId: SessionId): Promise<LeasedHeaderRecord | null>;
+  /**
+   * 读取 **canonical（桥侧 I07）header**：`header.<sid>`（v1 形状）。
+   *
+   * 过渡期（I08b-2c/(b)）canonical 事件的唯一写手是桥侧，因此「流被裁没被裁」
+   * 的判定起点只能取这里（BD35 定案 P-a）；本后端 `pheader.<sid>` 只作观测。
+   * 不存在返回 `null`（引擎独占写手的 I08b-4 之后才是常态）。
+   */
+  readCanonicalHeader(sessionId: SessionId): Promise<CanonicalHeaderRecord | null>;
   /** 覆盖写会话 header 记录（非 CAS）。 */
   putHeader(sessionId: SessionId, record: StoredHeaderRecord): Promise<void>;
   /** 列出 KV 中全部会话 header 记录。 */
@@ -74,6 +82,14 @@ export interface NatsConnector {
   ): Promise<number>;
   /** drain 连接：关闭订阅并断开 connector。 */
   close(): Promise<void>;
+}
+
+/**
+ * canonical header 的读侧投影：过渡期只需要 `lastSequence`（桥侧 0 起自增的
+ * 最后一条事件序号），据此得到该会话应有的事件条数 `lastSequence + 1`。
+ */
+export interface CanonicalHeaderRecord {
+  readonly lastSequence: number;
 }
 
 /**
@@ -143,6 +159,14 @@ function eventSubject(prefix: string, sessionId: SessionId): string {
  * 处，可逆、单点，失败也只影响本后端自身条目（BD33 决断的过渡方案 ②）。
  */
 const PERSIST_HEADER_KEY_PREFIX = 'pheader.';
+
+/**
+ * 桥侧 canonical header 键前缀（`header.<sid>`，v1 写者租约 + `lastSequence`）。
+ *
+ * 本后端**只读不写**：它是 resume / canonical 事件条数的唯一权威（BD33 ② / BD35 P-a）。
+ * 与 `pheader.`、`event.` 同桶共存，读侧按前缀区分。
+ */
+const CANONICAL_HEADER_KEY_PREFIX = 'header.';
 
 /** 本后端 header 键（导出以便单测断言命名空间，防止回退成 `header.`）。 */
 export function persistHeaderKey(sessionId: SessionId): string {
@@ -232,24 +256,44 @@ export class NatsTransport implements NatsWriteTransport, NatsReadTransport {
 
   /**
    * 读回该会话事件：按 `<prefix>.<sid>.event` 主题过滤，stream seq 升序后映射为
-   * 0 起连续偏移。首条业务 seq 与继承前缀不符、或保留条数与 header `eventCount`
-   * 不符（前缀被流上限裁掉）时抛 {@link NatsEventsTrimmedError}。
+   * 0 起连续偏移。
+   *
+   * **TRIMMED 判定权（BD35 定案 P-a）**：判定基准取 canonical（桥侧 `header.<sid>`）
+   * 的 `lastSequence + 1`，与实读条数、流首条业务 seq（必须从 0 起）互校；本后端
+   * `pheader.<sid>` 的 `eventCount` **不参与判定**——它是引擎侧会话日志长度（含不透传
+   * 的增量事件），与 canonical 落流条数本来就不是同一集合，拿它当 expected 属越权。
+   * 仅在无 canonical header（引擎独占写手的 I08b-4 之后才是常态）时退回本包水位兜底。
    */
   async readEvents(sessionId: SessionId): Promise<readonly StoredEvent[]> {
-    const record = await this.connector.readHeader(sessionId);
+    const own = await this.connector.readHeader(sessionId);
+    const canonical = await this.connector.readCanonicalHeader(sessionId);
     const subject = eventSubject(this.config.subjectPrefix, sessionId);
     const raw = await this.connector.readStream(subject);
     const ordered = [...raw].sort((a, b) => a.streamSeq - b.streamSeq);
 
-    if (record !== null) {
-      if (ordered.length !== record.eventCount) {
-        throw new NatsEventsTrimmedError(sessionId, record.eventCount, ordered.length);
+    if (canonical !== null) {
+      const expected = canonical.lastSequence + 1;
+      if (ordered.length !== expected) {
+        throw new NatsEventsTrimmedError(sessionId, expected, ordered.length);
+      }
+      const first = ordered[0];
+      if (first !== undefined) {
+        const firstSeq = extractEvent(first.body).seq;
+        // canonical 序号从 0 起（桥侧按会话内计数），首条 seq 大于 0 即前缀已被裁掉。
+        if (firstSeq !== 0) {
+          throw new NatsEventsTrimmedError(sessionId, 0, firstSeq);
+        }
+      }
+    } else if (own !== null) {
+      // 兜底：无桥侧 header 时按本包记账水位判（I08b-4 后本包成为唯一写手，此路径转正）。
+      if (ordered.length !== own.eventCount) {
+        throw new NatsEventsTrimmedError(sessionId, own.eventCount, ordered.length);
       }
       const first = ordered[0];
       if (first !== undefined) {
         const firstEvent = extractEvent(first.body);
-        if (firstEvent.seq !== record.inheritedEventCount) {
-          throw new NatsEventsTrimmedError(sessionId, record.inheritedEventCount, firstEvent.seq);
+        if (firstEvent.seq !== own.inheritedEventCount) {
+          throw new NatsEventsTrimmedError(sessionId, own.inheritedEventCount, firstEvent.seq);
         }
       }
     }
@@ -357,6 +401,31 @@ export class NatsJetStreamConnector implements NatsConnector {
     const entry = await this.requireKv().get(kvKey(sessionId));
     if (entry === null) return null;
     return parseLeasedRecord(parseJson(entry.string(), `header for ${sessionId}`), entry.revision);
+  }
+
+  /**
+   * 读桥侧 canonical header（`header.<sid>`，v1 形状）的 `lastSequence`。
+   *
+   * 只读、不写、不做 schema 校验（v1 与 v4 不同源，BD33）：拿不到数值就返回 `null`，
+   * 由 {@link NatsTransport.readEvents} 退回本包水位兜底，绝不在这里猜。
+   */
+  async readCanonicalHeader(sessionId: SessionId): Promise<CanonicalHeaderRecord | null> {
+    await this.ensure();
+    const key = `${CANONICAL_HEADER_KEY_PREFIX}${String(sessionId)}`;
+    let entry: { string(): string } | null;
+    try {
+      entry = await this.requireKv().get(key);
+    } catch {
+      return null; // 键不存在（部分 nats.js 版本 get 缺键会抛）——按「无 canonical」处理。
+    }
+    if (entry === null) return null;
+    const parsed = parseJson(entry.string(), `canonical header for ${sessionId}`) as Record<
+      string,
+      unknown
+    >;
+    const lastSequence = Number(parsed.lastSequence);
+    if (!Number.isFinite(lastSequence) || lastSequence < 0) return null;
+    return { lastSequence };
   }
 
   async putHeader(sessionId: SessionId, record: StoredHeaderRecord): Promise<void> {
