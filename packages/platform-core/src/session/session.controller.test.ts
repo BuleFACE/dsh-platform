@@ -219,7 +219,7 @@ describe('PlatformSessionController 列表（分页 + 状态过滤，不回正�
     const { service, calls } = makeRegistryService();
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    const body = await controller.list('tok-1', 'active', '20', '40');
+    const body = await controller.list(INTERNAL_TOKEN, 'active', '20', '40');
 
     expect(calls.list).toEqual([{ state: 'active', limit: 20, offset: 40 }]);
     expect(body.limit).toBe(20);
@@ -232,10 +232,10 @@ describe('PlatformSessionController 列表（分页 + 状态过滤，不回正�
     const { service, calls } = makeRegistryService();
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    await controller.list('tok-1', undefined, undefined, undefined);
+    await controller.list(INTERNAL_TOKEN, undefined, undefined, undefined);
     expect(calls.list[0]).toMatchObject({ limit: 50, offset: 0 });
 
-    await controller.list('tok-1', undefined, 'abc', '-3');
+    await controller.list(INTERNAL_TOKEN, undefined, 'abc', '-3');
     expect(calls.list[1]).toMatchObject({ limit: 50, offset: 0 });
   });
 
@@ -243,7 +243,7 @@ describe('PlatformSessionController 列表（分页 + 状态过滤，不回正�
     const { service, calls } = makeRegistryService();
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    await controller.list('tok-1', undefined, '500', undefined);
+    await controller.list(INTERNAL_TOKEN, undefined, '500', undefined);
     expect(calls.list[0]?.limit).toBe(200);
   });
 
@@ -251,7 +251,7 @@ describe('PlatformSessionController 列表（分页 + 状态过滤，不回正�
     const { service, calls } = makeRegistryService();
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    await expect(controller.list('tok-1', 'nope')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(controller.list(INTERNAL_TOKEN, 'nope')).rejects.toBeInstanceOf(BadRequestException);
     expect(calls.list).toHaveLength(0);
   });
 
@@ -259,7 +259,7 @@ describe('PlatformSessionController 列表（分页 + 状态过滤，不回正�
     const { service } = makeRegistryService();
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    const body = await controller.list('tok-1');
+    const body = await controller.list(INTERNAL_TOKEN);
     const serialized = JSON.stringify(body);
     for (const forbidden of ['messages', 'content', 'body', 'patch', 'text']) {
       expect(serialized).not.toContain(`"${forbidden}"`);
@@ -273,10 +273,10 @@ describe('PlatformSessionController 详情 / 删除 / 续接', () => {
     const { service } = makeRegistryService();
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    const detail = await controller.detail('tok-1', 'sess-1');
+    const detail = await controller.detail(INTERNAL_TOKEN, 'sess-1');
     expect(detail.sessionId).toBe('sess-1');
 
-    await expect(controller.detail('tok-1', 'missing')).rejects.toMatchObject({
+    await expect(controller.detail(INTERNAL_TOKEN, 'missing')).rejects.toMatchObject({
       response: { error: { code: 'SESSION_NOT_FOUND' } },
     });
   });
@@ -285,10 +285,10 @@ describe('PlatformSessionController 详情 / 删除 / 续接', () => {
     const { service, calls } = makeRegistryService();
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    await expect(controller.remove('tok-1', 'sess-1')).resolves.toBeUndefined();
+    await expect(controller.remove(INTERNAL_TOKEN, 'sess-1')).resolves.toBeUndefined();
     expect(calls.remove).toEqual(['sess-1']);
 
-    await expect(controller.remove('tok-1', 'ghost')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(controller.remove(INTERNAL_TOKEN, 'ghost')).rejects.toBeInstanceOf(NotFoundException);
     expect(calls.remove).toEqual(['sess-1', 'ghost']);
   });
 
@@ -296,7 +296,7 @@ describe('PlatformSessionController 详情 / 删除 / 续接', () => {
     const { service, calls } = makeRegistryService();
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    const body = await controller.resume('tok-1', 'sess-1');
+    const body = await controller.resume(INTERNAL_TOKEN, 'sess-1');
 
     expect(calls.resume).toEqual(['sess-1']);
     expect(body).toMatchObject({ resumed: true, sessionId: 'sess-1', status: 'ready' });
@@ -311,7 +311,7 @@ describe('PlatformSessionController 详情 / 删除 / 续接', () => {
     const { service } = makeRegistryService({ resumeError: blocked });
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    await expect(controller.resume('tok-1', 'sess-1')).rejects.toMatchObject({
+    await expect(controller.resume(INTERNAL_TOKEN, 'sess-1')).rejects.toMatchObject({
       response: { error: { code: 'AGENT_NOT_ACTIVE' } },
     });
   });
@@ -320,6 +320,6 @@ describe('PlatformSessionController 详情 / 删除 / 续接', () => {
     const { service } = makeRegistryService();
     const controller = new PlatformSessionController(makeConfig(), service);
 
-    await expect(controller.resume('tok-1', 'ghost')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(controller.resume(INTERNAL_TOKEN, 'ghost')).rejects.toBeInstanceOf(NotFoundException);
   });
 });

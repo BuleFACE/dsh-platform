@@ -442,7 +442,7 @@ export class SessionBindingRepository {
     const where = options.state === undefined ? '' : 'WHERE state = $1';
     const params: unknown[] = options.state === undefined ? [] : [options.state];
     const { rows: countRows } = await this.pool.query(
-      `SELECT COUNT(*)::int AS n FROM session_binding${where}`,
+      `SELECT COUNT(*)::int AS n FROM session_binding ${where}`,
       params,
     );
     const total = Number(countRows[0]?.n ?? 0);
