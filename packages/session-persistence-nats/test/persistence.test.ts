@@ -69,10 +69,11 @@ class FakeTransport {
   }
 
   async putHeader(sessionId: SessionId, record: StoredHeaderRecord): Promise<void> {
+    // 记账覆盖写需带回写者租约（B32-I08b-2c）；未带则按无属主落。
     this.headers.set(String(sessionId), {
       ...record,
-      owner: null,
-      leaseExpiresAt: null,
+      owner: record.owner ?? null,
+      leaseExpiresAt: record.leaseExpiresAt ?? null,
       revision: 1,
     });
   }

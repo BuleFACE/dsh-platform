@@ -43,6 +43,7 @@ class FakeTransport implements NatsWriteTransport {
   readonly headers = new Map<string, StoredHeaderRecord>();
   readonly messages: Array<{ subject: string; msgId: string; body: Record<string, unknown> }> = [];
   publishCount = 0;
+  putHeaderCount = 0;
 
   async publish(subject: string, msgId: string, body: unknown): Promise<PublishedMessage> {
     this.publishCount += 1;
@@ -56,6 +57,7 @@ class FakeTransport implements NatsWriteTransport {
   }
 
   async putHeader(sessionId: SessionId, record: StoredHeaderRecord): Promise<void> {
+    this.putHeaderCount += 1;
     this.headers.set(String(sessionId), record);
   }
 }
@@ -83,7 +85,7 @@ describe('B32-I05 写路径', () => {
     await store.close();
   });
 
-  it('append：批次序号从 0 连续递增，事件主题与 Msg-Id 按 <prefix>.<sid>.event / <sid>:seq:<n> 落地', async () => {
+  it('append（过渡态）：只推进日志与 pheader 记账，一条 canonical 事件都不发布', async () => {
     const { store, transport } = newStore();
     const handle = await store.create(fixtureHeader());
 
@@ -91,16 +93,12 @@ describe('B32-I05 写路径', () => {
     const read = await handle.read();
     expect(read.events.map((item) => item.seq)).toEqual([0, 1, 2]);
 
-    expect(transport.messages.map((item) => item.subject)).toEqual([
-      'dsh.gate.s-i05-001.event',
-      'dsh.gate.s-i05-001.event',
-      'dsh.gate.s-i05-001.event',
-    ]);
-    expect(transport.messages.map((item) => item.msgId)).toEqual([
-      's-i05-001:seq:0',
-      's-i05-001:seq:1',
-      's-i05-001:seq:2',
-    ]);
+    // BD34 修复点：事件写手仍归桥侧 I07，本后端 append 不得产生任何流消息。
+    expect(transport.publishCount).toBe(0);
+    expect(transport.messages).toHaveLength(0);
+    expect(handle.eventNamespace).toBe('dsh.gate.s-i05-001.event');
+    // 记账跟得上：pheader 水位 = 本实例日志长度。
+    expect(transport.headers.get(String(sid))?.eventCount).toBe(3);
     await store.close();
   });
 
@@ -119,19 +117,23 @@ describe('B32-I05 写路径', () => {
     await store.close();
   });
 
-  it('幂等：同一事件标识重复 append 不产生重复序号、不重复发布', async () => {
+  it('幂等：同一事件标识重复 append 不产生重复序号、不重复记账也不重复发布', async () => {
     const { store, transport } = newStore();
     const handle = await store.create(fixtureHeader());
     const batch = [event(0, 'turn/start'), event(1, 'step/start'), event(2, 'step/end')];
     await handle.append(batch);
-    expect(transport.publishCount).toBe(3);
+    const writesAfterFirst = transport.putHeaderCount;
+    const recordAfterFirst = JSON.stringify(transport.headers.get(String(sid)));
 
     await handle.append(batch);
 
-    expect(transport.publishCount).toBe(3);
+    expect(transport.publishCount).toBe(0);
+    expect(transport.messages).toHaveLength(0);
+    // 重复批次被整体过滤 → 不写 header，记录逐字不变。
+    expect(transport.putHeaderCount).toBe(writesAfterFirst);
+    expect(JSON.stringify(transport.headers.get(String(sid)))).toBe(recordAfterFirst);
     const read = await handle.read();
     expect(read.events.map((item) => item.seq)).toEqual([0, 1, 2]);
-    expect(transport.messages).toHaveLength(3);
     await store.close();
   });
 
