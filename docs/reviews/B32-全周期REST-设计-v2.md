@@ -399,6 +399,7 @@ B1 不补组织 CRUD 任务的理由：组织语义（成员、配额、多组�
 ### 二、口径提醒（后续 issue 引用时）
 
 - I05（写路径）、I06（读路径与恢复）、I08（profile 物化清单）引用本后端包时，一律用 scoped 全名 `@deepseek-ai/dsh-session-persistence-nats`；目录名 `packages/session-persistence-nats/` 仅作仓内路径，不作为包名。
+- msgID 分层口径见台账 **BD27**：`seq` 为存储内序、`eventId` 为跨层幂等键，二者不等价；写侧 `eventId` 透传归 I07 窗口。
 - 本版不改动依赖清单、分发目录结构与三包整目录口径；`pnpm-lock.yaml` 的 importer 键按仓内目录路径登记，包名变更不产生新的外部依赖快照。
 
 ### 三、未改的部分

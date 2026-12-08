@@ -98,7 +98,15 @@
       "id": "R2",
       "item": "测试机启用身份面（新建两个 Secret、platform-core 追加五键、跑一次 bootstrap）",
       "why": "改部署态而非清单，超出「现网接线」字面；identity 三表已在 dsh 库，无需迁移（实测）",
-      "when": "I09 开工前一次性动作"
+      "when": "I09 开工前一次性动作",
+      "status": "approved",
+      "pending_window": true,
+      "executed": false,
+      "prerequisites": [
+        "测试机无 ES256 密钥材料：~/.dsh-secrets/creds.env 只有 VM_SSH_PASS，身份面私钥须先备齐",
+        "须与 I09 类代码同窗口执行；dsh23 现有 platform-core 镜像不是 batch/32 构建的，不能在现网镜像上直接补密钥材料"
+      ],
+      "verify": "待窗口执行；本轮不执行 D"
     },
     {
       "id": "R3",
@@ -116,7 +124,18 @@
       "id": "R5",
       "item": "调整现网 DSH_SESSIONS 的 max_bytes/max_age（现为 256MiB、0、file 存储、满额 discard=old）",
       "why": "改运行中的事件流配置，不在本批清单范围，且属单向动作",
-      "when": "续接验收（I08/I16）前必须解决，可延后到门过之后单独批"
+      "when": "续接验收（I08/I16）前必须解决，可延后到门过之后单独批",
+      "status": "approved",
+      "executed": true,
+      "applied": {
+        "max_bytes": "268435456 → 8589934592（256MiB → 8GiB）",
+        "max_age": 0,
+        "storage": "file",
+        "discard": "old",
+        "live_msgs": 521,
+        "nats_restarted": false
+      },
+      "verify": "真机已验证（仅配置项）"
     }
   ],
   "serial_pairs": [
@@ -273,10 +292,11 @@
       ],
       "criteria": "open/read/stat/list 通过；租约过期后另一实例可接管且旧写者被拒（KV 比较并交换）；序号缺口会话进入损坏分支并返回固定错误码 SESSION_EVENTS_GAP，不静默跳过",
       "verify_cmd": "pnpm --filter @deepseek-ai/dsh-session-persistence-nats exec vitest run test/read-store.test.ts; 全包 test 绿; Select-String -Pattern 'SESSION_EVENTS_GAP' src/read-store.ts 命中",
-      "evidence_tier": "B",
+      "evidence_tier": "A",
       "on_fail": "租约语义需改传输层 → 本 issue 只读不改桥，提「传输层租约缺口」报批次头，禁顺手改 engine-bridge",
-      "status": "planned",
-      "notes": "不改 src/index.ts"
+      "status": "merged",
+      "notes": "PR #249 合入 61db7f7，CI 四绿；read-store 8 例 + 契约 11 + write-store 8，包内 27 例；真机门用流 DSH_SESSIONS_GATE + KV dsh_session_headers_gate（Pod engine-bridge-5556598fcf-d49dp，镜像 v23）：好会话 sess-i06-001 读回 n=3 seqs=[0,1,2] 摘要 05e47911e06c7dfd；list 两条；缺口 sess-i06-002 seqs=[0,2] 命中 SESSION_EVENTS_GAP；租约 X 认领、Y 活性期被拒、过期后 Y CAS 接管；live DSH_SESSIONS 521 / KV 585 前后不变，门用物料用完即删；不改 src/index.ts；seq/eventId 分层见 BD27",
+      "verify": "真机已验证"
     },
     {
       "id": "B32-I07",
@@ -556,7 +576,7 @@
     "P3（默认值执行）：v1 三项债务 D6/D7/D14 移出本批，D6/D7 落 B33-C04/C05，D14 作为纪律条款随批执行。",
     "P4（默认值执行）：会话分叉暂缓，落 B33-C02。",
     "R1–R4（需用户批准）：后端包进运行时镜像、启用现网身份面、动 dsh23 之外清单、删改现有 8 个权限词；未批准前一律不做。",
-    "R5（需用户批准）：调整现网 DSH_SESSIONS 的 max_bytes/max_age；可延后，但续接验收（I08/I16）前必须解决。",
+    "R5（已批准并执行）：DSH_SESSIONS max_bytes 256MiB→8GiB、max_age 仍 0、file、discard=old、msgs 521 未变、未重启 nats；上限调大不等于续接必然通过，TRIMMED 判据不放松。",
     "门与身份面的授权集中在 docs/reviews/B32-报批单.md，一次签掉；未批前门不跑、I04 不派。"
   ],
   "doc_debt": [
@@ -585,7 +605,9 @@
     "BD23 I09 引导的 member 角色暂未授予 session:rw/plugin:rw/mcp:rw 三枚新 rw 词（沿用日常 6 词）；三新词端点落点随 I10b/I13/I14a 承接。",
     "BD24 生命周期审计（约定 3）归后续 issue：I10a 的状态迁移/软删除未写审计事件；退役智能体的会话/凭据连带处置不在本条。",
     "BD25 I11 未做 archived 列表过滤与解除归档（unarchive）：当前 archived 为单向退役态；列表 ?status= 白名单仍只认 draft/published，archived 条目不出现在默认列表。",
-    "BD26 预设版本历史快照与「快照被篡改时发布/加载报错」归 I14b 发布门；I11 只做状态不可变，不固化清单快照、不做历史版本链。"
+    "BD26 预设版本历史快照与「快照被篡改时发布/加载报错」归 I14b 发布门；I11 只做状态不可变，不固化清单快照、不做历史版本链。",
+    "BD27 msgID 分层：`seq` 是存储内序（同一会话内从 0 起的连续位置，随批次落位变化）；`eventId` 是跨层幂等键（跟随外部事件标识）。二者不等价、不能互换。重发场景：ack 丢失后重发，同一 eventId 若因批次重排拿到不同 seq，`<sid>:seq:n` 换值 → JetStream 判不出同一条 → 真写重；I07 若绕开 I05 的 publish 通道自己按 eventId 发，又会形成两条写路径并存。处置：eventId 只在写侧透传——`NatsWriteTransport.publish` 增可选 `msgId` 入参，appender 传 `<sid>:<eventId>`，不传回落 `<sid>:seq:<n>`（归 I07 窗口；I05 单写手场景下 seq 去重不回滚）；seam `SessionEvent` 结构不动，动上游契约须另报。",
+    "BD28 事件流容量取值：E（R5）取 `max_bytes` 8GiB（8589934592）不取原单 20GiB，`max_age` 保持 0。磁盘依据：测试 VM 根盘 139G、可用约 37G，kubelet 驱逐线约 21G；20GiB 流上限会顶进驱逐余量。`max_age` 保持 0（不按时间不可逆删除），满额仍 `discard=old`。注意：上限调大不等于续接一定通过；`SESSION_EVENTS_TRIMMED`（首条 seq 与 header 登记首序号不一致）判据一条不放松。"
   ],
   "self_check": {
     "file_overlap_within_wave": "已逐波两两比对，无重叠；三组同文件串行对见 serial_pairs",
