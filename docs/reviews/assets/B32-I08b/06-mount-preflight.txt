@@ -1,0 +1,18 @@
+# 06 · I08b-2 装载前干跑：干净 Context 挂载（BD31 双实例判定）
+
+环境：Pod engine-bridge-559fdf884d-dx4gr（旧 Pod，ConfigMap 未改、rv 2474750）。
+脚本：/app-dsh-home/profiles/sdk/.probe/mount.js（容器内 node v24.23.0，NODE_PATH 空）。
+后端包：/app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence-nats（新 dist，22:38 安装）。
+
+输出（原文）：
+
+    cordis-same-instance: false
+    runtime-cordis | keys= NatsCasConflictError,NatsEventsTrimmedError,NatsJetStreamConnector,NatsReadHandle,NatsReadStore,NatsSessionPersistence,NatsTransport,NatsWriteHandle,NatsWriteStore,SESSION_EVENTS_GAP,SESSION_EVENTS_TRIMMED,apply,composeMsgId,createNatsTransport,mapStreamSeqToOffset,name
+    runtime-cordis | mountErr= null | service= present
+    profile-cordis | keys= NatsCasConflictError,...,name
+    profile-cordis | mountErr= null | service= present
+
+结论：
+1. 上一轮 `invalid plugin, expect function or object with an "apply" method, received object` 复测转 OK —— 插件面（name/Config/apply）生效。
+2. `cordis-same-instance: false` 证实 BD31：profile 侧与 runtime 侧确为两份 `@deepseek-ai/cordis@4.2.0-alpha.3` 物理副本。
+3. 但两份副本下挂载都不抛、`sessionPersistence` 服务都 `present` —— cordis 的插件判定是鸭子类型（有 apply 即认），`Service` 基类 identity 差异**没有**阻断装载；BD31 的软链备选本轮不需要启用。

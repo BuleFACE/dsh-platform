@@ -1,0 +1,92 @@
+B32-I05 真机写读验证 · 原始输出留痕（证据 tier A）
+=====================================================
+
+时间：2026-12-08 14:0x–14:16（CST, UTC+8）
+测试机：192.168.66.10（k3s，namespace dsh23）
+Pod：engine-bridge-5556598fcf-d49dp（容器 engine-bridge，Node v24.23.0）
+NATS：nats://nats:4222，nats-669958b754-2cn7z（10.42.0.182）
+探针：/tmp/probe-i05/probe.mjs（一次性，验证后 Pod /tmp 与宿主 /tmp 均已删除；脚本副本见本目录 probe-i05.mjs）
+门用物料：流 DSH_SESSIONS_GATE（subject dsh.gate.>，duplicate_window 120s）、KV dsh_session_headers_gate；验证完即删。
+live 物料（只读，未写一字节）：流 DSH_SESSIONS（dsh.session.>）、KV dsh_session_headers。
+
+前置磁盘
+--------
+命令：df -h /
+输出：/dev/sda2  139G  95G  37G  73% /  （可用 37G > 21G 驱逐线）
+
+1. baseline（只读，验证前 live 基线）
+------------------------------------
+命令：node /tmp/probe-i05/probe.mjs baseline
+输出：
+baseline LIVE_STREAM=DSH_SESSIONS messages=521 first_seq=1 subjects=dsh.session.>
+baseline LIVE_KV=dsh_session_headers stream=KV_dsh_session_headers messages=585
+
+2. setup（建门用流 + 门用 KV）
+------------------------------
+命令：node /tmp/probe-i05/probe.mjs setup
+输出：
+SETUP stream created DSH_SESSIONS_GATE
+SETUP kv ready dsh_session_headers_gate keys= undefined
+
+3. write（create header + append 三事件 + flush 落 header 水位）
+---------------------------------------------------------------
+命令：node /tmp/probe-i05/probe.mjs write sess-i05-001
+输出：
+WRITE acks= [{"seq":0,"streamSeq":1,"duplicate":false,"msgID":"sess-i05-001:seq:0"},{"seq":1,"streamSeq":2,"duplicate":false,"msgID":"sess-i05-001:seq:1"},{"seq":2,"streamSeq":3,"duplicate":false,"msgID":"sess-i05-001:seq:2"}]
+WRITE header kv.put ok eventCount=3 materialized=true
+
+判据对应：首事件逻辑 seq=0；三条逻辑 seq 0/1/2 连续；streamSeq 1/2/3；flush（header KV 落 eventCount=3、materialized=true）为持久屏障。
+
+4. readback-after-write（flush 后立即读回）
+-------------------------------------------
+命令：node /tmp/probe-i05/probe.mjs readback sess-i05-001
+输出：
+READBACK sid=sess-i05-001 n=3 seqs=[0,1,2] digest=1bd96edca0ad8ffc
+READBACK header= {"header":{"id":"sess-i05-001","version":1,"createdAt":1800000000000,"isSeeded":false},"inheritedEventCount":0,"eventCount":3,"materialized":true}
+
+5. dedup（同一 Msg-Id 重复发布三事件，幂等复 append）
+----------------------------------------------------
+命令：node /tmp/probe-i05/probe.mjs dedup sess-i05-001
+输出：
+DEDUP republish acks= [{"seq":0,"streamSeq":1,"duplicate":true},{"seq":1,"streamSeq":2,"duplicate":true},{"seq":2,"streamSeq":3,"duplicate":true}]
+
+判据对应：重复 Msg-Id 命中流去重窗口，duplicate=true，streamSeq 仍为 1/2/3，未分配新序号。
+
+6. readback-after-dedup（去重后再读回，消息数与摘要不变）
+---------------------------------------------------------
+命令：node /tmp/probe-i05/probe.mjs readback sess-i05-001
+输出：
+READBACK sid=sess-i05-001 n=3 seqs=[0,1,2] digest=1bd96edca0ad8ffc
+READBACK header= {"header":{"id":"sess-i05-001","version":1,"createdAt":1800000000000,"isSeeded":false},"inheritedEventCount":0,"eventCount":3,"materialized":true}
+
+判据对应：重复 append 不产生重复序号；读回仍 3 条，摘要 1bd96edca0ad8ffc 与去重前一致。
+
+7. cleanup（删门用流 + 门用 KV）
+-------------------------------
+命令：node /tmp/probe-i05/probe.mjs cleanup
+输出：
+CLEANUP_OK gate stream + kv removed
+
+8. postcheck（只读，验证后 live 复核）
+-------------------------------------
+命令：node /tmp/probe-i05/probe.mjs postcheck
+输出：
+postcheck LIVE_STREAM=DSH_SESSIONS messages=521 first_seq=1 subjects=dsh.session.>
+postcheck LIVE_KV=dsh_session_headers stream=KV_dsh_session_headers messages=585
+
+9. gate-list（门用物料已不在流清单）
+------------------------------------
+命令：node -e "import('nats').then(async ({connect})=>{... j.streams.list() ...})"
+输出：
+streams=DSH_SESSIONS,KV_dsh_session_headers,ORG_EVENTS
+
+收尾
+----
+- Pod 内 /tmp/probe-i05 目录已 rm -rf；宿主 /tmp/probe-i05.mjs 已 rm -f。
+- live DSH_SESSIONS 前后均 521 条、live KV 前后均 585 条，未被门用写入污染。
+- 未注入 DSH__IDENTITY__ES256_PRIVATEKEY；未跑 I09 引导接口；未改 DSH_SESSIONS limit；未新增 PVC/PV；未改 dsh-runtime.Dockerfile；未动 dsh23 之外清单。
+
+冲突结论
+--------
+JetStream 去重语义（Nats-Msg-Id duplicate window）与「同一事件标识重复 append 不产生重复序号」无冲突：
+重复发布返回 duplicate=true 且复用原 streamSeq，流内消息数不增。无 on_fail 事项上报。

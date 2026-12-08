@@ -1,0 +1,52 @@
+B32-I07 CI / 定向测试摘录（2026-12-08）
+==========================================
+
+PR #251 head commit: 4694a27ab604ee84b2e8e276de297f622b0880fe
+base: batch/32
+squash merge: 4f85ae881ce87e2cb04fabdaa6c90a24a2bb5bee
+
+CI checks（GitHub check-runs，Node 24）
+---------------------------------------
+runtime-deps : success
+lint         : success
+typecheck    : success  (pnpm -r run build, tsc)
+test         : success
+
+定向单测（本地 node22 复跑，结论以 CI Node24 闸门为准）
+-------------------------------------------------------
+命令：pnpm --filter @dsh/engine-bridge exec vitest run src/http-server.resume.test.ts
+
+RUN  v2.1.9 D:/DoubaoRepo/wt-b32-I10a/packages/engine-bridge
+ ✓ src/http-server.resume.test.ts (8 tests) 213ms
+
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+   Duration  145.26s
+
+回归（既有 http 测试不得变红）
+-----------------------------
+命令：vitest run src/http-auth.test.ts src/http-lifecycle.test.ts src/bind.http.test.ts
+
+ Test Files  3 passed (3)
+      Tests  19 passed (19)
+   - http-auth.test.ts
+   - http-lifecycle.test.ts (8 tests)
+   - bind.http.test.ts
+
+类型检查：tsc -p tsconfig.build.json --noEmit 退出 0（无诊断输出）。
+
+8 例覆盖
+--------
+- 省略 resume：响应键恰为 sessionId/cwd，无 resumed/eventCount（逐字一致）
+- resume=true：resumed=true、eventCount 为数字
+- resume="true"：字符串真值按 true
+- resume=false：不追加新字段
+- resume="false"：字符串假值按 false，不追加字段
+- resume=1（数字）：400 INVALID_RESUME
+- resume="yes"：400 INVALID_RESUME
+- 透传 runner.openSession({ resume:true })；eventCount 读回该会话已落事件条数（注入 2 条 → eventCount=2）
+
+备注
+----
+- 引擎级 resume 整链真机证据归 I08；本摘录不含真机原始输出，回执不写「真机已验证」。
+- BD27 msgId 透传拆 I07b（BD29），见回执第五节。

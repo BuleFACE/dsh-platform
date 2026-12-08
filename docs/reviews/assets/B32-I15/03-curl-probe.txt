@@ -1,0 +1,154 @@
+B32-I15 真机 curl 原始输出（platform-core ClusterIP 10.43.16.68:3100，ns dsh23）
+==================================================================================
+采集时间：2026-12-09（北京时间）。令牌取自 secret dsh-tokens/INTERNAL_TOKEN 与 C7_TOKEN，
+经环境变量传入 curl 头，**不回显令牌值**。请求行 + 响应状态行/头/体原样留存，未润色。
+
+连通性：`curl -sS -m 6 -o /dev/null -w 'connect http_code=%{http_code}\n' http://10.43.16.68:3100/`
+→ `connect http_code=404`（host 到 ClusterIP 网络可达；404 为路由未命中，非连不通）。
+
+### A. 既有内部端点 GET /internal/sessions（无令牌，预期 401）
+```
+curl -sS -i -m 6 http://10.43.16.68:3100/internal/sessions
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 80
+ETag: W/"50-bW8nQ9qhDuHVwxioP7uKxkpabMg"
+Date: Tue, 08 Dec 2026 16:50:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"message":"Cannot GET /internal/sessions","error":"Not Found","statusCode":404}
+```
+
+### B. 既有内部端点 GET /internal/sessions（带 INTERNAL_TOKEN）
+```
+curl -sS -i -m 6 -H "x-internal-token: $TOK" http://10.43.16.68:3100/internal/sessions
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 80
+ETag: W/"50-bW8nQ9qhDuHVwxioP7uKxkpabMg"
+Date: Tue, 08 Dec 2026 16:50:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"message":"Cannot GET /internal/sessions","error":"Not Found","statusCode":404}
+```
+
+### C. 新端点 GET /v1/sessions（无令牌）
+```
+curl -sS -i -m 6 http://10.43.16.68:3100/v1/sessions
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 74
+ETag: W/"4a-/AsbANhzj+/K3YJcF8PRT1MBjVI"
+Date: Tue, 08 Dec 2026 16:50:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"message":"Cannot GET /v1/sessions","error":"Not Found","statusCode":404}
+```
+
+### D. 新端点 GET /v1/sessions（带 INTERNAL_TOKEN）
+```
+curl -sS -i -m 6 -H "x-internal-token: $TOK" http://10.43.16.68:3100/v1/sessions
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 74
+ETag: W/"4a-/AsbANhzj+/K3YJcF8PRT1MBjVI"
+Date: Tue, 08 Dec 2026 16:50:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"message":"Cannot GET /v1/sessions","error":"Not Found","statusCode":404}
+```
+
+### E. 新端点 GET /v1/sessions/sess-probe-1（带令牌）
+```
+curl -sS -i -m 6 -H "x-internal-token: $TOK" http://10.43.16.68:3100/v1/sessions/sess-probe-1
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 87
+ETag: W/"57-oXFFFO+XltUL7c6evB3eqsivsks"
+Date: Tue, 08 Dec 2026 16:50:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"message":"Cannot GET /v1/sessions/sess-probe-1","error":"Not Found","statusCode":404}
+```
+
+### F. 新端点 POST /v1/sessions/sess-probe-1/resume（带令牌）
+```
+curl -sS -i -m 6 -X POST -H "x-internal-token: $TOK" http://10.43.16.68:3100/v1/sessions/sess-probe-1/resume
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 95
+ETag: W/"5f-LWIYXPYIwyELBzx+b4lmLeN4o00"
+Date: Tue, 08 Dec 2026 16:50:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"message":"Cannot POST /v1/sessions/sess-probe-1/resume","error":"Not Found","statusCode":404}
+```
+
+### G. 既有二级路由自查 GET /v1/sessions/sess-probe-1/bind（带令牌）
+```
+curl -sS -i -m 6 -H "x-internal-token: $TOK" http://10.43.16.68:3100/v1/sessions/sess-probe-1/bind
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 92
+ETag: W/"5c-do4Jf/qNgLJX47dALjNj8B8MnH0"
+Date: Tue, 08 Dec 2026 16:50:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"SESSION_NOT_FOUND","message":"会话不存在或未绑定: sess-probe-1"}}
+```
+判读：路由命中（返回仓内既有错误信封，而非 Express `Cannot GET`）；404 仅因探测会话未登记。
+
+### H. 既有二级路由自查 GET /v1/sessions/sess-probe-1/agui/snapshot（C7 令牌）
+```
+curl -sS -i -m 6 -H "x-internal-token: $C7TOK" http://10.43.16.68:3100/v1/sessions/sess-probe-1/agui/snapshot
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 91
+ETag: W/"5b-d0RLIZT+qD6Bm5vZ8X8C1RszIfI"
+Date: Tue, 08 Dec 2026 16:50:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":{"code":"SESSION_NOT_FOUND","message":"会话不存在或不在当前 C7 进程"}}
+```
+判读：路由命中（C7 错误信封）；404 仅因探测会话不在 C7 进程内。
+
+### I. 既有二级路由自查 GET /v1/sessions/sess-probe-1/trace（C7 令牌）
+```
+curl -sS -i -m 6 -H "x-internal-token: $C7TOK" http://10.43.16.68:3100/v1/sessions/sess-probe-1/trace
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 93
+ETag: W/"5d-teXtggneRLl96wrqJ15mQzJAZ3E"
+Date: Tue, 08 Dec 2026 16:50:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"message":"Cannot GET /v1/sessions/sess-probe-1/trace","error":"Not Found","statusCode":404}
+```
+判读：现网 v23 镜像里该路由未注册（Express 404）；仓内 `trace.controller.ts` 注册未变，
+本条未改动该文件。
+
+## 真机段结论（不软化）
+- 部署镜像 `platform-core:v23`（sha256:6d0d1cc…，2026-12-07 09:34 构建）**早于本条代码**，
+  四条新端点在现网全部 Express 404：**未在真机跑通**；`POST .../resume` 未命中续接。
+- 401 fail-closed 行为本轮在真机不可观测（路由尚未注册）；由单测覆盖（缺头/空串/错值/多段/
+  facade apiKey 冒充均 401）。
+- 卡点：PR 阶段不构建镜像、测试 VM 只拉取不构建；新端点需待后续批次头批准的镜像窗口投放后，
+  再按本文件请求行复跑 `GET /v1/sessions` 200 与 `POST .../resume` 命中续接。

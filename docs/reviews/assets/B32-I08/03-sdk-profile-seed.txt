@@ -1,0 +1,43 @@
+B32-I08 B 阶段 · sdk profile 物化（initContainer + ConfigMap 三件）验证（只读复核）
+日期：2026-12-08  ns dsh23  Pod engine-bridge-559fdf884d-njjq2（2/2 Running，0 重启）
+
+=== 清单改动（相对 I08a 入仓版） ===
+- 新增 ConfigMap `dsh-sdk-profile`（deploy/k8s/dsh23/sdk-profile-configmap.yaml），三件：
+  - package.json: {"name":"dsh-profile-sdk","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-sdk-app"]}}}
+  - cordis.yml: []
+  - cordis.patch.yml: []
+- Deployment initContainer `home-perm-seed`（root）追加：
+  mkdir -p /app-dsh-home/profiles/sdk && cp -f /sdk-src/{package.json,cordis.yml,cordis.patch.yml} /app-dsh-home/profiles/sdk/
+  （chown -R 1000:1000 覆盖 sdk 属主）；卷 `sdk-src`（configMap dsh-sdk-profile）只读挂 /sdk-src。
+- 主容器不挂 sdk-src；`b32-pkg` 仍嵌套挂 `/app-dsh-home/profiles/sdk/node_modules`（readOnly），三件与 node_modules 互不覆盖。
+- 主容器镜像 live 现状 `engine-bridge-test:b30-a7c5436`；initContainer 仍 `engine-bridge:v23`（仅跑 chown/cp）。
+
+=== 容器内 profiles/sdk/ 就位情况 ===
+total 24
+drwxr-xr-x 3 node node 4096 Dec  8 10:43 .
+drwxr-xr-x 4 node node 4096 Dec  8 10:43 ..
+-rw-r--r-- 1 node node    3 Dec  8 10:43 cordis.patch.yml
+-rw-r--r-- 1 node node    3 Dec  8 10:43 cordis.yml
+drwxrwxr-x 6 node node 4096 Dec  8 08:28 node_modules
+-rw-r--r-- 1 node node  143 Dec  8 10:43 package.json
+node_modules/: @deepseek-ai  nats  nkeys.js  tweetnacl  （嵌套挂载保留，未被三件覆盖）
+
+=== dsh CLI dump-config（只读，不发起 initialize） ===
+命令：node /app-runtime/dsh/lib/bin.js --profile sdk --dump-config  EXIT=0
+- bundle 叠加头部：
+  # == @deepseek-ai/dsh-base, patched by @deepseek-ai/dsh-sdk-app
+  # == @deepseek-ai/dsh-base
+  ...
+  - id: dsh-sdk-app  name: '@deepseek-ai/dsh-sdk-app'
+- 持久化后端仍为默认 jsonl（patch.yml 为空，未覆盖）：
+  - id: session-persistence-jsonl
+    name: '@deepseek-ai/dsh-session-persistence-jsonl'
+- 无 error / 无 MODULE_NOT_FOUND。
+
+=== 口径与边界 ===
+- dsh-base / dsh-sdk-app bundle 在 sdk profile 下可正常组合，sdk 目录合法，node(1000) 可读可写三件。
+- 后端包 `@deepseek-ai/dsh-session-persistence-nats` 仅在 profile node_modules 可 resolve（见 02 段）；
+  尚未注册进引擎加载链（默认 jsonl 后端未替换）。若要在 cordis.patch.yml 以同 id 覆盖 name 为 nats 后端，
+  write/read-store 顶部 require 的 `dsh-session-persistence`/`dsh-session` 两个 peer 跨挂载根解析不到（02 段实证），
+  该缺口处置仍待批次头口径；本轮不改 patch 注册行、不触发该加载链。
+- bridge 启动：listening … eventStore=nats，无 MODULE_NOT_FOUND。

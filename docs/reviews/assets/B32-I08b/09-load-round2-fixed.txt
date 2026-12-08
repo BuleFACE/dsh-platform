@@ -1,0 +1,15 @@
+# 09 · I08b-2 装载判据（第二轮：修 BD32 后复跑）
+
+改动：`NatsTransport.listHeaders()` 按 `header.` 前缀过滤（真实 connector 侧跳过外来键），并在 transport 层加记录形状兜底（`isHeaderRecordShape`）。单测 `transport.test.ts` 增一例：桶里混入 `event.<sid>.<base64>` 记录时只吐 1 条本后端 header。
+
+重编译并投放（宿主）：`tsc -p tsconfig.json` 零错误（tsc2.log 空）；`cp -a dist/. /home/raticat/b32-pkg/@deepseek-ai/dsh-session-persistence-nats/dist/`。
+
+复跑同一条启动命令（原文）：
+
+    {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"The "paths[0]" argument must be of type string. Received undefined"}}
+
+判读：
+- **`dsh: warning: 1 entry did not activate` 消失**，workspace 条目正常激活 —— 引擎侧对 sessionPersistence 的 `list()` 调用被本后端正确满足。
+- 剩下那条 initialize 报错属 SDK 宿主的既有边界（headless 不应答 initialize），与本后端无关，非本轮引入。
+- 装载判据三项：装载可见（dump-config + 调用栈）/ 无 `MODULE_NOT_FOUND` / 无 jsonl fallback —— 成立。
+- **旁证（DSH_SESSIONS messages 发一轮请求后增长）本轮未取到**：bridge 的 `/v1/sessions` 需内部令牌，现网 `DSH_INTERNAL_TOKEN` 取值与 `dsh-tokens` 里 INTERNAL_TOKEN 不一致（401 无效的内部令牌），走真实 turn 属 I08b-3 五段复跑范围，故本轮只报「CI 通过、真机装载已验、五段未复跑」。

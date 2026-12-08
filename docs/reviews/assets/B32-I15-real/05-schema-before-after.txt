@@ -1,0 +1,83 @@
+# 004_session_registry 迁移 · 前后 schema 对比（PG dsh / dsh@postgres-0）
+# 迁移执行方式：新 platform-core 容器内 `node dist/session/migrate.js`
+#   （DSH__SESSION__PG__URL 走既有 secret dsh-pg；脚本幂等，ADD COLUMN IF NOT EXISTS）
+# 权威 DDL：packages/platform-core/src/session/migrations/004_session_registry.up.sql（与 schema.ts 同步）
+# 回滚：004_session_registry.down.sql（DROP COLUMN IF EXISTS last_seq / preset_version）
+
+## 执行前 \d session_binding
+                           Table "public.session_binding"
+     Column     |           Type           | Collation | Nullable |     Default
+----------------+--------------------------+-----------+----------+------------------
+ session_id     | text                     |           | not null |
+ org_id         | text                     |           | not null |
+ user_id        | text                     |           | not null |
+ state          | text                     |           | not null | 'creating'::text
+ source_version | bigint                   |           | not null | 1
+ projected_at   | timestamp with time zone |           |          |
+ created_at     | timestamp with time zone |           | not null | now()
+ updated_at     | timestamp with time zone |           | not null | now()
+ principal_type | text                     |           | not null | 'user'::text
+ principal_id   | text                     |           | not null | ''::text
+ executor_id    | text                     |           | not null | 'local'::text
+ home_id        | text                     |           | not null | 'legacy'::text
+Indexes:
+    "session_binding_pkey" PRIMARY KEY, btree (session_id)
+    "idx_session_binding_org_user" btree (org_id, user_id)
+    "idx_session_binding_principal" btree (principal_type, principal_id, executor_id)
+    "idx_session_binding_state" btree (state)
+Check constraints:
+    "chk_session_binding_principal_id_nonempty" CHECK (principal_id <> ''::text)
+    "chk_session_binding_principal_type" CHECK (principal_type = ANY (ARRAY['user','agent','service','system']::text[]))
+    "chk_session_id_single_token" CHECK (session_id !~ '[[:space:].*>]'::text)
+    "session_binding_org_id_check" CHECK (org_id <> ''::text)
+    "session_binding_source_version_check" CHECK (source_version >= 1)
+    "session_binding_state_check" CHECK (state = ANY (ARRAY['creating','active','suspended','terminated','expired']::text[]))
+    "session_binding_user_id_check" CHECK (user_id <> ''::text)
+Triggers:
+    trg_session_binding_fill_principal BEFORE INSERT OR UPDATE ON session_binding FOR EACH ROW EXECUTE FUNCTION session_binding_fill_principal()
+# 执行前：无 last_seq、无 preset_version 列。
+
+## 迁移脚本输出
+session_binding 迁移完成（表 + 索引 + 状态机/单 token CHECK，幂等）
+org_membership 迁移完成（复合主键 + role CHECK + 索引，幂等）
+
+## 执行后 \d session_binding
+                           Table "public.session_binding"
+     Column     |           Type           | Collation | Nullable |     Default
+----------------+--------------------------+-----------+----------+------------------
+ session_id     | text                     |           | not null |
+ org_id         | text                     |           | not null |
+ user_id        | text                     |           | not null |
+ state          | text                     |           | not null | 'creating'::text
+ source_version | bigint                   |           | not null | 1
+ projected_at   | timestamp with time zone |           |          |
+ created_at     | timestamp with time zone |           | not null | now()
+ updated_at     | timestamp with time zone |           | not null | now()
+ principal_type | text                     |           | not null | 'user'::text
+ principal_id   | text                     |           | not null | ''::text
+ executor_id    | text                     |           | not null | 'local'::text
+ home_id        | text                     |           | not null | 'legacy'::text
+ last_seq       | bigint                   |           | not null | 0
+ preset_version | integer                  |           |          |
+Indexes:（同执行前，未增减）
+Check constraints:
+    "chk_session_binding_principal_id_nonempty" ...
+    "chk_session_binding_principal_type" ...
+    "chk_session_id_single_token" ...
+    "session_binding_last_seq_check" CHECK (last_seq >= 0)        -- 新增
+    "session_binding_org_id_check" ...
+    "session_binding_source_version_check" ...
+    "session_binding_state_check" ...
+    "session_binding_user_id_check" ...
+Triggers:（同执行前）
+
+## 列差异（仅增量，未 drop/rename 既有列）
++ last_seq        BIGINT  NOT NULL DEFAULT 0  CHECK (last_seq >= 0)
++ preset_version  INTEGER
++ CHECK 约束：session_binding_last_seq_check (last_seq >= 0)
+# 既有 12 列、索引、触发器、其余 CHECK 均保持不变。
+
+## ②续接后样例行状态
+ session_id  | state  | last_seq | preset_version
+-------------+--------+----------+----------------
+ s-tp46lb17  | active | 0        |

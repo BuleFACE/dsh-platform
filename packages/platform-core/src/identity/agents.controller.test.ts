@@ -26,7 +26,7 @@ import {
   staticAgentTokenAuth,
   toAgentView,
 } from './agents.controller.js';
-import { IdentityConflictError, type AgentIdentity } from './identity.repository.js';
+import { IdentityConflictError, type AgentIdentity, type AgentStatus } from './identity.repository.js';
 
 const TOKEN = 'v1-agent-token';
 const ORG = 'org-a';
@@ -41,6 +41,7 @@ function agent(over: Partial<AgentIdentity> = {}): AgentIdentity {
     status: 'active',
     presetId: null,
     createdAt: CREATED.toString(),
+    retiredAt: null,
     ...over,
   };
 }
@@ -50,6 +51,7 @@ function makeController(
     agent?: AgentIdentity;
     agents?: AgentIdentity[];
     onCreate?: (input: unknown) => AgentIdentity;
+    onSetStatus?: (agentId: string, status: AgentStatus) => AgentIdentity;
     scopes?: string[];
     orgId?: string | null;
     token?: string;
@@ -86,6 +88,11 @@ function makeController(
       async getAgent(agentId) {
         calls.push(`get:${agentId}`);
         return options.agent === undefined ? null : options.agent;
+      },
+      async setAgentStatus(agentId, status) {
+        calls.push(`setStatus:${agentId}:${status}`);
+        if (options.onSetStatus) return options.onSetStatus(agentId, status);
+        return { ...(options.agent ?? agent()), status };
       },
     },
     presetExists: options.presetExists ?? (async () => true),
@@ -390,6 +397,126 @@ describe('AgentController · GET /v1/agents/:id（I16）', () => {
   });
 });
 
+describe('AgentController · PATCH /v1/agents/:id（B32-I10a 状态迁移）', () => {
+  it('active → suspended 200；仓储收到 setAgentStatus(…, suspended)', async () => {
+    const { controller, calls } = makeController({ agent: agent({ status: 'active' }) });
+    const res = await controller.handleHttp(
+      req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: JSON.stringify({ status: 'suspended' }) }),
+    );
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body).status).toBe('suspended');
+    expect(calls).toContain('setStatus:agt_01J9:suspended');
+  });
+
+  it('active → retired 200（软删除走退役终态）', async () => {
+    const { controller, calls } = makeController({ agent: agent({ status: 'active' }) });
+    const res = await controller.handleHttp(
+      req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: JSON.stringify({ status: 'retired' }) }),
+    );
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body).status).toBe('retired');
+    expect(calls).toContain('setStatus:agt_01J9:retired');
+  });
+
+  it('suspended → active 合法回切 200', async () => {
+    const { controller } = makeController({ agent: agent({ status: 'suspended' }) });
+    const res = await controller.handleHttp(
+      req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: JSON.stringify({ status: 'active' }) }),
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it('retired 终态：复活 / 再退役都 409 AGENT_STATUS_TRANSITION_INVALID', async () => {
+    const retired = makeController({ agent: agent({ status: 'retired' }) });
+    const revive = await retired.controller.handleHttp(
+      req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: JSON.stringify({ status: 'active' }) }),
+    );
+    expect(revive.status).toBe(409);
+    expect(JSON.parse(revive.body).error.code).toBe('AGENT_STATUS_TRANSITION_INVALID');
+    const again = await retired.controller.handleHttp(
+      req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: JSON.stringify({ status: 'retired' }) }),
+    );
+    expect(again.status).toBe(409);
+  });
+
+  it('active → active 不是合法迁移 409；details 带 from/to', async () => {
+    const { controller } = makeController({ agent: agent({ status: 'active' }) });
+    const res = await controller.handleHttp(
+      req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: JSON.stringify({ status: 'active' }) }),
+    );
+    expect(res.status).toBe(409);
+    const err = JSON.parse(res.body).error;
+    expect(err.code).toBe('AGENT_STATUS_TRANSITION_INVALID');
+    expect(err.details).toEqual({ from: 'active', to: 'active' });
+  });
+
+  it('status 非三态 / body 非法 → 400 INVALID_ARGUMENT', async () => {
+    const { controller } = makeController({ agent: agent({ status: 'active' }) });
+    const bad = await controller.handleHttp(
+      req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: JSON.stringify({ status: 'deleted' }) }),
+    );
+    expect(bad.status).toBe(400);
+    expect(JSON.parse(bad.body).error.details.field).toBe('status');
+    const empty = await controller.handleHttp(req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: '' }));
+    expect(empty.status).toBe(400);
+  });
+
+  it('不存在 404；跨 org 403；缺 scope 403', async () => {
+    const missing = makeController({ agent: null });
+    expect(
+      (
+        await missing.controller.handleHttp(
+          req({ method: 'PATCH', path: '/v1/agents/agt_missing', body: JSON.stringify({ status: 'suspended' }) }),
+        )
+      ).status,
+    ).toBe(404);
+    const cross = makeController({ agent: agent({ orgId: 'org-b' }) });
+    expect(
+      (
+        await cross.controller.handleHttp(
+          req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: JSON.stringify({ status: 'suspended' }) }),
+        )
+      ).status,
+    ).toBe(403);
+    const readOnly = makeController({ scopes: ['agent:read'] });
+    expect(
+      (
+        await readOnly.controller.handleHttp(
+          req({ method: 'PATCH', path: '/v1/agents/agt_01J9', body: JSON.stringify({ status: 'suspended' }) }),
+        )
+      ).status,
+    ).toBe(403);
+  });
+});
+
+describe('AgentController · DELETE /v1/agents/:id（B32-I10a 软删除）', () => {
+  it('active → retired 200，仓储置退役', async () => {
+    const { controller, calls } = makeController({ agent: agent({ status: 'active' }) });
+    const res = await controller.handleHttp(req({ method: 'DELETE', path: '/v1/agents/agt_01J9' }));
+    expect(res.status).toBe(200);
+    expect(JSON.parse(res.body).status).toBe('retired');
+    expect(calls).toContain('setStatus:agt_01J9:retired');
+  });
+
+  it('已退役再 DELETE 409（终态，不做幂等 200）', async () => {
+    const retired = makeController({ agent: agent({ status: 'retired' }) });
+    const res = await retired.controller.handleHttp(req({ method: 'DELETE', path: '/v1/agents/agt_01J9' }));
+    expect(res.status).toBe(409);
+    expect(JSON.parse(res.body).error.code).toBe('AGENT_STATUS_TRANSITION_INVALID');
+  });
+
+  it('不存在 404；跨 org 403', async () => {
+    const missing = makeController({ agent: null });
+    expect(
+      (await missing.controller.handleHttp(req({ method: 'DELETE', path: '/v1/agents/agt_missing' }))).status,
+    ).toBe(404);
+    const cross = makeController({ agent: agent({ orgId: 'org-b' }) });
+    expect(
+      (await cross.controller.handleHttp(req({ method: 'DELETE', path: '/v1/agents/agt_01J9' }))).status,
+    ).toBe(403);
+  });
+});
+
 describe('createAgentNodeHandler（真 HTTP 一把）', () => {
   it('POST 建 → GET 列表', async () => {
     const { controller } = makeController({ agents: [agent()] });
@@ -413,8 +540,8 @@ describe('createAgentNodeHandler（真 HTTP 一把）', () => {
   });
 });
 
-describe('I16fix · scope 词表闸门（8 词铁律）', () => {
-  it('8 词定稿逐字一致', () => {
+describe('I16fix · scope 词表闸门（词表铁律）', () => {
+  it('基础 8 词逐字保留，B32-I09 增补 session:rw/plugin:rw/mcp:rw', () => {
     expect([...AGENT_SCOPE_VOCABULARY]).toEqual([
       'org:read',
       'org:write',
@@ -424,13 +551,24 @@ describe('I16fix · scope 词表闸门（8 词铁律）', () => {
       'event:write',
       'session:read',
       'ticker:fire',
+      'session:rw',
+      'plugin:rw',
+      'mcp:rw',
     ]);
   });
 
-  it('/v1/agents 只认 agent:rw，且落在 8 词内', () => {
+  it('/v1/agents 只认 agent:rw，且落在词表内', () => {
     expect(AGENT_SCOPE).toBe('agent:rw');
     expect([...AGENT_SCOPE_VOCABULARY]).toContain(AGENT_SCOPE);
     expect(() => assertAgentScopeInVocabulary()).not.toThrow();
+  });
+
+  it('B32-I09 三新词在词表内；未登记词仍被闸门拒', () => {
+    for (const word of ['session:rw', 'plugin:rw', 'mcp:rw']) {
+      expect(AGENT_SCOPE_VOCABULARY).toContain(word);
+    }
+    expect(AGENT_SCOPE_VOCABULARY).not.toContain('agent:read');
+    expect(AGENT_SCOPE_VOCABULARY).not.toContain('agent:write');
   });
 
   it('只带词表外的 agent:read / agent:write → 403（第 9、第 10 个词不再生效）', async () => {

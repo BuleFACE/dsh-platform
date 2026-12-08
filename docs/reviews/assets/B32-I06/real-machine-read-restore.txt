@@ -1,0 +1,82 @@
+B32-I06 真机段原始输出：读路径与恢复（门用流，一次性；用完即删，不碰 live）
+==========================================================================
+
+时间：2026-12-08 15:06–15:12 CST（07:06–07:12Z）
+测试机：192.168.66.10，k3s ns dsh23
+Pod：engine-bridge-5556598fcf-d49dp（容器 engine-bridge，Node v24.23.0，nats 客户端取自 /app/node_modules）
+镜像：crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
+连接：ssh -i C:/Users/MR/.dsh-secrets/id_ed25519_dsh -o BatchMode=yes raticat@192.168.66.10
+探针：/tmp/probe-i06/probe.mjs（副本见本目录 probe-i06.mjs）；模式 baseline|setup|seed|read-good|read-gap|lease|list|cleanup|postcheck
+
+前置磁盘复核
+------------
+$ df -h / | tail -1
+/dev/sda2       139G   95G   37G   73% /
+
+基线复核（只读，live 计数留痕）
+------------------------------
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- node /tmp/probe-i06/probe.mjs baseline
+baseline LIVE_STREAM=DSH_SESSIONS messages=521 first_seq=1 subjects=dsh.session.>
+baseline LIVE_KV=dsh_session_headers stream=KV_dsh_session_headers messages=585
+
+建门（独立流 + 独立 KV，不写 live）
+-----------------------------------
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- node /tmp/probe-i06/probe.mjs setup
+SETUP stream created DSH_SESSIONS_GATE
+SETUP kv ready dsh_session_headers_gate
+
+种子（好会话 seq 0/1/2；缺口会话 seq 0、2）
+------------------------------------------
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- node /tmp/probe-i06/probe.mjs seed
+SEED good=3 events gap=2 events(seq 0,2) headers put
+
+read-good（新连接仅凭 sessionId 从流 + header KV 读回，等价清 home 后续接的后端级恢复）
+-------------------------------------------------------------------------------------
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- node /tmp/probe-i06/probe.mjs read-good
+READBACK sid=sess-i06-001 n=3 seqs=[0,1,2] contiguous=true digest=05e47911e06c7dfd
+READBACK header revision=1 eventCount=3 materialized=true
+
+list（列出全部已存会话快照）
+---------------------------
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- node /tmp/probe-i06/probe.mjs list
+LIST gate KV keys=[sess-i06-001,sess-i06-002] count=2
+
+read-gap（序号缺口进入损坏分支，固定错误码 SESSION_EVENTS_GAP，不静默跳过）
+--------------------------------------------------------------------------
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- node /tmp/probe-i06/probe.mjs read-gap
+GAP_DETECTED sid=sess-i06-002 seqs=[0,2] expected=1 got=2 code=SESSION_EVENTS_GAP
+
+lease（租约 CAS：实例 X 认领；活性期实例 Y 被拒；过期后 Y CAS 接管）
+-------------------------------------------------------------------
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- node /tmp/probe-i06/probe.mjs lease
+LEASE claim X owner=instance-X revision=3 leaseExpiresAt=1796711890278
+LEASE reject Y active owner=instance-X revision=3 -> SessionAlreadyOwnedError
+LEASE expired revision=4 leaseExpiresAt=1796711830277
+LEASE takeover Y owner=instance-Y revision=5 leaseExpiresAt=1796711890278
+
+postcheck（只读复核 live 计数未变）
+---------------------------------
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- node /tmp/probe-i06/probe.mjs postcheck
+postcheck LIVE_STREAM=DSH_SESSIONS messages=521 first_seq=1 subjects=dsh.session.>
+postcheck LIVE_KV=dsh_session_headers stream=KV_dsh_session_headers messages=585
+
+清理（门用流 + 门用 KV 删除；探针目录与宿主 stub 删除）
+------------------------------------------------------
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- node /tmp/probe-i06/probe.mjs cleanup
+CLEANUP_OK gate stream + kv removed
+$ kubectl -n dsh23 exec <pod> -c engine-bridge -- rm -rf /tmp/probe-i06
+$ rm -f /tmp/probe-i06.mjs
+
+清理后流清单复核
+---------------
+streams_after=DSH_SESSIONS,KV_dsh_session_headers,ORG_EVENTS
+宿主 /tmp/probe-i06.mjs：ls: 无法访问，没有那个文件或目录
+
+附注：首轮 list 探针漏写 await kv.keys()（返回 Promise 被当可迭代对象），报
+"kv.keys(...) is not a function or its return value is not async iterable"；
+修探针后重跑通过（上面 LIST 行为修正后输出）。该缺陷仅在一次性探针内，
+不涉及包内产品代码（包内 listHeaders 走传输端口，测试用内存假实现，见 CI 用例）。
+
+隔离结论：live DSH_SESSIONS 前后 521 条、live KV 前后 585 条；门用流/KV 与
+/tmp stub 已全部清除，流清单仅剩三张 live 流。本段为门用流后端级读路径实证；
+引擎级 resume 整链归 I07/I15，不在本条。

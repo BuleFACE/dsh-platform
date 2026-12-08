@@ -1,0 +1,38 @@
+B32-I08 五段 · 段2：delete pod → 重建后 Pod 列表 + 镜像 tag + 三件重新 seed
+日期：2026-12-08  ns dsh23
+
+=== delete 前 Pod ===
+NAME                             READY   STATUS    RESTARTS   AGE   IP            NODE
+engine-bridge-559fdf884d-njjq2   2/2     Running   0          7m5s  10.42.0.185   raticat
+
+=== 操作 ===
+kubectl -n dsh23 delete pod -l app=engine-bridge
+pod "engine-bridge-559fdf884d-njjq2" deleted from dsh23 namespace
+kubectl -n dsh23 rollout status deploy/engine-bridge --timeout=240s
+deployment "engine-bridge" successfully rolled out
+
+=== delete 后 Pod ===
+NAME                             READY   STATUS    RESTARTS   AGE   IP            NODE
+engine-bridge-559fdf884d-dx4gr   2/2     Running   0          31s   10.42.0.186   raticat
+
+=== 镜像 tag（deploy engine-bridge） ===
+engine-bridge    dsh-agent/engine-bridge-test:b30-a7c5436   (主容器)
+ark-shim          node:24-bookworm-slim
+home-perm-seed    dsh-agent/engine-bridge:v23
+
+=== 新 Pod sdk profile（initContainer 重新 seed，emptyDir 重建后三件落回） ===
+/app-dsh-home/profiles/sdk/
+  cordis.patch.yml        node node
+  cordis.yml              node node
+  package.json           node node
+  node_modules/           @deepseek-ai  nats  nkeys.js  tweetnacl
+
+=== 启动日志 ===
+[bridge] engine-bridge listening on 0.0.0.0:8100 dsh=0.2.3-alpha.3 eventStore=nats auth=token
+未配置 echo 凭据（DSH_ECHO_CREDENTIAL），跳过重放（lite 边界，不阻断启动）
+[bridge] 预设源未接线（platform-url）；带预设会话将以 PRESET_NOT_FOUND 收尾，不静默跑无预设
+
+=== healthz（新 Pod 内 127.0.0.1:8100） ===
+{"ok":true,"engine":"dsh","version":"0.2.3-alpha.3"}
+
+说明：ReplicaSet 559fdf884d 不变，Pod 因 emptyDir 重建；DSH_HOME 与 /workspace 为 emptyDir，磁盘会话不随 Pod 迁移，跨 Pod 恢复依赖 NATS stream + KV header。

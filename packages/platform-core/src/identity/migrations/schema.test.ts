@@ -11,6 +11,8 @@ import {
   AGENT_ID_PREFIX,
   AGENT_PRESET_BINDING_DDL,
   AGENT_PRESET_BINDING_DDL_DOWN,
+  AGENT_RETIREMENT_DDL,
+  AGENT_RETIREMENT_DDL_DOWN,
   CREDENTIAL_ID_PREFIX,
   IDENTITY_DDL,
   IDENTITY_DDL_DOWN,
@@ -110,8 +112,8 @@ describe('取值校验与前缀', () => {
 });
 
 describe('迁移清单', () => {
-  it('001 目标态 + 002 绑定增量 + 003 管家业务键三条，up/down 均指向常量', () => {
-    expect(IDENTITY_MIGRATIONS).toHaveLength(3);
+  it('001 目标态 + 002 绑定增量 + 003 管家业务键 + 004 退役时间四条，up/down 均指向常量', () => {
+    expect(IDENTITY_MIGRATIONS).toHaveLength(4);
     expect(IDENTITY_MIGRATIONS[0].id).toBe('001_identity');
     expect(IDENTITY_MIGRATIONS[0].up).toBe(IDENTITY_DDL);
     expect(IDENTITY_MIGRATIONS[0].down).toBe(IDENTITY_DDL_DOWN);
@@ -121,6 +123,9 @@ describe('迁移清单', () => {
     expect(IDENTITY_MIGRATIONS[2].id).toBe('003_butler_agent_key');
     expect(IDENTITY_MIGRATIONS[2].up).toBe(AGENT_BUTLER_KEY_DDL);
     expect(IDENTITY_MIGRATIONS[2].down).toBe(AGENT_BUTLER_KEY_DDL_DOWN);
+    expect(IDENTITY_MIGRATIONS[3].id).toBe('004_agent_retired_at');
+    expect(IDENTITY_MIGRATIONS[3].up).toBe(AGENT_RETIREMENT_DDL);
+    expect(IDENTITY_MIGRATIONS[3].down).toBe(AGENT_RETIREMENT_DDL_DOWN);
   });
 
   it('002 增量 .sql 与常量逐字一致（仅归一化行尾/末尾空白）', () => {
@@ -131,6 +136,11 @@ describe('迁移清单', () => {
   it('003 增量 .sql 与常量逐字一致（仅归一化行尾/末尾空白）', () => {
     expect(normalize(AGENT_BUTLER_KEY_DDL)).toBe(normalize(readSql('003_butler_agent_key.up.sql')));
     expect(normalize(AGENT_BUTLER_KEY_DDL_DOWN)).toBe(normalize(readSql('003_butler_agent_key.down.sql')));
+  });
+
+  it('004 增量 .sql 与常量逐字一致（仅归一化行尾/末尾空白）', () => {
+    expect(normalize(AGENT_RETIREMENT_DDL)).toBe(normalize(readSql('004_agent_retired_at.up.sql')));
+    expect(normalize(AGENT_RETIREMENT_DDL_DOWN)).toBe(normalize(readSql('004_agent_retired_at.down.sql')));
   });
 });
 

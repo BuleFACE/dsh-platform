@@ -1,0 +1,110 @@
+B32-I15 真机环境自查（VM 192.168.66.10 / k3s / ns dsh23）
+==========================================================
+采集时间：2026-12-09（北京时间）；脚本经 vmsh.py --sudo 在 root shell 执行。
+
+## 1. 根盘余量（动手前先 df -h /；根盘约 139G，可用 <15% 会触发驱逐）
+
+文件系统        大小  已用  可用 已用% 挂载点
+/dev/sda2       139G   95G   37G   73% /
+
+结论：余 37G，未在 VM 上建镜像/大批量拷贝；本轮只做只读查询与 curl。
+
+## 2. Pod 清单（dsh23）
+
+NAME                             READY   STATUS      RESTARTS         AGE     IP            NODE
+engine-bridge-847f794c8-kcxmp    2/2     Running     0                24m     10.42.0.225   raticat
+mongo-6b95c85fcc-8knn9           1/1     Running     4 (5h24m ago)    6d17h   10.42.0.191   raticat
+mongo-db9bcbc49-49zh2            0/1     Completed   0                7d1h    <none>        raticat
+mongo-db9bcbc49-d4wgh            0/1     Completed   0                6d23h   <none>        raticat
+nats-669958b754-2cn7z            1/1     Running     1 (5h24m ago)    18h     10.42.0.197   raticat
+platform-core-67965ffd7d-t27zc   1/1     Running     1 (5h24m ago)    31h     10.42.0.217   raticat
+portal-68bf7755d9-gd77j          1/1     Running     12 (5h20m ago)   5d      10.42.0.195   raticat
+postgres-0                       1/1     Running     3 (5h24m ago)    4d17h   10.42.0.198   raticat
+
+- platform-core Pod（自查，未假设）：`platform-core-67965ffd7d-t27zc`，1/1 Running。
+- engine-bridge Pod：`engine-bridge-847f794c8-kcxmp`，2/2、0 重启（与批次头给定一致）。
+
+## 3. Service 清单（dsh23）
+
+NAME                TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE     SELECTOR
+engine-bridge       ClusterIP   10.43.79.135    <none>        8100/TCP         6d18h   app=engine-bridge
+mongo               ClusterIP   10.43.209.93    <none>        27017/TCP        7d1h    app=mongo
+nats                ClusterIP   10.43.141.160   <none>        4222/TCP         7d1h    app=nats
+platform-core       ClusterIP   10.43.16.68     <none>        3100/TCP         7d1h    app=platform-core
+portal              NodePort    10.43.65.28     <none>        3080:30180/TCP   7d      app=portal
+postgres            ClusterIP   10.43.109.102   <none>        5432/TCP         4d17h   dsh/app=postgres
+postgres-headless   ClusterIP   None            <none>        5432/TCP         4d17h   dsh/app=postgres
+
+## 4. platform-core 部署实况
+
+- 部署镜像：`crpi-.../dsh-agent/platform-core:v23`
+- 镜像 ID（status.containerStatuses[0].imageID）：
+  `platform-core@sha256:6d0d1cccccc4f947d5863d6bfb9611e11e5b2d81360ffc831820f0def1b16b6d`
+- 容器启动时间：2026-12-07T09:34:24Z；ready=true。
+- DSH_ENV=local；DSH__ENGINE__ADAPTER=dsh-bridge；DSH__SERVER__PORT=3100。
+- 容器根目录 `/app`：含 `Dockerfile / dist / ensure-nats-stream.mjs / node_modules / package.json / src / tsconfig*.json`。
+
+### 环境变量名（值已脱敏，不打印；只标来源）
+
+DSH__ARCHIVE__INTERNALTOKEN   = secretKeyRef（dsh-tokens/INTERNAL_TOKEN）
+DSH__AUDIT__ADMINTOKEN
+DSH__AUTH__MAXTOKENAGESECONDS
+DSH__AUTH__PORTALJWTSECRET
+DSH__C7__ENABLED
+DSH__C7__INTERNAL_TOKEN       = secretKeyRef（dsh-tokens/C7_TOKEN）
+DSH__C7__NATS__URL
+DSH__C7__ORGID
+DSH__ENGINE__ADAPTER
+DSH__ENGINE__BASEURL
+DSH_ENV
+DSH__FACADE__APIKEY
+DSH__FACADE__TOOLCALLMODE
+DSH__SERVER__PORT
+DSH__SESSION__PG__POOLMAX
+DSH__SESSION__PG__URL          = secretKeyRef（dsh-tokens 内会话 PG 连接串）
+DSH__STORAGE__MONGO__URI
+
+### secret `dsh-tokens` 键
+
+keys: ['ADMIN_TOKEN', 'C7_TOKEN', 'INTERNAL_TOKEN']
+
+## 5. 现网 `session_binding` 表结构（postgres-0 psql `\d session_binding`）
+
+                           Table "public.session_binding"
+     Column     |           Type           | Collation | Nullable |     Default
+----------------+--------------------------+-----------+----------+------------------
+ session_id     | text                     |           | not null |
+ org_id         | text                     |           | not null |
+ user_id        | text                     |           | not null |
+ state          | text                     |           | not null | 'creating'::text
+ source_version | bigint                   |           | not null | 1
+ projected_at   | timestamp with time zone |           |          |
+ created_at     | timestamp with time zone |           | not null | now()
+ updated_at     | timestamp with time zone |           | not null | now()
+ principal_type | text                     |           | not null | 'user'::text
+ principal_id   | text                     |           | not null | ''::text
+ executor_id    | text                     |           | not null | 'local'::text
+ home_id        | text                     |           | not null | 'legacy'::text
+
+Indexes:
+    "session_binding_pkey" PRIMARY KEY, btree (session_id)
+    "idx_session_binding_org_user" btree (org_id, user_id)
+    "idx_session_binding_principal" btree (principal_type, principal_id, executor_id)
+    "idx_session_binding_state" btree (state)
+
+Check constraints:
+    "chk_session_binding_principal_id_nonempty" CHECK (principal_id <> ''::text)
+    "chk_session_binding_principal_type" CHECK (principal_type = ANY (ARRAY['user'::text, 'agent'::text, 'service'::text, 'system'::text]))
+    "chk_session_id_single_token" CHECK (session_id !~ '[[:space:].*>]'::text)
+    "session_binding_org_id_check" CHECK (org_id <> ''::text)
+    "session_binding_source_version_check" CHECK (source_version >= 1)
+    "session_binding_state_check" CHECK (state = ANY (ARRAY['creating'::text, 'active'::text, 'suspended'::text, 'terminated'::text, 'expired'::text]))
+    "session_binding_user_id_check" CHECK (user_id <> ''::text)
+
+Triggers:
+    trg_session_binding_fill_principal BEFORE INSERT OR UPDATE ON session_binding FOR EACH ROW EXECUTE FUNCTION session_binding_fill_principal()
+
+要点：
+- 现网库**尚无** `last_seq`、`preset_version` 两列；004 迁移**未在该库上实际执行**
+  （部署镜像是 v23，早于本条代码；PR 阶段不构建镜像，本轮也未手工 ALTER 该库）。
+- `state` 列与五值 CHECK 原样在表，本条增量不重建、不改它的 CHECK。

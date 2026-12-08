@@ -98,6 +98,30 @@ DROP INDEX IF EXISTS idx_session_binding_principal;
 DROP FUNCTION IF EXISTS session_binding_fill_principal();
 `;
 
+/**
+ * 004（B32-I15）增量：会话登记台账增列——末序号 `last_seq`、预设版本 `preset_version`。
+ * 与 004_session_registry.up.sql 逐字一致。只做增量 `ADD COLUMN IF NOT EXISTS`：
+ * 不动既有列、不改既有 DDL、不 drop/rename；`state` 列 001 已有五值 CHECK，本条不重建。
+ */
+export const SESSION_REGISTRY_DDL = `
+ALTER TABLE session_binding
+  ADD COLUMN IF NOT EXISTS last_seq       BIGINT      NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
+  ADD COLUMN IF NOT EXISTS preset_version INTEGER;
+`;
+
+/** 004 回滚：与 004_session_registry.down.sql 逐字一致（表不存在时空转）。 */
+export const SESSION_REGISTRY_DDL_DOWN = `
+DO $$
+BEGIN
+  IF to_regclass('session_binding') IS NULL THEN
+    RETURN;
+  END IF;
+  ALTER TABLE session_binding
+    DROP COLUMN IF EXISTS last_seq,
+    DROP COLUMN IF EXISTS preset_version;
+END $$;
+`;
+
 /** 目标态：001 建表 + 003 增量折叠（concat 保证与增量常量永不漂移）。 */
 export const SESSION_BINDING_DDL = `
 CREATE TABLE IF NOT EXISTS session_binding (
@@ -114,7 +138,7 @@ CREATE TABLE IF NOT EXISTS session_binding (
 );
 CREATE INDEX IF NOT EXISTS idx_session_binding_org_user ON session_binding (org_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_session_binding_state    ON session_binding (state);
-` + SESSION_BINDING_PRINCIPAL_DDL;
+` + SESSION_BINDING_PRINCIPAL_DDL + SESSION_REGISTRY_DDL;
 
 export const SESSION_BINDING_DDL_DOWN = `
 DROP INDEX IF EXISTS idx_session_binding_state;
@@ -153,4 +177,5 @@ export const SESSION_MIGRATIONS: ReadonlyArray<{ id: string; up: string; down: s
     up: SESSION_BINDING_PRINCIPAL_DDL,
     down: SESSION_BINDING_PRINCIPAL_DDL_DOWN,
   },
+  { id: '004_session_registry', up: SESSION_REGISTRY_DDL, down: SESSION_REGISTRY_DDL_DOWN },
 ];

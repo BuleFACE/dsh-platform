@@ -1,0 +1,15 @@
+B32-I08 五段 · 段3：同 sessionId resume:true 响应原文（新 Pod dx4gr 内 127.0.0.1:8100）
+日期：2026-12-08  ns dsh23  sid = s-xo4kwl45
+
+=== 请求 ===
+POST /v1/sessions
+Headers: X-Internal-Token: <32 字符，secret dsh-tokens/INTERNAL_TOKEN>
+Body: {"sessionId":"s-xo4kwl45","resume":true}
+
+=== 响应 ===
+STATUS 200
+BODY {"sessionId":"s-xo4kwl45","cwd":"/workspace/s-xo4kwl45","resumed":true,"eventCount":19}
+
+=== 对齐校验（对照段1） ===
+eventCount=19；段1 expectedEventCount=19（lastSequence=18 + 1）；match=true。
+跨 Pod：旧 Pod njjq2 已删除，新 Pod dx4gr；bridge 自研 NatsEventStore 经 stream DSH_SESSIONS + KV dsh_session_headers 回放，不依赖被清空的 emptyDir 磁盘会话。

@@ -1,0 +1,52 @@
+B32-I08 I08a 包投放 · 段1 Pod / 挂载 / 包目录 / 启动日志（只读复核，未写 live）
+日期：2026-12-08  机房 192.168.66.10  ns dsh23  Pod engine-bridge-f6bfd46f9-z8fvb
+
+=== pods ===
+NAME                            READY   STATUS    RESTARTS   AGE   IP            NODE
+engine-bridge-f6bfd46f9-z8fvb   2/2     Running   0          16m   10.42.0.184   raticat
+
+=== deploy 镜像（前置一已消解：batch/32 测试镜像，旧 tag v23 保留回滚） ===
+crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-a7c5436
+（构建 run 48029352870，job build-engine-bridge success，digest sha256:0f466900093aa6f82d6cf97231425baf8cd1718a7088cab4fa6c7b5bcca95675）
+
+=== 主容器 volumeMounts（live spec，kubectl get deploy -o yaml） ===
+- mountPath: /app-runtime/dsh              name: dsh-runtime   readOnly: true
+- mountPath: /workspace                    name: workspace
+- mountPath: /app-dsh-home                 name: dsh-home
+- mountPath: /app-dsh-home/profiles/sdk/node_modules   name: b32-pkg  readOnly: true
+
+=== volumes（live spec） ===
+- name: dsh-runtime   hostPath: /home/raticat/b31-runtime/runtime/dsh   type: Directory
+- name: workspace      emptyDir sizeLimit 2Gi
+- name: dsh-home      emptyDir sizeLimit 1Gi
+- name: shim-script   hostPath: /home/raticat/dsh23-src/deploy/docker
+- name: headless-src  configMap dsh-headless-profile
+- name: b32-pkg       hostPath: /home/raticat/b32-pkg   type: Directory
+
+=== 容器内 /app-dsh-home/profiles/sdk/ ===
+total 12
+drwxr-xr-x 3 root root 4096 Dec  8 09:38 .
+drwxr-xr-x 4 node node 4096 Dec  8 09:38 ..
+drwxrwxr-x 6 node node 4096 Dec  8 08:28 node_modules
+（注意：缺 package.json / cordis.yml / cordis.patch.yml —— sdk profile 未物化，前置二未齐）
+
+=== profiles/sdk/node_modules/ ===
+@deepseek-ai/  nats/  nkeys.js/  tweetnacl/
+
+=== @deepseek-ai/dsh-session-persistence-nats/ 布局 ===
+package.json
+dist/
+  index.js  index.d.ts  index.js.map  index.d.ts.map
+  types.js  types.d.ts  types.js.map  types.d.ts.map
+  write-store.js  write-store.d.ts  write-store.js.map  write-store.d.ts.map
+  read-store.js  read-store.d.ts  read-store.js.map  read-store.d.ts.map
+
+=== 启动日志（tail 15） ===
+未配置 echo 凭据（DSH_ECHO_CREDENTIAL），跳过重放（lite 边界，不阻断启动）
+[bridge] 归档钩子未接线（platform-url），回落 NOOP；出站平台地址与内部令牌请在部署侧配置
+[bridge] 预设源未接线（platform-url）；带预设会话将以 PRESET_NOT_FOUND 收尾，不静默跑无预设
+[bridge] 预设装载通道已接线（profile=headless，薄驱动 agents.create/resume + agentPresets.mount）
+[bridge] engine-bridge listening on 0.0.0.0:8100 dsh=0.2.3-alpha.3 eventStore=nats auth=token
+
+口径：启动无 MODULE_NOT_FOUND；桥事件存储走自研 NatsEventStore（events/nats-store.ts），
+当前运行链不 require 后端包 dsh-session-persistence-nats。

@@ -1,0 +1,75 @@
+# 10 · I08b-3 五段复跑（第①段前置即红：桥侧与后端包抢同一 KV 键、schema 不兼容）
+
+环境：Pod engine-bridge-58dbc4699f-bhrfr（2/2、restarts 0/0，ConfigMap rv 2483625，persistence-nats 已装载）。
+
+## 令牌口径（按批次头要求，先只读比对再动手）
+
+    deploy env: DSH_INTERNAL_TOKEN = valueFrom.secretKeyRef{name: dsh-tokens, key: INTERNAL_TOKEN}
+    secret dsh-tokens: resourceVersion 1956824, created 2026-12-01T15:47:08Z（未轮换）
+    pod env sha256 前 8 位      = bc0bf8dd
+    secret INTERNAL_TOKEN 同法  = bc0bf8dd   （ADMIN_TOKEN=24c9531d，C7_TOKEN=2755bf45）
+
+→ 运行中 Pod 的 env 与 secret 当前值一致，不存在旧快照，也不是 admin scope 问题。
+
+上一轮 401 的真因在**请求头**，不在令牌值（`/app/src/http-server.ts:13-22`）：
+
+    const provided = req.headers['x-internal-token'] ...
+    if (!ok) throw new BridgeHttpError(401, 'UNAUTHORIZED', '无效的内部令牌');
+    /** 业务路由统一鉴权：显式 insecure-local（仅 memory 开发模式）放行，其余一律校验 X-Internal-Token。 */
+
+即必须带 `X-Internal-Token: <INTERNAL_TOKEN>`；`Authorization: Bearer` 不被接受。按此重打，鉴权通过。
+
+## 复跑过程
+
+流基线：`messages=546 first_seq=1 last_seq=546`。
+
+建会话（`POST /v1/sessions {}`）：
+
+    status=200
+    {"sessionId":"session-2018a68e-9189-46a7-9262-745bc768f38d","cwd":"/workspace/session-2018a68e-9189-46a7-9262-745bc768f38d"}
+
+跑一轮（`POST /v1/sessions/<sid>/turns {"input":"只回复 ok，不要调用任何工具"}`）：
+
+    status=200
+    ndjson_lines=10
+    {"type":"status","phase":"turn_start","turn":1}
+    {"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+    {"type":"error","code":"EVENT_STORE_FAILURE","message":"canonical event 持久化失败: header for session session-2018a68e-9189-46a7-9262-745bc768f38d has an unsupported shape"}
+
+复跑后核对（后端包读路径 + 原始流）：
+
+    stream DSH_SESSIONS messages=546 first_seq=1 last_seq=546      <- 一条都没落
+    header lastSequence=n/a inherited=0 eventCount=0 expected=0 owner=null materialized=false
+    events count=0 first=undefined last=undefined dup=0 missing=[]
+    trimmed=no
+
+## 根因：同一个 KV 键 `header.<sid>` 被两侧以不兼容 schema 各写一次
+
+键空间（桥侧 `/app/src/events/nats-transport.ts:45`）：
+
+    return `header.${sessionId}`;
+
+桶内实际值（本会话，引擎侧后端包 `NatsSessionPersistence.create()` 写入）：
+
+    {"header":{"version":4,"id":"session-2018a68e-...","createdAt":1796741641864,
+               "cwd":"/workspace/session-2018a68e-...","isSeeded":false},
+     "inheritedEventCount":0,"eventCount":0,"materialized":false}
+
+桥侧 `NatsEventStore` 期望的形状（`/app/src/events/nats-store.ts` `validateHeader`）：
+
+    if (value.version !== 1 || value.sessionId !== sessionId)
+      throw new NatsEventStoreProtocolError(`header for session ${sessionId} has an unsupported shape`);
+    其余必填：writerId、writerEpoch、leaseExpiresAt、lastSequence(>=-1)、pending?
+
+即：段① 的前提（桥侧 canonical 事件落进 `DSH_SESSIONS` 并与 header 对齐）在**后端包接管 sessionPersistence 之后**就断了 —— 后端包先按自己的契约占了 `header.<sid>`，桥侧再读同一键直接判非法，`append` 失败，事件一条也没进流。
+
+这是**持久化归属**的架构冲突，不是配置或小 bug：
+
+- 后端包 schema：`{header:{version:4,...}, inheritedEventCount, eventCount, materialized, owner, leaseExpiresAt}`（seam 契约：会话头 + 事件计数）；
+- 桥自研 store schema：`{version:1, sessionId, writerId, writerEpoch, leaseExpiresAt, lastSequence, pending?}`（写者租约 + 待提交事件）。
+
+两者都用键 `header.<sid>`、都在 `dsh_session_headers` 桶、都在 `DSH_SESSIONS` 流写 `dsh.session.<sid>.event`。
+
+## 本轮处置
+
+按「哪一段红就停在那段落证据、别为凑绿改判据」：**停在第①段前置**，未做 delete Pod / resume / 追加 turn；未改 secret、未改 deploy 的 auth 相关 env、未改 `DSH_SESSIONS` 流配置、未改桥侧代码、未硬凑判据。

@@ -1,0 +1,42 @@
+B32-I06 CI 原始输出摘录（PR #249，提交 6991ddfe6e4bc5cc13b78ab0180ed4437061c71d）
+=========================================================================
+
+CI 环境：GitHub Actions，Ubuntu 26.04.1 LTS，Node 24，pnpm 9.15.9，vitest v2.1.9
+检查页四 job 结论（GET /commits/6991ddf.../check-runs）：
+
+  runtime-deps = success (completed)
+  lint         = success (completed)
+  typecheck    = success (completed)
+  test         = success (completed)
+
+typecheck（pnpm -r run build / tsc）相关行：
+  packages/session-persistence-nats build$ tsc -p tsconfig.build.json
+  packages/session-persistence-nats build: Done
+
+test（pnpm -r --workspace-concurrency=2 run test）包内相关行：
+  packages/session-persistence-nats test$ vitest run
+  packages/session-persistence-nats test: RUN  v2.1.9 /home/runner/work/dsh-platform/dsh-platform/packages/session-persistence-nats
+  packages/session-persistence-nats test:  ✓ test/read-store.test.ts (8 tests) 19ms
+  packages/session-persistence-nats test:  ✓ test/contract.test.ts (11 tests) 56ms
+  packages/session-persistence-nats test:  ✓ test/write-store.test.ts (8 tests) 52ms
+  packages/session-persistence-nats test: Test Files  3 passed (3)
+  packages/session-persistence-nats test:      Tests  27 passed (27)
+  packages/session-persistence-nats test:   Start at  06:30:47
+  packages/session-persistence-nats test:   Duration  760ms (transform 279ms, setup 0ms, collect 626ms, tests 127ms, environment 1ms, prepare 332ms)
+  packages/session-persistence-nats test: Done
+
+跨包回归摘录：
+  packages/engine-bridge test: Test Files  32 passed (32)
+  packages/engine-bridge test:      Tests  365 passed (365)
+  packages/platform-core test: Test Files  103 passed | 2 skipped (105)
+  packages/platform-core test:      Tests  1578 passed | 7 skipped (1585)
+
+read-store.test.ts 八条用例：
+  1. openRead 读回全部连续事件；read 按 offset/length 切片
+  2. openRead 不存在的会话抛 SessionPersistenceNotFoundError
+  3. stat：存在返回快照（header/revision/eventCount），不存在返回 undefined
+  4. list：列出全部已存会话快照
+  5. 读句柄 append/flush 抛 SessionReadOnlyError；关闭后操作抛 SessionHandleClosedError
+  6. 租约接管：active owner 未过期时第二实例被拒；过期后 CAS 成功接管，旧凭据失权
+  7. 序号缺口进损坏分支：抛 SessionPersistenceCorruptionError，错误码 SESSION_EVENTS_GAP，不静默跳过
+  8. 未知必需事件类型被 validateStoredEvents 拒绝（SessionFormatUnsupportedError）

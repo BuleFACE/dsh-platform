@@ -1,0 +1,26 @@
+# dsh23 sdk profile 种子（SDK 宿主常驻 base 进程池通道，DSH_SDK_PROFILE=sdk）
+# 由 initContainer home-perm-seed 复制到 $DSH_HOME/profiles/sdk；Pod 重建后自动恢复。
+# bundles 对齐 sdk-host.ts 的 SDK_PROFILE_BUNDLES（dsh-base + dsh-sdk-app）；
+# node_modules 由 b32-pkg hostPath 嵌套挂载提供，本 ConfigMap 只种三件清单，不碰 node_modules。
+apiVersion: v1
+data:
+  # 2026-12-08 止损回退（BD33）：I08b-3 段①实测「create 200 / turn 200 但 canonical 事件零落」，
+  # 为防「假成功」继续产生不可恢复会话，先回退到未激活态（jsonl 生效、不挂 persistence-nats）。
+  # 2026-12-08 23:57 二次回退（BD35）：(b) 口径（只记账不发布）落地后段① 复跑，路由已通、
+  # pheader 记账生效，但引擎侧事件数（97）≠ 桥侧 canonical 落流数（63），读侧判 SESSION_EVENTS_TRIMMED；
+  # 记账口径待拍板（P-a/P-b/P-c），拍板前保持未激活态。
+  # 2026-12-09 00:25 三次回退（BD36，定案）：P-a（判定权归 canonical）落地后段② Pod 重建、段③ resume 均绿，
+  # 段④ 追加 turn 红在 RESUME_FAILED —— canonical 事件体是 B32 域事件信封（eventId/sequence/payload），
+  # 不是引擎 seam 的 SessionEvent（type/seq/data），读回不可回放。I08b 由此置 blocked，
+  # 连同 I08b-4 排到 B33 之后的独立批次；本文件在独立批次重做前保持未激活态（jsonl 生效）。
+  # 这是临时态，非方案定案：重新激活前必须两处一起改（仓库 + 集群），不得只改 header 键。
+  cordis.patch.yml: |
+    []
+  cordis.yml: |
+    []
+  package.json: |
+    {"name":"dsh-profile-sdk","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-sdk-app"]}}}
+kind: ConfigMap
+metadata:
+  name: dsh-sdk-profile
+  namespace: dsh23

@@ -1,0 +1,28 @@
+# 08 · I08b-2 装载判据（第一轮：装载成功但暴露真实缺陷）
+
+方式：容器内以同一份 profile 起一次 stdio 宿主，观察 loader 告警与失败条目。
+命令：`cd /app-dsh-home/profiles/sdk && printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n' | timeout 20 node /app-runtime/dsh/lib/bin.js --profile sdk`
+
+输出（原文，节选）：
+
+    {"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"The "paths[0]" argument must be of type string. Received undefined"}}
+
+    dsh: warning: 1 entry did not activate
+    workspace (@deepseek-ai/dsh-workspace): TypeError: Cannot read properties of undefined (reading 'id')
+        at /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence-nats/dist/read-store.js:135:73
+        at Array.map (<anonymous>)
+        at NatsReadStore.list (/app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence-nats/dist/read-store.js:134:24)
+        at async WorkspaceRegistry.listStoredHeaders (file:///app-runtime/dsh/node_modules/@deepseek-ai/dsh-workspace/lib/index.js:914:11)
+        at async [cordis.init] (file:///app-runtime/dsh/node_modules/@deepseek-ai/dsh-workspace/lib/index.js:398:20)
+
+判读：
+- **装载面成立**：无 `invalid plugin`、无 `MODULE_NOT_FOUND`、无「jsonl/fallback」告警；引擎确实把我们的服务当 sessionPersistence 用（调用栈直落本包 read-store.js）。
+- **暴露真实缺陷**：`list()` 抛出 header 为空。
+
+根因（KV 桶内容，原文）：
+
+    stream DSH_SESSIONS msgs= 546 first= 1 last= 546
+    stream KV_dsh_session_headers msgs= 610 first= 4 last= 2248
+    kv dsh_session_headers key= event.chat-mx5dzxzp-db589180.ZXZ0X2RlYjQxZTJjLWViOTItNGNhMC1iNjllLTcxOTliZTA0MzNmYw rev= 4 val= {"eventId":"evt_deb41e2c-…","sessionId":"chat-mx5dzxzp-db589180",…}
+
+即：header KV 桶 `dsh_session_headers` 里住着**两套键空间** —— 桥自研 event store 的 msgId 去重键 `event.<sid>.<base64>`（I08 起就在用）与本后端 `header.<sid>`。`listHeaders()` 原实现把所有键都按 header 记录解析，外来键 `header` 字段为空 → `record.header.id` 抛 TypeError → workspace 条目装载失败。

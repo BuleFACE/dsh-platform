@@ -1,0 +1,71 @@
+# B32-I08b-1 证据 02：容器内以 profile 上下文解析 peer（createRequire('/app-dsh-home/profiles/sdk/')）
+# 采集时间：2026-12-08 21:05 CST；Pod engine-bridge-559fdf884d-dx4gr（2/2 Running），镜像 engine-bridge-test:b30-a7c5436
+# 方式：kubectl exec → node -e，createRequire 指向 profile 根，先 resolve 再实际 require（走 lib/dist 入口执行）
+# 判据：peer 从 profile node_modules 子树可解析、无 MODULE_NOT_FOUND
+# ---------------------------------------------------------------------------------------------------------
+POD=engine-bridge-559fdf884d-dx4gr
+########## 容器内解析实证（profile 上下文） ##########
+$ kubectl exec engine-bridge-559fdf884d-dx4gr -c engine-bridge -- node -e <probe>
+resolve @deepseek-ai/dsh-session => /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session/lib/index.js
+resolve @deepseek-ai/dsh-session-persistence => /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence/lib/index.js
+resolve @deepseek-ai/dsh-session-persistence-nats => /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence-nats/dist/index.js
+resolve nats => /app-dsh-home/profiles/sdk/node_modules/nats/index.js
+resolve nkeys.js => /app-dsh-home/profiles/sdk/node_modules/nkeys.js/lib/index.js
+resolve tweetnacl => /app-dsh-home/profiles/sdk/node_modules/tweetnacl/nacl-fast.js
+resolve @deepseek-ai/cordis => /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/cordis/lib/index.js
+resolve @deepseek-ai/dsh-scope => /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-scope/lib/index.js
+resolve @deepseek-ai/dsh-timeout => /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-timeout/lib/index.js
+resolve @deepseek-ai/dsh-llm => /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-llm/lib/index.js
+--- 实际 require（走 dist/lib 入口执行） ---
+require @deepseek-ai/dsh-session OK exports=[KNOWN_SESSION_EVENT_TYPES,SESSION_FORMAT_VERSION,Session,SessionForkError,SessionId,SessionLogOffset,SessionPreparation,SessionSeq,SessionStore,TOOL_NOT_STARTED]
+require @deepseek-ai/dsh-session-persistence OK exports=[SessionAlreadyExistsError,SessionAlreadyOwnedError,SessionFormatUnsupportedError,SessionHandleClosedError,SessionOwnershipLostError,SessionPersistence,SessionPersistenceCorruptionError,SessionPersistenceNotFoundError,SessionPersistenceRevision,SessionReadOnlyError]
+require @deepseek-ai/dsh-session-persistence-nats OK exports=[SESSION_EVENTS_TRIMMED,composeMsgId,mapStreamSeqToOffset]
+--- node/NODE_PATH 环境 ---
+process.version=v24.23.0 NODE_PATH=""
+
+########## 容器内 /app-dsh-home/profiles/sdk/node_modules 目录实证 ##########
+$ ls -1 /app-dsh-home/profiles/sdk/node_modules
+@deepseek-ai
+@standard-schema
+nats
+nkeys.js
+node-addon-native-custom-loader
+node-addon-require-builtin
+node-addon-require-builtin-linux-x64-gnu
+tweetnacl
+yaml
+zod
+$ ls -1 /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai
+cordis
+cordis-plugin-include
+cordis-plugin-loader
+cosmokit
+dsh-brand
+dsh-error
+dsh-llm
+dsh-scope
+dsh-session
+dsh-session-persistence
+dsh-session-persistence-nats
+dsh-timeout
+dsh-typert-protocol
+dsh-util-crypto
+dsh-util-values
+schemastery
+$ readlink -f 两个 peer 的 main 入口
+dsh-session main=lib/index.js
+dsh-session-persistence main=lib/index.js
+
+########## 宿主机：既有四项未被覆盖复核 ##########
+/home/raticat/b32-pkg/@deepseek-ai/dsh-session-persistence-nats inode=5138161 mtime=2026-12-08 16:27:33.000000000 +0800
+/home/raticat/b32-pkg/nats inode=5138217 mtime=2026-12-08 16:28:17.617798313 +0800
+/home/raticat/b32-pkg/nkeys.js inode=5138439 mtime=2026-12-08 16:28:17.625798479 +0800
+/home/raticat/b32-pkg/tweetnacl inode=5138470 mtime=2026-12-08 16:28:17.625798479 +0800
+$ kubectl -n dsh23 get pod engine-bridge-559fdf884d-dx4gr -o jsonpath b32-pkg mountPath
+engine-bridge mounts: dsh-runtime=/app-runtime/dsh(ro=true) workspace=/workspace(ro=) dsh-home=/app-dsh-home(ro=) b32-pkg=/app-dsh-home/profiles/sdk/node_modules(ro=true) kube-api-access-gwgs8=/var/run/secrets/kubernetes.io/serviceaccount(ro=true) 
+ark-shim mounts: shim-script=/shim(ro=true) kube-api-access-gwgs8=/var/run/secrets/kubernetes.io/serviceaccount(ro=true) 
+$ kubectl -n dsh23 get pod engine-bridge-559fdf884d-dx4gr  READY/RESTARTS
+NAME                             READY   STATUS    RESTARTS       AGE
+engine-bridge-559fdf884d-dx4gr   2/2     Running   2 (104m ago)   139m
+
+--- exit=0 ---

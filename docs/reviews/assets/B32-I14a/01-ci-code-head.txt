@@ -1,0 +1,20 @@
+B32-I14a · 证据 01：PR #267 CI check-runs 摘录
+
+【代码头】65d33efda6e5ec3c589b3990879f5263824bcbd8
+run: https://github.com/BuleFACE/dsh-platform/actions/runs/48110141885
+- runtime-deps  completed  success  job 147632599668
+- lint          completed  success  job 147632599523
+- typecheck     completed  success  job 147632599322
+- test          completed  success  job 147632598547
+test 日志：✓ src/preset-materialize/render.test.ts (10 tests) 22ms；
+platform-core Test Files 106 passed | 2 skipped (108)；Tests 1621 passed | 7 skipped (1628)
+
+【台账回执头】50f60c02b941914068add3835ec06ad9159cc580
+run: https://github.com/BuleFACE/dsh-platform/actions/runs/48110989132
+- runtime-deps  completed  success  job 147635631420
+- lint          completed  success  job 147635631690
+- typecheck     completed  success  job 147635631088
+- test          completed  success  job 147635631525
+test 日志：✓ src/preset-materialize/render.test.ts (10 tests) 28ms
+
+口径：本条 evidence_tier=B，无真机段；以上为单测覆盖 + CI 四作业全绿，不作真机已验证结论。

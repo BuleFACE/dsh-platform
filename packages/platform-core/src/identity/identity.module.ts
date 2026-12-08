@@ -43,6 +43,7 @@ import {
 } from './auth.controller.js';
 import { AuthTokenController, agentCredentialServicePort } from './service-auth.controller.js';
 import { AGENTS_PATH, AgentController, staticAgentTokenAuth } from './agents.controller.js';
+import { CredentialController } from './credentials.controller.js';
 import { IdentityRepository } from './identity.repository.js';
 import { createButlerAgentService, type ButlerAgentService } from './butler-agent.service.js';
 import { PortalAuthAdapter } from './portal-auth.adapter.js';
@@ -60,10 +61,11 @@ export const IDENTITY_PORTAL_ADAPTER = 'IDENTITY_PORTAL_ADAPTER';
 export const IDENTITY_AUTH_CONTROLLER = 'IDENTITY_AUTH_CONTROLLER';
 export const IDENTITY_SERVICE_AUTH_CONTROLLER = 'IDENTITY_SERVICE_AUTH_CONTROLLER';
 export const IDENTITY_AGENTS_CONTROLLER = 'IDENTITY_AGENTS_CONTROLLER';
+export const IDENTITY_CREDENTIALS_CONTROLLER = 'IDENTITY_CREDENTIALS_CONTROLLER';
 export const BUTLER_AGENT_SERVICE = 'BUTLER_AGENT_SERVICE';
 
 /** 三个面的路由（装配日志与挂载点都读这份，别在别处手写字符串）。 */
-export const IDENTITY_ROUTES = ['/v1/auth/exchange', '/v1/auth/token', AGENTS_PATH] as const;
+export const IDENTITY_ROUTES = ['/v1/auth/exchange', '/v1/auth/token', AGENTS_PATH, '/v1/agents/:id/credentials'] as const;
 
 /* ───────────────────────────── HTTP 形状 ───────────────────────────── */
 
@@ -104,7 +106,7 @@ export interface IdentityRuntime {
   /** 休眠原因（激活时为空数组）；`dormant` 只由 `no-pg` / `no-es256-key` 触发。 */
   dormantReasons: IdentityDormantReason[];
   /** 每个面的不可用原因：`undefined` = 该面真实可用。 */
-  unavailable: { exchange?: string; serviceToken?: string; agents?: string };
+  unavailable: { exchange?: string; serviceToken?: string; agents?: string; credentials?: string };
   pool?: PgPoolWithEnd;
   repository?: IdentityRepository;
   tokenService?: TokenService;
@@ -115,6 +117,7 @@ export interface IdentityRuntime {
   authController: IdentityHttpEndpoint;
   serviceAuthController: IdentityHttpEndpoint;
   agentsController: IdentityHttpEndpoint;
+  credentialsController: IdentityHttpEndpoint;
 }
 
 export interface IdentityRuntimeDeps {
@@ -188,10 +191,11 @@ export function createIdentityRuntime(
     return {
       dormant: true,
       dormantReasons,
-      unavailable: { exchange: why, serviceToken: why, agents: why },
+      unavailable: { exchange: why, serviceToken: why, agents: why, credentials: why },
       authController: dormantEndpoint('/v1/auth/exchange', why),
       serviceAuthController: dormantEndpoint('/v1/auth/token', why),
       agentsController: dormantEndpoint(AGENTS_PATH, why),
+      credentialsController: dormantEndpoint('/v1/agents/:id/credentials', why),
     };
   }
 
@@ -250,29 +254,38 @@ export function createIdentityRuntime(
   // ── 面 3：/v1/agents（I16）──
   const staticToken = read(env, 'DSH__IDENTITY__TOKEN');
   const staticOrgId = read(env, 'DSH__IDENTITY__ORGID');
+  const staticAuth = staticAgentTokenAuth({
+    token: staticToken,
+    subject: {
+      uid: read(env, 'DSH__IDENTITY__UID') || 'u-identity-admin',
+      scopes: ['*'],
+      typ: 'user',
+      ...(staticOrgId === '' ? {} : { orgId: staticOrgId }),
+    },
+  });
   const agentsController: IdentityHttpEndpoint =
     staticToken === ''
       ? dormantEndpoint(AGENTS_PATH, '未配置静态令牌（DSH__IDENTITY__TOKEN）')
       : new AgentController({
-          auth: staticAgentTokenAuth({
-            token: staticToken,
-            subject: {
-              uid: read(env, 'DSH__IDENTITY__UID') || 'u-identity-admin',
-              scopes: ['*'],
-              typ: 'user',
-              ...(staticOrgId === '' ? {} : { orgId: staticOrgId }),
-            },
-          }),
+          auth: staticAuth,
           repository,
           presetExists: async (presetId) => (await presetRepository.get(presetId)) !== null,
         });
+
+  // ── 面 3b：/v1/agents/:id/credentials（B32-I10b）——与 agents 同一静态令牌面，仓储复用同一实例。
+  const credentialsController: IdentityHttpEndpoint =
+    staticToken === ''
+      ? dormantEndpoint('/v1/agents/:id/credentials', '未配置静态令牌（DSH__IDENTITY__TOKEN）')
+      : new CredentialController({ auth: staticAuth, repository });
 
   return {
     dormant: false,
     dormantReasons: [],
     unavailable: {
       ...(portalAdapter === undefined ? { exchange: '未配置门户密钥（DSH__AUTH__PORTALJWTSECRET）' } : {}),
-      ...(staticToken === '' ? { agents: '未配置静态令牌（DSH__IDENTITY__TOKEN）' } : {}),
+      ...(staticToken === ''
+        ? { agents: '未配置静态令牌（DSH__IDENTITY__TOKEN）', credentials: '未配置静态令牌（DSH__IDENTITY__TOKEN）' }
+        : {}),
     },
     pool,
     repository,
@@ -283,6 +296,7 @@ export function createIdentityRuntime(
     authController,
     serviceAuthController,
     agentsController,
+    credentialsController,
   };
 }
 
@@ -350,6 +364,11 @@ export class IdentityBootstrap implements OnModuleInit {
       useFactory: (runtime: IdentityRuntime): IdentityHttpEndpoint => runtime.agentsController,
     },
     {
+      provide: IDENTITY_CREDENTIALS_CONTROLLER,
+      inject: [IDENTITY_RUNTIME],
+      useFactory: (runtime: IdentityRuntime): IdentityHttpEndpoint => runtime.credentialsController,
+    },
+    {
       provide: BUTLER_AGENT_SERVICE,
       inject: [IDENTITY_RUNTIME],
       useFactory: (runtime: IdentityRuntime): ButlerAgentService | undefined => runtime.butlerAgentService,
@@ -366,6 +385,7 @@ export class IdentityBootstrap implements OnModuleInit {
     IDENTITY_AUTH_CONTROLLER,
     IDENTITY_SERVICE_AUTH_CONTROLLER,
     IDENTITY_AGENTS_CONTROLLER,
+    IDENTITY_CREDENTIALS_CONTROLLER,
     BUTLER_AGENT_SERVICE,
   ],
 })

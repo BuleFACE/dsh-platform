@@ -13,7 +13,7 @@
  *   1. **不猜组织**：一个 uid 命中多个 org 且没带 `?org=` → `409 ORG_AMBIGUOUS`；带了的 org 不在命中里
  *      → `403 ORG_MISMATCH`。零命中也是 `403 ORG_MISMATCH`（用户面折 403，不泄露"这个 org 存不存在"）。
  *   2. **scope 在这里定，且只在这里定**：`role → scope` 的映射是签发策略，落在本文件（`USER_SCOPE_BY_ROLE`）；
- *      令牌服务本身不做任何推导（I11-扩 的口径）。新增 scope 词必须同时改这张表与契约 §2.2 的 8 词表。
+ *      令牌服务本身不做任何推导（I11-扩 的口径）。新增 scope 词必须同时改这张表与契约 §2.2 词表。
  *   3. **`roles` 只做展示**：不参与鉴权（契约 §2.2），本端点把它原样放进令牌与响应，守卫不许看它。
  *
  * 边界：不建模块（I18 装配）、不做 refresh（B29 不引入第二套生命周期，刷新 = 重新 exchange）、
@@ -26,7 +26,10 @@ import { TOKEN_TTL_SECONDS, type IssuedToken, type TokenIssueInput } from './tok
 
 export const AUTH_EXCHANGE_PATH = '/v1/auth/exchange';
 
-/** 契约 §2.2 的 8 个 scope 词（2026-12-04 批负责人定稿，第 9 个词即缺陷）。 */
+/**
+ * 契约 §2.2 scope 词表：基础 8 词（2026-12-04 定稿）逐字未动（R4）；
+ * B32-I09 增补 `session:rw` / `plugin:rw` / `mcp:rw` 三词（设计 v2.4 约定 4）。
+ */
 export const SCOPE_VOCABULARY = [
   'org:read',
   'org:write',
@@ -36,12 +39,15 @@ export const SCOPE_VOCABULARY = [
   'event:write',
   'session:read',
   'ticker:fire',
+  'session:rw',
+  'plugin:rw',
+  'mcp:rw',
 ] as const;
 export type ScopeWord = (typeof SCOPE_VOCABULARY)[number];
 
 /**
  * `role → scope`：**签发策略只此一份**。
- * - `owner` 拿全 8 词（含 `org:write`、`ticker:fire`——改组织配置与手动触发 ticker 都属管理动作）；
+ * - `owner` 拿全量词表（含 `org:write`、`ticker:fire`——改组织配置与手动触发 ticker 都属管理动作）；
  * - `member` 拿日常 6 词（去掉 `org:write` 与 `ticker:fire`），读组织配置仍需 `org:read`。
  * 判据是「这个动作会不会改变别人看到的东西」：改 org 配置、替全组织触发 ticker 都会。
  */

@@ -137,11 +137,33 @@ describe('I14 · /v1/auth/exchange 正常路径', () => {
     expect(bodyOf(res).roles).toEqual(['owner']);
   });
 
-  it('scope 表与契约 8 词逐项一致（词表漂移闸门）', () => {
-    expect([...SCOPE_VOCABULARY]).toHaveLength(8);
+  it('scope 表：基础 8 词逐字保留，B32-I09 增补三词（词表漂移闸门）', () => {
+    expect([...SCOPE_VOCABULARY]).toEqual([
+      'org:read',
+      'org:write',
+      'preset:rw',
+      'task:rw',
+      'agent:rw',
+      'event:write',
+      'session:read',
+      'ticker:fire',
+      'session:rw',
+      'plugin:rw',
+      'mcp:rw',
+    ]);
     expect([...USER_SCOPE_BY_ROLE.owner]).toEqual([...SCOPE_VOCABULARY]);
     for (const word of USER_SCOPE_BY_ROLE.member) {
       expect(SCOPE_VOCABULARY).toContain(word);
+    }
+  });
+
+  it('B32-I09 三新词在词表内，且 owner 令牌带上；member 仍只拿日常 6 词', () => {
+    for (const word of ['session:rw', 'plugin:rw', 'mcp:rw']) {
+      expect(SCOPE_VOCABULARY).toContain(word);
+      expect(USER_SCOPE_BY_ROLE.owner).toContain(word);
+    }
+    for (const word of ['session:rw', 'plugin:rw', 'mcp:rw']) {
+      expect(USER_SCOPE_BY_ROLE.member).not.toContain(word);
     }
   });
 });

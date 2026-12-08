@@ -6,6 +6,7 @@ import { PRESET_ID_RE, PresetChannel } from './preset.js';
 import { parseEngineChannel } from './config.js';
 import { BindError } from './mcp/bind-service.js';
 import type { SessionBindRecord } from './mcp/bind.js';
+import { RUNTIME_CATALOG_PATH, scanRuntimeCatalog } from './runtime-catalog.js';
 
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -74,6 +75,19 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+/**
+ * 解析会话 `resume` 标志（B32-I07）：
+ * - 布尔原样接受；字符串仅接受 `"true"` / `"false"`；省略按 false；
+ * - 数字、对象、数组、`"yes"` 等其他形态一律 400 `INVALID_RESUME`，不静默降级。
+ */
+function parseResumeFlag(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new BridgeHttpError(400, 'INVALID_RESUME', 'resume 必须是布尔值或字符串 "true"/"false"');
+}
+
 function bindView(record: SessionBindRecord): Record<string, unknown> {
   return {
     sessionId: record.sessionId,
@@ -133,6 +147,25 @@ async function handle(
   // 只有显式 insecure-local（且启动期已确认 loopback + memory）才跳过。
   if (path.startsWith('/v1/')) assertBusinessAuth(req, config);
 
+  // B32-I12：运行时插件只读清单。控制面拿它判「可用 / 未内置」（未内置不许进预设）。
+  // 与其它 /v1 业务路由共用同一条内部令牌边界（见上一条 assertBusinessAuth）；只读，不落盘、不装包。
+  // 响应体是 JSON **数组**（可空）；扫不动时数组为空并由 `X-DSH-Runtime-Catalog-Scanned: false` 标明，
+  // 控制面据此把判定降级为「全部未内置」，不许把空数组当全部可用。
+  if (path === RUNTIME_CATALOG_PATH) {
+    if (req.method !== 'GET') {
+      throw new BridgeHttpError(405, 'METHOD_NOT_ALLOWED', '该路径仅支持 GET');
+    }
+    const runtimeDir = (config.preset?.runtimeDir ?? '').trim() || (process.env.DSH_RUNTIME_DIR ?? '');
+    const scan = scanRuntimeCatalog({ runtimeDir });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-DSH-Runtime-Catalog-Scanned': scan.scanned ? 'true' : 'false',
+    });
+    res.end(JSON.stringify(scan.entries));
+    return;
+  }
+
   if (req.method === 'POST' && path === '/v1/sessions') {
     const body = await parseJsonBody(req, config.maxBodyBytes);
     const sessionId = asString(body.sessionId);
@@ -146,7 +179,8 @@ async function handle(
     if (agentPreset !== undefined && !PRESET_ID_RE.test(agentPreset)) {
       throw new BridgeHttpError(400, 'INVALID_PRESET_ID', 'agentPreset 含非法字符');
     }
-    const record = runner.openSession({ sessionId, cwd, env, agentPreset });
+    const resume = parseResumeFlag(body.resume);
+    const record = runner.openSession({ sessionId, cwd, env, agentPreset, resume });
     // 通道休眠时响应体与既有契约完全一致；仅在通道启用时回带装载结果（mounted/dormant/unwired/failed）。
     if (agentPreset !== undefined && presetChannel.enabled) {
       // 续接与否**不取 record.resumed**：runner 的 resumed 只表示「客户端带了已知 id」，
@@ -159,10 +193,23 @@ async function handle(
         resume: presetResume,
         cwd: record.cwd,
       });
-      sendJson(res, 200, { sessionId: record.sessionId, cwd: record.cwd, agentPreset: outcome });
+      const payload: Record<string, unknown> = { sessionId: record.sessionId, cwd: record.cwd, agentPreset: outcome };
+      // 仅显式带 resume 才追加 resumed/eventCount；不带 resume 时响应体与现网逐字一致。
+      if (resume) {
+        const events = await runner.replayEvents(record.sessionId);
+        payload.resumed = resume;
+        payload.eventCount = events.length;
+      }
+      sendJson(res, 200, payload);
       return;
     }
-    sendJson(res, 200, { sessionId: record.sessionId, cwd: record.cwd });
+    const payload: Record<string, unknown> = { sessionId: record.sessionId, cwd: record.cwd };
+    if (resume) {
+      const events = await runner.replayEvents(record.sessionId);
+      payload.resumed = resume;
+      payload.eventCount = events.length;
+    }
+    sendJson(res, 200, payload);
     return;
   }
 
@@ -432,3 +479,4 @@ async function handle(
 
   sendError(res, 404, 'NOT_FOUND', `路径不存在: ${path}`);
 }
+

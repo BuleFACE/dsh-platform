@@ -9,6 +9,7 @@ import {
 } from './mcp-factory.js';
 import { SessionBindStore } from './bind.js';
 import { McpAuditLog } from './audit.js';
+import { McpRegistryModule } from './registry/mcp-registry.module.js';
 
 /** 令牌服务聚合 DI token。 */
 export const MCP_TOKEN_SERVICES = 'MCP_TOKEN_SERVICES';
@@ -23,6 +24,7 @@ export const MCP_AUDIT_LOG = 'MCP_AUDIT_LOG';
  * 片段服务的 nonce 持久化路径取 `config.archive.stateRoot`，工厂不在代码内硬编码绝对路径。
  */
 @Module({
+  imports: [McpRegistryModule],
   providers: [
     {
       provide: McpFragmentService,

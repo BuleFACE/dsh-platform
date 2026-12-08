@@ -1,0 +1,14 @@
+B32-I05 CI test job 原始输出（GitHub Actions run 47995256021 / job 147236941531，Node 24，Ubuntu 26.04）
+提交 88320b192b7b3b94ab6efb1e88769afdcb5c48c3；PR #248；时间 2026-12-08 05:34Z（UTC+8 13:34）
+
+2026-12-08T05:34:20.8683448Z packages/session-persistence-nats build$ tsc -p tsconfig.build.json
+2026-12-08T05:34:21.6497870Z packages/session-persistence-nats build: Done
+2026-12-08T05:34:28.2594499Z packages/session-persistence-nats test$ vitest run
+2026-12-08T05:34:28.5795207Z packages/session-persistence-nats test: [1m[7m[36m RUN [39m[27m[22m [36mv2.1.9 [39m[90m/home/runner/work/dsh-platform/dsh-platform/packages/session-persistence-nats[39m
+2026-12-08T05:34:28.9870896Z packages/session-persistence-nats test:  [32m✓[39m test/contract.test.ts [2m([22m[2m11 tests[22m[2m)[22m[90m 15[2mms[22m[39m
+2026-12-08T05:34:28.9965326Z packages/session-persistence-nats test:  [32m✓[39m test/write-store.test.ts [2m([22m[2m8 tests[22m[2m)[22m[90m 17[2mms[22m[39m
+2026-12-08T05:34:29.0181376Z packages/session-persistence-nats test: [2m Test Files [22m [1m[32m2 passed[39m[22m[90m (2)[39m
+2026-12-08T05:34:29.0227770Z packages/session-persistence-nats test: [2m      Tests [22m [1m[32m19 passed[39m[22m[90m (19)[39m
+2026-12-08T05:34:29.0246857Z packages/session-persistence-nats test: [2m   Start at [22m 05:34:28
+2026-12-08T05:34:29.0248339Z packages/session-persistence-nats test: [2m   Duration [22m 435ms[2m (transform 131ms, setup 0ms, collect 291ms, tests 32ms, environment 0ms, prepare 111ms)[22m
+2026-12-08T05:34:29.0488422Z packages/session-persistence-nats test: Done

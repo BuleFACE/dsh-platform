@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AdminModule } from './admin/admin.module.js';
+import { BootstrapModule } from './bootstrap/bootstrap.module.js';
 import { ArchiveModule } from './archive/archive.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { ButlerModule } from './butler/butler.module.js';
@@ -12,6 +13,7 @@ import { HealthController } from './health/health.controller.js';
 import { McpModule } from './mcp/mcp.module.js';
 import { MountModule } from './mount/mount.module.js';
 import { EventsModule } from './org/events/events.module.js';
+import { PluginModule } from './plugin/plugin.module.js';
 import { SessionModule } from './session/session.module.js';
 
 /**
@@ -19,7 +21,7 @@ import { SessionModule } from './session/session.module.js';
  *
  * | 路径 | 由谁接 |
  * |---|---|
- * | `/v1/orgs/*` `/v1/presets*` `/v1/tasks*` `/v1/agents` `/v1/auth/*` | `MountModule`（I28/I18-挂载） |
+ * | `/v1/orgs/*` `/v1/presets*` `/v1/tasks*` `/v1/agents` `/v1/auth/*` `/v1/bootstrap` | `MountModule`（I28/I18-挂载；bootstrap 端点复用挂载运行时仓储，`BootstrapModule` 只导出端点 token） |
  * | `/v1/events` | `EventsModule`（I35，模块自己 `apply` 中间件） |
  * | `/mcp` `/v1/ticker/fire` | `ButlerModule`（I46） |
  *
@@ -44,8 +46,11 @@ import { SessionModule } from './session/session.module.js';
     AdminModule,
     C7Module,
     MountModule,
+    BootstrapModule,
     EventsModule,
     ButlerModule,
+    // B32-I12：插件登记（`/v1/plugins*` 由模块自己的中间件接，见 plugin.module.ts）
+    PluginModule,
   ],
   controllers: [HealthController, FacadeController],
 })

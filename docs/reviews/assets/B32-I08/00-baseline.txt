@@ -1,0 +1,17 @@
+B32-I08 真机证据 · 段0 基线（apply 前 / 只读，未写 live）
+日期：2026-12-08 机房 192.168.66.10 ns dsh23
+
+df -h /
+/dev/sda2  139G  95G  37G  73% /
+
+探针：node /tmp/probe-baseline.mjs（连 nats://nats:4222，只读 stream/KV info）
+BASELINE stream=DSH_SESSIONS messages=521 first_seq=1 last_seq=521
+BASELINE kv=dsh_session_headers stream_messages=585 keys=585
+
+口径：live DSH_SESSIONS=521 条、KV dsh_session_headers=585 条；删 Pod / 续接前后各贴同样两行核对一致。
+
+复核（2026-12-08 晚，I08b 五段未跑、未写 live）：
+df -h / → /dev/sda2 139G 95G 37G 73% /
+BASELINE stream=DSH_SESSIONS messages=521 first_seq=1 last_seq=521
+BASELINE kv=dsh_session_headers stream_messages=585 keys=585
+计数与段0 一致，live 未被改动。

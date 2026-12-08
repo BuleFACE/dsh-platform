@@ -1,0 +1,98 @@
+# B32-I14b 风险 7 真机实证 · 01 现网 Pod / 镜像 / platform-core 环境
+# 主机: 192.168.66.10 (raticat) · 执行: 2026-12-09 · 脚本: scratch/probe.sh · 只读探测，未写现网
+
+
+=== whoami/host ===
+
+
+root
+
+
+raticat
+
+
+=== df root ===
+
+
+/dev/sda2       139G  101G   31G   77% /
+
+
+=== pods dsh23 ===
+
+
+NAME                             READY   STATUS      RESTARTS         AGE     IP            NODE      NOMINATED NODE   READINESS GATES
+
+
+
+engine-bridge-59d6ccf565-pltqk   2/2     Running     0                6m41s   10.42.0.227   raticat   <none>           <none>
+
+
+
+mongo-6b95c85fcc-8knn9           1/1     Running     4 (6h18m ago)    6d18h   10.42.0.191   raticat   <none>           <none>
+
+
+
+mongo-db9bcbc49-49zh2            0/1     Completed   0                7d1h    <none>        raticat   <none>           <none>
+
+
+
+mongo-db9bcbc49-d4wgh            0/1     Completed   0                7d      <none>        raticat   <none>           <none>
+
+
+
+nats-669958b754-2cn7z            1/1     Running     1 (6h18m ago)    19h     10.42.0.197   raticat   <none>           <none>
+
+
+
+platform-core-db7b77c9d-spzlp    1/1     Running     0                6m41s   10.42.0.226   raticat   <none>           <none>
+
+
+
+portal-68bf7755d9-gd77j          1/1     Running     12 (6h15m ago)   5d1h    10.42.0.195   raticat   <none>           <none>
+
+
+
+postgres-0                       1/1     Running     3 (6h18m ago)    4d18h   10.42.0.198   raticat   <none>           <none>
+
+
+
+=== deploy images ===
+
+
+engine-bridge	crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833
+
+
+
+mongo	mongo:7
+
+
+
+nats	nats:2.10-alpine
+
+
+
+platform-core	crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core-test:b30-16ba833
+
+
+
+portal	crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/portal:v6
+
+
+
+=== platform-core env internal token present? ===
+
+
+DSH__ARCHIVE__INTERNALTOKEN=
+
+
+DSH__C7__INTERNAL_TOKEN=
+
+
+DSH__AUDIT__ADMINTOKEN=
+
+
+DSH__AUTH__MAXTOKENAGESECONDS=
+
+
+
+[exit=0]
