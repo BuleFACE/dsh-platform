@@ -1,8 +1,8 @@
-# B32 v2.4 设计：REST 全周期管理与使用（存储按基线）
+# B32 v2.5 设计：REST 全周期管理与使用（存储按基线）
 
 | 项 | 内容 |
 |---|---|
-| 版本 | **v2.4**（按 G-3 实测补序号映射与写手归属） |
+| 版本 | **v2.5**（按 I04x 定案后端包为带 scope 全名） |
 | 日期 | 2026-12-08 |
 | 状态 | 待评审确认、范围未批准。不开分支、不建 issue、不动代码 |
 | 与 v1 的关系 | 取代《B32-拆解草案.md》v1 方案 A 的主范围；v1 中的债务项按第五节处理 |
@@ -10,6 +10,7 @@
 | 与 v2.1 的关系 | 只做增量修订，未重写正文；改的四处与 BD11–BD17 的处置见文末《修订说明 v2.2》 |
 | 与 v2.2 的关系 | 只做增量修订；分发方式 A→C-1、三包依赖（BD18）、BD19 见文末《修订说明 v2.3》 |
 | 与 v2.3 的关系 | 只做增量修订；序号映射、写手归属、连接回收见文末《修订说明 v2.4》 |
+| 与 v2.4 的关系 | 只做增量修订；后端包名按 C-1/BD19 实证定案为带 scope 全名，见文末《修订说明 v2.5》 |
 | 评审依据 | 《B32-全周期REST-设计-v2-评审意见.md》：2 项阻断（B1、B2）、4 项重要问题（M1–M4）、5 条建议（S1–S5）；《B32-开工门实证方案》§7 的 BD11–BD17；G-1 实测（《B32-G1-回执》）；G-3 实测（《B32-G3-回执》） |
 | 依据 | 《设计基线-v1.md》BL-D01、BL-D13、BL-B01、BL-B03、BL-B12、BL-B14；《概要与详细设计说明书-v1.9.md》§1.1.2、§9.2、§9.9.5 |
 
@@ -64,11 +65,11 @@
 
 ### 3.3 会话持久化后端
 
-1. 新增包 `packages/session-persistence-nats`（目录名），`package.json` 的 `name` 为 `dsh-session-persistence-nats`，实现引擎内置的会话持久化接口：`create`、`open`、`flush`、`stat`、`list`。
+1. 新增包 `packages/session-persistence-nats`（目录名），`package.json` 的 `name` 为 **`@deepseek-ai/dsh-session-persistence-nats`**（带 scope 全名；目录名 `packages/session-persistence-nats/` 不变），实现引擎内置的会话持久化接口：`create`、`open`、`flush`、`stat`、`list`。
 2. 会话级句柄实现 4 个方法 `read`、`append`、`flush`、`close`，以及 4 个只读属性 `id`、`header`、`inheritedEventCount`、`access`（属性名照抄说明书 §9.2.11）。
 3. 四条约定必须满足：事件序号从 0 起连续且不改写；只有 `flush` 是持久屏障；同一会话在同一后端实例内只允许一个写者；`append`、`flush` 完成后发起的读必须看到此前全部事件。
 4. 传输层：后端包**自带 `nats` 客户端及其传递依赖**，按 `NATS_URL` 直连；**不跨进程复用引擎桥的传输实现**（运行时层 `$R/node_modules` 下没有 `nats` 客户端，引擎与引擎桥是两个进程、两套依赖树，桥的连接对象传不过进程边界）。依赖必须是三包：`nats@2.29.3` → `nkeys.js@1.1.0` → `tweetnacl@1.0.3`；实测只投 `nats` 一包时 `import('nats')` 直接 `MODULE_NOT_FOUND: nkeys.js`，补齐两包后才 `connect=function`（BD18）。三包均为纯 JS、无原生编译。KV 比较并交换、租约、消息去重由本包实现，语义遵守 3.3.3 的四条约定。
-5. 分发方式（**C-1：profile 侧投放 + 扩物化**，按 G-1 实测改定）：包体连同 `node_modules/{nats,nkeys.js,tweetnacl}` 三包**整目录**投放到 `<DSH_HOME>/profiles/<profile>/node_modules/@deepseek-ai/dsh-session-persistence-nats/`，profile 行仍以**包名**引用（行解析从 profile 目录起查找，命中 profile 侧副本）。**放弃 A 路径**（投放进运行时层 `$R/node_modules`）：实测包在 Pod 内可见、运行时层是扁平实体目录、宿主侧按名可解析、`--dump-config` 也正确，但引擎加载时报 `Cannot find package '@deepseek-ai/dsh-session-persistence-nats'`，5 个依赖 `sessionPersistence` 的条目全部 pending、`apply` 未被调用（BD19，见《B32-G1-回执》§三/§四）。
+5. 分发方式（**C-1：profile 侧投放 + 扩物化**，按 G-1 实测改定）：包体连同 `node_modules/{nats,nkeys.js,tweetnacl}` 三包**整目录**投放到 `<DSH_HOME>/profiles/<profile>/node_modules/@deepseek-ai/dsh-session-persistence-nats/`，profile 行仍以**带 scope 的包全名** `@deepseek-ai/dsh-session-persistence-nats` 引用（行解析从 profile 目录起查找，命中 profile 侧副本；包 `name` 必须与该全名一致，引擎 loader 按包 `name` 对齐）。**放弃 A 路径**（投放进运行时层 `$R/node_modules`）：实测包在 Pod 内可见、运行时层是扁平实体目录、宿主侧按名可解析、`--dump-config` 也正确，但引擎加载时报 `Cannot find package '@deepseek-ai/dsh-session-persistence-nats'`，5 个依赖 `sessionPersistence` 的条目全部 pending、`apply` 未被调用（BD19，见《B32-G1-回执》§三/§四）。
 6. profile 物化扩展：`<DSH_HOME>` 是 emptyDir，profile 侧投放必须在 Pod 重建后重放，因此把 profile 物化的拉取清单从当前三文件扩到包含上述三包（`node_modules` 子目录），实现落 I08（`deploy/k8s/dsh23/`）；门阶段用手工投放验证，不提前改清单。若最终判定必须把包固化进运行时镜像，才触 R1，先报批。
 7. **序号映射与写手归属（v2.4 新增，按 G-3 实测）**：
    - 现网 `DSH_SESSIONS` 的消息体是 `{eventId,sessionId,runId,turnId,type,occurredAt,…}`，**没有 `seq` 字段**；会话内序号只能由 NATS stream sequence 推导，或由 KV header 的 `eventCount` 锚定。后端必须按此实现：`append` 的 `Nats-Msg-Id` 用 `<sessionId>:<eventId>`（不用不存在的 `ev.seq`），`read` 按 `dsh.session.<sid>.event` 过滤后以 **stream seq 升序**切段，返回给引擎前再映射为 0 起连续偏移；首条偏移与 header 登记的首序号不一致时返回 `SESSION_EVENTS_TRIMMED`（BD20）。
@@ -273,7 +274,7 @@ B1 不补组织 CRUD 任务的理由：组织语义（成员、配额、多组�
 | 编号 | 处置 | 说明 |
 |---|---|---|
 | S1 subject 漏 `.event` | 采纳 | 3.2 表改为 `dsh.session.<会话id>.event` |
-| S2 目录名与包名 | 采纳 | 3.3.1 写明目录 `packages/session-persistence-nats`、`package.json` 的 `name` 为 `dsh-session-persistence-nats` |
+| S2 目录名与包名 | 采纳（v2.5 回改） | 3.3.1 写明目录 `packages/session-persistence-nats`、`package.json` 的 `name` 为 `@deepseek-ai/dsh-session-persistence-nats`（带 scope 全名，目录名不变） |
 | S3 同类措辞还有两处 | 部分采纳 | §9.9.5 仍由 I01 单独回改，保持“只改该处”；§8.5.2、§13.1.1 列入 I01 回执的待对齐项，不在本批改。理由：这两处是上文段落的口径复述，与 §9.9.5 的卷作废条目不是同一处论证，一次改三处会把 0.5 人日任务撑破 |
 | S4 I10、I14 体量超限 | 采纳 | 拆 I10a/I10b（仓储层只归 I10a，I10b 只新增凭据控制器）、I14a/I14b（渲染目录归 I14a，清单与发布门归 I14b），4.2 表注与 4.3 依赖同步；I15 因承接控制器、服务与 resume 端点判据扩了，派单时按 issue 口径再复核一次 |
 | S5 现状行精度 | 采纳 | 二.1 改为“HTTP 层不解析 `resume`（runner 层字段已在位，仅未透传）” |
@@ -385,3 +386,21 @@ B1 不补组织 CRUD 任务的理由：组织语义（成员、配额、多组�
 ### 四、未改的部分
 
 1 目标与范围、2 现状、3.1/3.2/3.4–3.8、4.1/4.3/4.4、第五节范围、第六节选型依据、第七节其余风险、第八节待拍板四项均不变；BD18/BD19 与 v2.3 分发方式维持；BD11–BD17 口径不重开。本版只动"事件怎么编号、谁负责写、连接怎么收"。
+
+## 修订说明 v2.5
+
+### 一、包名口径定案（I04x）
+
+| # | 位置 | 原（v2.4） | 新（v2.5） | 依据 |
+|---|---|---|---|---|
+| 1 | 3.3.1 / S2 行 | `package.json` 的 `name` 为 `dsh-session-persistence-nats`（无 scope） | `name` 定案为 **`@deepseek-ai/dsh-session-persistence-nats`**（带 scope 全名）；目录名 `packages/session-persistence-nats/` 不变 | C-1 与 G-1 实证均按 scoped 名：J1 `import('@deepseek-ai/dsh-session-persistence-nats')` 按名解析成功；J2 profile 行 `name: '@deepseek-ai/dsh-session-persistence-nats'`；C-1 投放目录 `node_modules/@deepseek-ai/dsh-session-persistence-nats/`。引擎 loader 注册插件按包 `name` 对齐，profile 行引用 scoped 名而包自称无 scope，真机将重演 BD19 类 `Cannot find package` / 依赖 pending |
+| 2 | 3.3.5 C-1 段 | "profile 行仍以包名引用"（未写全 scope） | 明确为以**带 scope 的包全名** `@deepseek-ai/dsh-session-persistence-nats` 引用，且包 `name` 必须与该全名一致 | 与第 1 条同一口径，避免正文两处互相打脸 |
+
+### 二、口径提醒（后续 issue 引用时）
+
+- I05（写路径）、I06（读路径与恢复）、I08（profile 物化清单）引用本后端包时，一律用 scoped 全名 `@deepseek-ai/dsh-session-persistence-nats`；目录名 `packages/session-persistence-nats/` 仅作仓内路径，不作为包名。
+- 本版不改动依赖清单、分发目录结构与三包整目录口径；`pnpm-lock.yaml` 的 importer 键按仓内目录路径登记，包名变更不产生新的外部依赖快照。
+
+### 三、未改的部分
+
+除 3.3.1 包名声明、3.3.5 C-1 段措辞、评审 S2 行与本修订说明外，正文其余内容与 v2.4 一致；BD18–BD24 处置口径不重开。
