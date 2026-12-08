@@ -1,12 +1,13 @@
 /**
- * B29-I22 · org 预设仓储（v2 §4.4）：`draft → published` 两态，不做不可变版本链。
+ * B29-I22 · org 预设仓储（v2 §4.4）：`draft → published → archived`（B32-I11 增补归档态），不做不可变版本链。
  *
  * 模型：`{preset_id, name, org_id(null=平台通用), version, manifest(json), status, published_at, created_at, updated_at}`
  *
- * 两态的含义（评审 §1 已把"发布后不可变 / 五态"砍到两态，别自己加回来）：
- *   - `draft`：可改 `manifest`，组织内不可见（`list` 默认只回 published）；
+ * 三态的含义：
+ *   - `draft`：可改 `manifest`，组织内不可见（`list` 默认只回 published）；可物理删除；
  *   - `published`：可被 `GET /v1/presets?orgId=` 读到、被 I27 合成为 `{systemPrompt, model, mcp[]}`；
- *     **内容不可再改**——要改就发新版本：`publish` 时 `version + 1`。
+ *     **内容不可再改**——要改就发新版本：`publish` 时 `version + 1`；
+ *   - `archived`：发布后的退役标记（B32-I11），不可改、不可删、不可重复归档；不做不可变版本链。
  *
  * 为什么 published 不让直接改：预设是管家的行为契约。线上预设被悄悄改内容，等于换了管家的人格与工具面，
  * 而配置侧看不出任何版本变化——这是最难复盘的一类事故。改内容请走「改 draft → publish → version+1」。
@@ -19,15 +20,15 @@ import { toIso } from '../common/time.js';
 import { generateUlid } from '@dsh/shared';
 import type { PgPoolLike } from '../session/session-binding.js';
 
-/** 预设两态。 */
-export const PRESET_STATUSES = ['draft', 'published'] as const;
+/** 预设三态：`draft → published → archived`（B32-I11 增补归档态；不做不可变版本链）。 */
+export const PRESET_STATUSES = ['draft', 'published', 'archived'] as const;
 export type PresetStatus = (typeof PRESET_STATUSES)[number];
 
 export function isPresetStatus(value: unknown): value is PresetStatus {
   return typeof value === 'string' && (PRESET_STATUSES as readonly string[]).includes(value);
 }
 
-/** 只有 draft 能发布；published 已是终点（再发等于"改线上"，必须走版本+1的语义，不在这里静默放行）。 */
+/** 只有 draft 能发布；published/archived 已是终点。 */
 export function canPublish(from: PresetStatus): boolean {
   return from === 'draft';
 }
@@ -35,6 +36,16 @@ export function canPublish(from: PresetStatus): boolean {
 /** 只有 draft 能改内容。 */
 export function canEdit(from: PresetStatus): boolean {
   return from === 'draft';
+}
+
+/** 只有 draft 能物理删除（published/archived 必须走归档，不允许直接清掉线上契约）。 */
+export function canDelete(from: PresetStatus): boolean {
+  return from === 'draft';
+}
+
+/** 归档：published → archived；已 archived 再调为幂等（状态不变）。draft 不允许归档。 */
+export function canArchive(from: PresetStatus): boolean {
+  return from === 'published' || from === 'archived';
 }
 
 export interface Preset {
@@ -81,6 +92,22 @@ CREATE TABLE IF NOT EXISTS preset (
 CREATE INDEX IF NOT EXISTS idx_preset_org_status ON preset (org_id, status);
 -- PG 里 NULL 在唯一索引中互不相等，平台通用预设会重复建；用 COALESCE 把 NULL 折成空串参与唯一性。
 CREATE UNIQUE INDEX IF NOT EXISTS uq_preset_org_name ON preset ((COALESCE(org_id, '')), name);
+`;
+
+/**
+ * B32-I11 · 归档态增量迁移（org/migrations/006_preset_archived.sql）。
+ * 002 建表时的行内 status CHECK 由 PG 自动命名为 `preset_status_check`；本迁移扩展枚举，
+ * 并放宽 `published_at` 一致性约束：archived 行由 published 降级而来，`published_at` 仍必须有值。
+ */
+export const PRESET_ARCHIVE_DDL = `-- B32-I11 · 预设第三态 archived（归档）：发布后的退役标记，不做不可变版本链。
+-- 002 行内 status CHECK 由 PG 自动命名 preset_status_check；本迁移扩展枚举并放宽 published_at 一致性约束。
+ALTER TABLE preset DROP CONSTRAINT IF EXISTS preset_status_check;
+ALTER TABLE preset ADD CONSTRAINT preset_status_check CHECK (status IN ('draft','published','archived'));
+ALTER TABLE preset DROP CONSTRAINT IF EXISTS chk_preset_published_at;
+ALTER TABLE preset ADD CONSTRAINT chk_preset_published_at CHECK (
+  (status = 'draft' AND published_at IS NULL)
+  OR (status IN ('published','archived') AND published_at IS NOT NULL)
+);
 `;
 
 const PRESET_COLUMNS =
@@ -252,6 +279,49 @@ export class PresetRepository {
     );
     if (rows.length === 0) {
       throw new Error(`preset.publish 并发冲突：${presetId} 状态已被改写`);
+    }
+    return mapRow(rows[0]);
+  }
+
+  /**
+   * 删除：只允许 draft（条件 DELETE 带 `status='draft'` 闸）。
+   * published/archived 不进物理删除路径——线上契约必须先归档，由控制器在前置读取层拦 409。
+   */
+  async deleteDraft(presetId: string): Promise<void> {
+    const current = await this.get(presetId);
+    if (current === null) throw new Error(`preset.deleteDraft 失败：预设不存在 ${presetId}`);
+    if (!canDelete(current.status)) {
+      throw new Error(`preset.deleteDraft 拒绝：${presetId} 非 draft，不能直接删除（${current.status}）`);
+    }
+    const { rows } = await this.pool.query(
+      `DELETE FROM preset WHERE preset_id = $1 AND status = 'draft' RETURNING preset_id`,
+      [presetId],
+    );
+    if (rows.length === 0) {
+      throw new Error(`preset.deleteDraft 并发冲突：${presetId} 状态已被改写`);
+    }
+  }
+
+  /**
+   * 归档：`published → archived`。已 archived 再调为幂等——不打 UPDATE、原样回当前行。
+   * draft 不允许归档（要撤草稿走删除）。
+   */
+  async archive(presetId: string): Promise<Preset> {
+    const current = await this.get(presetId);
+    if (current === null) throw new Error(`preset.archive 失败：预设不存在 ${presetId}`);
+    if (!canArchive(current.status)) {
+      throw new Error(`preset.archive 拒绝：${presetId} 为 draft，不能归档`);
+    }
+    if (current.status === 'archived') return current;
+    const { rows } = await this.pool.query(
+      `UPDATE preset
+          SET status = 'archived', updated_at = now()
+        WHERE preset_id = $1 AND status = 'published'
+        RETURNING ${PRESET_COLUMNS}`,
+      [presetId],
+    );
+    if (rows.length === 0) {
+      throw new Error(`preset.archive 并发冲突：${presetId} 状态已被改写`);
     }
     return mapRow(rows[0]);
   }
