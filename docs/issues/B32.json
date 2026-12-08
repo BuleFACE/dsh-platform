@@ -254,10 +254,11 @@
       ],
       "criteria": "create 首事件序号为 0；append 序号连续；flush 为唯一持久屏障且返回后立即可读到此前全部事件；同一事件标识重复 append 不产生重复序号",
       "verify_cmd": "pnpm --filter @deepseek-ai/dsh-session-persistence-nats exec vitest run test/write-store.test.ts; pnpm --filter @deepseek-ai/dsh-session-persistence-nats run test",
-      "evidence_tier": "B",
+      "evidence_tier": "A",
       "on_fail": "JetStream 去重语义与不产生重复序号冲突 → 回执写清冲突点报批次头改设计，不放宽判据",
-      "status": "planned",
-      "notes": "不改 src/index.ts（导出归 I04 一次性列全）"
+      "status": "merged",
+      "notes": "PR #248 合入 7d840bd，CI 四绿；write-store 8 例 + 契约 11 例；真机门用流 DSH_SESSIONS_GATE + KV dsh_session_headers_gate（Pod engine-bridge-5556598fcf-d49dp）后端级写读通过，sid=sess-i05-001，n=3 seqs=[0,1,2]，摘要 1bd96edca0ad8ffc，重复 Msg-Id duplicate=true 不增序号；live DSH_SESSIONS 521 条 / KV 585 条前后不变，门用物料用完即删；不改 src/index.ts（导出归 I04 一次性列全）",
+      "verify": "真机已验证"
     },
     {
       "id": "B32-I06",
