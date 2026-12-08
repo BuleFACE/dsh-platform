@@ -1,0 +1,41 @@
+# 证据 13 · B32-I08b-2c 修订版真机投放（live routing）
+
+时间：2026-12-08 23:45–23:52 (CST)
+提交：PR #263（squash 合入 `b6bf0300f74471cab32af54a28bd2564ed744689`），CI 四作业全绿（typecheck/test/lint/runtime-deps）
+机器：192.168.66.10 / k3s / ns dsh23；镜像 `engine-bridge-test:b30-a7c5436`（未重建，只换宿主侧 dist）
+
+## 部署侧校验（`/home/raticat/b32-pkg/@deepseek-ai/dsh-session-persistence-nats/dist`）
+- `pheader.` 命中 3（transport.js）
+- `transport.publish` 命中 0（write-store.js）→ (b) 口径：写侧不发布
+- `session/event` 命中 5、`session/flush` 命中 4（persistence.js）→ live routing 已进 dist
+- 备份 `dist.pre3`
+- ConfigMap `dsh-sdk-profile` rv 2485367（persistence-nats 激活态）
+- 滚动重启 → 新 Pod `engine-bridge-7884c4ffdc-mnmcl` 2/2、restarts 0/0
+
+原文：
+
+
+===== out32.txt =====
+
+=== 0. 基线：盘 / Pod / ConfigMap ===
+/dev/sda2       139G   95G   37G   73% /
+NAME                             READY   STATUS      RESTARTS         AGE     IP            NODE      NOMINATED NODE   READINESS GATES
+engine-bridge-6766ccff5-lwmhg    2/2     Running     0                15m     10.42.0.221   raticat   <none>           <none>
+2485367
+=== 1. 部署侧校验新 dist（pheader / 无 publish / live routing） ===
+pheader 命中: 3
+transport.publish 命中(应 0): 0
+session/event 监听命中: 5
+session/flush 监听命中: 4
+live routing 注释: 1
+-rw-r--r-- 1 root root  7170 12月 8日 23:45 /home/raticat/b32-pkg/@deepseek-ai/dsh-session-persistence-nats/dist/persistence.js
+-rw-r--r-- 1 root root 10624 12月 8日 23:45 /home/raticat/b32-pkg/@deepseek-ai/dsh-session-persistence-nats/dist/write-store.js
+=== 2. 滚动重启（ConfigMap 保持激活态） ===
+deployment.apps/engine-bridge restarted
+Waiting for deployment "engine-bridge" rollout to finish: 1 old replicas are pending termination...
+Waiting for deployment "engine-bridge" rollout to finish: 1 old replicas are pending termination...
+deployment "engine-bridge" successfully rolled out
+NAME                             READY   STATUS        RESTARTS         AGE     IP            NODE      NOMINATED NODE   READINESS GATES
+engine-bridge-6766ccff5-lwmhg    2/2     Terminating   0                15m     10.42.0.221   raticat   <none>           <none>
+engine-bridge-7884c4ffdc-mnmcl   2/2     Running       0                1s      10.42.0.222   raticat   <none>           <none>
+[exit=0]
