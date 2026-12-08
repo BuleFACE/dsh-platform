@@ -1,0 +1,40 @@
+B32-I13 CI / 定向测试摘录（2026-12-08）
+==========================================
+
+PR #250 head commit: 7f62b43e4052dc38a04a588b0892b222e86b8987
+base: batch/32
+squash merge: 7cae1a29a048f9cfff907fcd6528e103a495df44
+
+CI checks（GitHub check-runs，Node 24）
+---------------------------------------
+runtime-deps : success
+lint         : success
+typecheck    : success  (pnpm -r run build, tsc -p tsconfig.build.json)
+test         : success
+
+定向单测（本地 node22 复跑，结论以 CI Node24 闸门为准）
+-------------------------------------------------------
+命令：pnpm --filter @dsh/platform-core exec vitest run src/mcp/registry/mcp-registry.controller.test.ts
+
+RUN  v2.1.9 D:/DoubaoRepo/wt-b32-I10a/packages/platform-core
+ ✓ src/mcp/registry/mcp-registry.controller.test.ts (19 tests) 10ms
+
+ Test Files  1 passed (1)
+      Tests  19 passed (19)
+   Duration  76.13s
+
+类型检查：tsc -p tsconfig.build.json --noEmit 退出 0（无诊断输出）。
+
+19 例覆盖
+--------
+- matchMcpRegistryRoute：collection / item / test 三形状；多级段与兄弟路径 null
+- 登记两传输：stdio 201；streamable-http 201；自创第三种（websocket）400 INVALID_ARGUMENT
+- 密钥口径：顶层 token / apiKey / http Authorization 头 / env DB_PASSWORD 一律 400 MCP_SECRET_INLINE_REJECTED，仓储 list 仍为空；secretRef 形状非法 400 MCP_SECRET_REF_INVALID；合法 secretRef 登记 201，视图只回引用
+- 视图脱敏：http headers Authorization 打码 ***、Accept 原样；响应体不含明文 sk-secret-xyz；stdio.env DB_TOKEN 打码 ***、PLAIN_FLAG 原样；响应体不含明文 tok-plain
+- 生命周期：PATCH 改名 / 置 disabled 200；DELETE 后列表为空；不存在 404 MCP_SERVER_NOT_FOUND；scope 不足 403 TOKEN_SCOPE_MISMATCH
+- test 连接：200 回工具列表与 serverInfo；超时 504 MCP_TEST_TIMEOUT；连接失败 502 MCP_TEST_CONNECT_FAILED；协议错误 502 MCP_TEST_PROTOCOL_ERROR；引用缺失 400 MCP_SECRET_REF_MISSING；不存在连接 404 MCP_SERVER_NOT_FOUND
+
+备注
+----
+- 测试连接适配器段 1 为 deferred 占位：未装配真实 MCP 客户端时回 MCP_TEST_CONNECT_FAILED，不伪造成功。
+- 真机段（/v1/mcp 走身份面）因报批单 D（R2）未执行而空缺，待身份面窗口补；本摘录不含真机原始输出。

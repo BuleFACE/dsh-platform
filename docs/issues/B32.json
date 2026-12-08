@@ -10,15 +10,15 @@
   "merge_to_main": "本批收口时一次性合 main",
   "total_issues": 19,
   "waves": {
-    "1": "I01 / I02 / I03 / I09（并行 4 条，文件互斥）",
-    "2": "I04（←G-1/2/3）/ I10a / I10b / I11（并行 4 条；I10a 串行于 I09）",
-    "3": "I05 / I06 / I13（并行 3 条，文件互斥）",
-    "4": "I07",
-    "5": "I08 / I12（I12 串行于 I07）",
-    "6": "I14a / I15（并行 2 条，文件互斥）",
-    "7": "I14b",
-    "8": "I16",
-    "9": "I17"
+    "1": {"id": "W1", "members": ["I01", "I02", "I03", "I09"], "status": "done", "done": ["I01", "I02", "I03", "I09"], "note": "并行 4 条，文件互斥"},
+    "2": {"id": "W2", "members": ["I04", "I10a", "I10b", "I11"], "status": "done", "done": ["I04", "I10a", "I10b", "I11"], "note": "I04 ←G-1/2/3；I10a 串行于 I09；其余并行 4 条"},
+    "3": {"id": "W3", "members": ["I05", "I06", "I13"], "status": "done", "done": ["I05", "I06", "I13"], "note": "并行 3 条，文件互斥"},
+    "4": {"id": "W4", "members": ["I07"], "status": "in_progress", "done": [], "note": ""},
+    "5": {"id": "W5", "members": ["I08", "I12"], "status": "not_started", "done": [], "note": "I12 串行于 I07"},
+    "6": {"id": "W6", "members": ["I14a", "I15"], "status": "not_started", "done": [], "note": "并行 2 条，文件互斥"},
+    "7": {"id": "W7", "members": ["I14b"], "status": "not_started", "done": [], "note": ""},
+    "8": {"id": "W8", "members": ["I16"], "status": "not_started", "done": [], "note": ""},
+    "9": {"id": "W9", "members": ["I17"], "status": "not_started", "done": [], "note": ""}
   },
   "critical_path": {
     "issues": [
@@ -462,8 +462,9 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/mcp/registry; 全包 test 绿; Select-String -Path src/mcp/registry -Pattern 'Authorization' 无明文值拼接",
       "evidence_tier": "B",
       "on_fail": "真实上游不可达 → 用仓内 fake MCP 端点跑通，回执标注「假端点只证请求与头透传」，不许写对接真实 MCP 已验证",
-      "status": "planned",
-      "notes": ""
+      "status": "merged",
+      "notes": "PR #250 合入 7cae1a2，B 档，CI 四绿（runtime-deps/lint/typecheck/test）；控制器 19 例定向全绿。两条定稿传输 stdio / streamable-http；明文密钥 MCP_SECRET_INLINE_REJECTED，引用形状非法 MCP_SECRET_REF_INVALID、运行期引用缺失 MCP_SECRET_REF_MISSING 三分；test 走 initialize + tools/list，10s 超时，超时 MCP_TEST_TIMEOUT(504)/连接失败 MCP_TEST_CONNECT_FAILED(502)/协议错误 MCP_TEST_PROTOCOL_ERROR(502)；视图密钥键打码，单测断言序列化响应不含明文。未改 app.module.ts（I09 文件，属 I09→I12 串行对）；控制器接进挂载运行时的一行接线待 I09 窗口补。测试连接适配器为 deferred 占位，未装配回 MCP_TEST_CONNECT_FAILED，不引 MCP SDK 运行时依赖；段 1 内存仓储，PG 表结构与迁移归后续 issue。",
+      "verify": "CI 通过、真机待 D 窗口"
     },
     {
       "id": "B32-I14a",
@@ -616,3 +617,4 @@
     "count_matches_design": "设计 4.2 表 19 行，编号 I01–I09、I10a、I10b、I11–I13、I14a、I14b、I15–I17 连续无回退"
   }
 }
+
