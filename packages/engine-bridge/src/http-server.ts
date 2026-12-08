@@ -74,6 +74,19 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
+/**
+ * 解析会话 `resume` 标志（B32-I07）：
+ * - 布尔原样接受；字符串仅接受 `"true"` / `"false"`；省略按 false；
+ * - 数字、对象、数组、`"yes"` 等其他形态一律 400 `INVALID_RESUME`，不静默降级。
+ */
+function parseResumeFlag(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (typeof value === 'boolean') return value;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  throw new BridgeHttpError(400, 'INVALID_RESUME', 'resume 必须是布尔值或字符串 "true"/"false"');
+}
+
 function bindView(record: SessionBindRecord): Record<string, unknown> {
   return {
     sessionId: record.sessionId,
@@ -146,7 +159,8 @@ async function handle(
     if (agentPreset !== undefined && !PRESET_ID_RE.test(agentPreset)) {
       throw new BridgeHttpError(400, 'INVALID_PRESET_ID', 'agentPreset 含非法字符');
     }
-    const record = runner.openSession({ sessionId, cwd, env, agentPreset });
+    const resume = parseResumeFlag(body.resume);
+    const record = runner.openSession({ sessionId, cwd, env, agentPreset, resume });
     // 通道休眠时响应体与既有契约完全一致；仅在通道启用时回带装载结果（mounted/dormant/unwired/failed）。
     if (agentPreset !== undefined && presetChannel.enabled) {
       // 续接与否**不取 record.resumed**：runner 的 resumed 只表示「客户端带了已知 id」，
@@ -159,10 +173,23 @@ async function handle(
         resume: presetResume,
         cwd: record.cwd,
       });
-      sendJson(res, 200, { sessionId: record.sessionId, cwd: record.cwd, agentPreset: outcome });
+      const payload: Record<string, unknown> = { sessionId: record.sessionId, cwd: record.cwd, agentPreset: outcome };
+      // 仅显式带 resume 才追加 resumed/eventCount；不带 resume 时响应体与现网逐字一致。
+      if (resume) {
+        const events = await runner.replayEvents(record.sessionId);
+        payload.resumed = resume;
+        payload.eventCount = events.length;
+      }
+      sendJson(res, 200, payload);
       return;
     }
-    sendJson(res, 200, { sessionId: record.sessionId, cwd: record.cwd });
+    const payload: Record<string, unknown> = { sessionId: record.sessionId, cwd: record.cwd };
+    if (resume) {
+      const events = await runner.replayEvents(record.sessionId);
+      payload.resumed = resume;
+      payload.eventCount = events.length;
+    }
+    sendJson(res, 200, payload);
     return;
   }
 
@@ -432,3 +459,4 @@ async function handle(
 
   sendError(res, 404, 'NOT_FOUND', `路径不存在: ${path}`);
 }
+
