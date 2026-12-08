@@ -93,9 +93,12 @@
         "I14a",
         "I15"
       ],
-      "status": "in_progress",
-      "done": [],
-      "note": "B32 剩余主线起点（2026-12-09 转段）：I14a、I15 并行 2 条、文件互斥。分工：I14a 落预设进程级补丁渲染（packages/platform-core/src/preset-materialize/），I15 落会话登记与平台侧会话接口（packages/platform-core/src/session/）。I08b 遗留不阻塞本波。"
+      "status": "completed",
+      "done": [
+        "I14a",
+        "I15"
+      ],
+      "note": "B32 剩余主线起点（2026-12-09 转段）：I14a、I15 并行 2 条、文件互斥。分工：I14a 落预设进程级补丁渲染（packages/platform-core/src/preset-materialize/），I15 落会话登记与平台侧会话接口（packages/platform-core/src/session/）。I08b 遗留不阻塞本波。 【收口 2026-12-09】两条同轮并行、均按各自 PR 指 batch/32 合入：I14a（#267）代码+CI 全绿，tier=B 无真机；I15（#268）代码+CI 全绿但真机段 blocked（现网 platform-core=v23，`/v1/sessions` 404，迁移未在现网库执行），置 `code_merged_live_blocked`。故 W6 按「两条合入」收口；真机复跑清单（GET 200 / resume 命中 / 409 / 004 迁移实执行）挂到 W7 发布门入口前置，不得跳过。"
     },
     "7": {
       "id": "W7",
@@ -517,11 +520,11 @@
         "deploy/k8s/dsh23/",
         "docs/reviews/B32-I08b-回执.md"
       ],
-      "criteria": "批次头 2026-12-08 列为目标方案，**前置是必须先证引擎写侧真能用**（本轮 events count=0 说明 turn 路径上引擎 flush 从未成功执行过，在没证明它可写之前砍桥侧＝零写手，绝对不许）。① 桥侧 `NatsEventStore` 降级为只透传/审计（不再做 canonical append，或 `DSH_EVENT_STORE` 改为 audit）；② 引擎写侧 `appendUnstoredSuffix` 实测写入事件 >0（同一 turn 内 `DSH_SESSIONS` 增量等于事件数、单价写入、无重复）；③ `resume`/`eventCount` 与 header 同源（同一写手给出，不得两套计数）；④ 需要 bridge 镜像重建通道（现网 tag `-test:b30-a7c5436`，走 GitHub Actions），故 tier=A：报用户批准镜像重建与拉取，VM 根盘余量先 df。",
+      "criteria": "批次头 2026-12-08 列为目标方案，**前置是必须先证引擎写侧真能用**（本轮 events count=0 说明 turn 路径上引擎 flush 从未成功执行过，在没证明它可写之前砍桥侧＝零写手，绝对不许）。① 桥侧 `NatsEventStore` 降级为只透传/审计（不再做 canonical append，或 `DSH_EVENT_STORE` 改为 audit）；② 引擎写侧 `appendUnstoredSuffix` 实测写入事件 >0（同一 turn 内 `DSH_SESSIONS` 增量等于事件数、单价写入、无重复）；③ `resume`/`eventCount` 与 header 同源（同一写手给出，不得两套计数）；④ 需要 bridge 镜像重建通道（现网 tag `-test:b30-a7c5436`，走 GitHub Actions），故 tier=A：报用户批准镜像重建与拉取，VM 根盘余量先 df。 【BD36 定稿 2026-12-09｜双层信封】① 外层保持现有域事件信封**不变**（`eventId/sessionId/runId/turnId/type/occurredAt/schemaVersion/producer/principal/sensitivity/traceId/payload/sequence/writerEpoch` 原样，B32 的 REST/审计消费方不动），新增 `payload.dsh` 存放 seam 原生 `SessionEvent`（`type`/`seq`/`data` 原样）；② 引擎读侧**只读** `payload.dsh`，不再对域信封做投影反解；③ 三条判据：**（a）旧域事件消费者不改一行仍能跑**（读 `payload` 既有字段的消费方零改动通过既有用例）；**（b）`payload.dsh` 可无损还原 seam 事件**（回放出的 `type/seq/data` 与写侧原事件逐字段相等，seq 连续无缺号）；**（c）同一 subject 单写手**（`dsh.session.<sid>.event` 只有一个写入方，msgId 单一口径，每逻辑事件单条落流）。",
       "verify_cmd": "CI 四作业 + 真机五段复跑（I08b-3 判据原样）",
       "evidence_tier": "A（代码 + 真机 + 镜像重建）",
       "status": "pending",
-      "notes": "批次头 2026-12-08 原文定调：① 是目标方案但需镜像重建通道，会把一轮从「代码+真机」拖成「代码+构建+拉镜像」，且 VM 根盘只剩 37G，故本轮不选；③（桥侧兼容 v1/v4 双 shape）已明确否决——长期双写两套 schema，债务只会滚大。",
+      "notes": "批次头 2026-12-08 原文定调：① 是目标方案但需镜像重建通道，会把一轮从「代码+真机」拖成「代码+构建+拉镜像」，且 VM 根盘只剩 37G，故本轮不选；③（桥侧兼容 v1/v4 双 shape）已明确否决——长期双写两套 schema，债务只会滚大。 BD36 根治方案定稿（2026-12-09 批次头）：采用**双层信封**。否决项与理由——① 引擎侧投影反解：有损（`payload` 里没有原事件，只有 `resumed/cwd`），否决；② 把桥整体改成 seam 形状：会打断 B32 现有域事件消费方，否决；③ 双层信封是唯一「两套消费者都无损、只加字段不迁移数据」的路。代价：写侧要改桥 → 必须走镜像重建 → 只能单列批次，不在 B32 内做（与本条既有前置一致）；镜像重建窗口与 VM 根盘余量（本轮实查 37G/73%）在批次开工前复核。",
       "note": "tier=A。前置追加：除「桥侧退位 + 镜像重建通道 + 单写手」外，还须先解 BD36（域事件 ⇄ seam 事件的数据模型归属）；随 I08b 一起排到 B33 之后的独立批次。"
     },
     {
@@ -673,8 +676,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/preset-materialize; 全包 test 绿",
       "evidence_tier": "B",
       "on_fail": "Gitea 物化与平台补丁两链合并方式不通（风险 7）→ 先停并报批次头在测试机实证，不许自造第三种渲染入口",
-      "status": "in_progress",
-      "notes": "preset-composer.ts 归本条；preset.controller/repository 归 I11。代码已提 PR #267，待 CI/合入"
+      "status": "merged",
+      "notes": "preset-composer.ts 归本条；preset.controller/repository 归 I11。代码已提 PR #267，待 CI/合入 已合入（#267，squash 后头 57f73f1b）：CI 四作业全绿；产物 packages/platform-core/src/preset-materialize/render.ts（进程级 `- insert:` 补丁行，MCP id=`mcp-<url sha12>`、插件 id=`plugin-<name>`；字节幂等 + digest 稳定；工具交集为空 fail-closed `PRESET_TOOL_INTERSECT_EMPTY`）。tier=B 无真机段，回执只写单测/CI，不写已验证。"
     },
     {
       "id": "B32-I14b",
@@ -718,8 +721,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/session; 全包 test 绿; 真机 curl -H 'Authorization: Bearer $K' /v1/sessions 200 且 POST .../resume 命中续接",
       "evidence_tier": "B（+真机 A）",
       "on_fail": "session_binding 既有 DDL 冲突 → 只做增量列 ADD COLUMN IF NOT EXISTS，不动既有列；无法回避则停并报批次头改设计",
-      "status": "in_progress",
-      "notes": "platform-core 会话接口全部归本条（I07 已让出）；代码已提 PR #268，待 CI/合入"
+      "status": "code_merged_live_blocked",
+      "notes": "platform-core 会话接口全部归本条（I07 已让出）；代码已提 PR #268，待 CI/合入 已合入（#268，squash 后头 4416b0c1）：四端点 + 409 AGENT_NOT_ACTIVE + 004 增量迁移（last_seq/preset_version，`ADD COLUMN IF NOT EXISTS`，state 列与五值 CHECK 原样未动）三处同改，CI 四作业全绿。真机段 blocked：现网 platform-core 仍是 `platform-core:v23`（本轮实查 deploy 镜像未换），`GET /v1/sessions` 404、`POST .../resume` 未命中；迁移未在现网库执行（表无 last_seq/preset_version）。按红线 PR 不构建镜像、VM 只拉不构建，真机 200 + resume 命中 + 409 取证待镜像窗口复跑，不得记作已验证。另：本片区鉴权实况为 `X-Internal-Token`（bind/c7/trace/session 同款 `safeTokenEqual` + `config.archive.internalToken`，fail-closed），台账 verify_cmd 写的 `Authorization: Bearer` 与仓内不符，已按实况执行并记入证据 01。"
     },
     {
       "id": "B32-I16",
@@ -770,7 +773,8 @@
     "门与身份面的授权集中在 docs/reviews/B32-报批单.md，一次签掉；未批前门不跑、I04 不派。",
     "BD33 决断（批次头 2026-12-08）：过渡选 ②「键/桶分离 + 单一权威」——后端包 header 换独立命名空间（`pheader.<sid>`/独立桶），桥侧 `header.<sid>` 保 resume/eventCount 唯一权威；目标列 ① 为 B32-I08b-4（tier=A，前置=先证引擎写侧可用，需镜像重建通道）；③（桥侧兼容 v1/v4）否决。实测补记 BD34：引擎写侧确已接线且与桥侧同 subject、msgId 不一致，故 ② 必须连事件通道归属同批定，不许只改 header 键。",
     "BD35 待批（2026-12-08）：(b) 过渡期记账口径——引擎侧事件数（97）≠ 桥侧 canonical 落流数（63），读侧 TRIMMED 判定越权。建议 P-a：expected 取桥侧 `header.lastSequence+1`，pheader 仅作「本包被触达 + 记账水位」观测；P-b/P-c 备选。未批准前不改读侧判定代码、不动五段判据。",
-    "BD36 处置（2026-12-09 批次头硬边界执行）：P-a 落地后段②③ 绿、段④ 红（RESUME_FAILED / TRIMMED），不再现场改代码。`B32-I08b` 标 blocked，连同 `B32-I08b-4` 整体排到 B33 之后的独立批次（编号待定，前置＝单一写手 + 单一数据模型 + 镜像重建通道）；W5 置 blocked、当轮转 W6（I14a/I15）。"
+    "BD36 处置（2026-12-09 批次头硬边界执行）：P-a 落地后段②③ 绿、段④ 红（RESUME_FAILED / TRIMMED），不再现场改代码。`B32-I08b` 标 blocked，连同 `B32-I08b-4` 整体排到 B33 之后的独立批次（编号待定，前置＝单一写手 + 单一数据模型 + 镜像重建通道）；W5 置 blocked、当轮转 W6（I14a/I15）。",
+    "BD36 决断（2026-12-09 批次头定案）：根治走**双层信封**——外层域信封不动 + 新增 `payload.dsh` 存 seam 原生 `SessionEvent`，引擎读侧只读 `payload.dsh`；否决「引擎侧投影反解（有损）」与「桥整体改 seam 形状（打断 B32 消费方）」。因写侧要改桥、必须镜像重建，故单列批次（B33 之后），不在 B32 内做；配套判据见 `B32-I08b-4` criteria（旧消费者零改动仍能跑 / `payload.dsh` 可无损还原 / 同一 subject 单写手）。"
   ],
   "doc_debt": [
     "BD1 说明书 §9.9.5（:1357）「工作区本体不在 emptyDir 内」与实测冲突，B32-I01 回改为「不在 home emptyDir 内」。",
@@ -808,7 +812,8 @@
     "BD33（I08b-3 实测）桥侧 store 与后端包对同一 KV 键 `header.<sid>` 的写侧所有权冲突（BD32 的升级版）：BD32 只是桶里混住 `event.*` 外键（读侧过滤即可），本条是两侧都用 `header.<sid>` 但 schema 不兼容 —— 后端包 seam 契约 `{header:{version:4,…},inheritedEventCount,eventCount,materialized,owner,leaseExpiresAt}`，桥 `NatsEventStore` 要求 `{version:1,sessionId,writerId,writerEpoch,leaseExpiresAt,lastSequence,pending?}`；后端包接管 sessionPersistence 后先写该键，桥侧 validateHeader 判 `unsupported shape`，append 失败、DSH_SESSIONS 零新增（I08b-3 段①红）。处置待批次头拍板：①桥侧退位（canonical 交后端包，动 bridge 代码与镜像口径）；②键/桶分离但统一 resume/eventCount 权威；③桥侧兼容双形状（最小改动、长期双写）。不动 DSH_SESSIONS 流配置、不动 secret/auth env。",
     "BD34（I08b-3 事实核查）两侧 canonical 事件写同一 subject `${prefix}.<sid>.event` / 同一流 `DSH_SESSIONS`，但 msgId 口径不同：桥侧 `${sid}:${eventId}`（natsMessageId），后端包 `${sid}:seq:${seq}`（write-store composeMsgId，dist 第 91 行）。流 duplicate_window=120s 只按 msgId 去重，故同一逻辑事件会落两条不同 seq —— 「只把 header 键改成 pheader 让路」不足以完成 ②，事件通道必须同批定归属（独立前缀/独立流/或引擎不写 canonical），判定标准为复跑后每事件单条且 msgId 口径单一。",
     "BD35 记账口径结构性偏差（2026-12-08 实测）：过渡期（(b)，写手=桥侧 I07）下，后端包 `pheader.<sid>.eventCount` = 引擎会话日志长度（实测 97），桥侧 canonical 落流 = 63（`header.lastSequence=62`），差 34 条——引擎 `session/event` 覆盖引擎日志全部事件，桥侧只写对外 canonical 事件，二者不是同一集合。故 `NatsReadStore` 拿 `pheader.eventCount` 当 expected 判 `SESSION_EVENTS_TRIMMED` 属结构性误判。候选口径 P-a（读侧 expected 改由桥侧 `header.lastSequence+1` 给出，pheader 退为观测）/ P-b（pheader 双栏 `engineEventCount`+`streamSeqHigh`）/ P-c（过渡期不比 pheader，I08b-4 后恢复严格相等），**改判据须先批准**。",
-    "BD36 canonical 事件体与 seam 事件不同构（2026-12-09 真机实证）：桥侧 `dsh.session.<sid>.event` 落的是 B32 域事件信封（`eventId/runId/turnId/type/occurredAt/schemaVersion/producer/principal/sensitivity/traceId/payload/sequence/writerEpoch`，例 `run.started/sequence=0`、`user.message/sequence=1`、`run.error/sequence=65`），**没有 `seq`/`time`/`data`**；引擎 seam 要的是 `SessionEvent`（`type:\"turn/start\"…`+`seq`+`data`）。故「读侧从 NATS 读 canonical 供引擎 resume」在事件体层面不成立，P-a 只修好了判定基准（TRIMMED 判定权归 canonical），没修好可回放性；旁证：回退 jsonl 后本包 readEvents 读新 jsonl 会话仍报同一 `expected 0, retained undefined`。定性：需数据模型级方案（域事件⇄seam 事件映射或单一事件模型），随 I08b 整体排到 B33 之后的独立批次。"
+    "BD36 canonical 事件体与 seam 事件不同构（2026-12-09 真机实证）：桥侧 `dsh.session.<sid>.event` 落的是 B32 域事件信封（`eventId/runId/turnId/type/occurredAt/schemaVersion/producer/principal/sensitivity/traceId/payload/sequence/writerEpoch`，例 `run.started/sequence=0`、`user.message/sequence=1`、`run.error/sequence=65`），**没有 `seq`/`time`/`data`**；引擎 seam 要的是 `SessionEvent`（`type:\"turn/start\"…`+`seq`+`data`）。故「读侧从 NATS 读 canonical 供引擎 resume」在事件体层面不成立，P-a 只修好了判定基准（TRIMMED 判定权归 canonical），没修好可回放性；旁证：回退 jsonl 后本包 readEvents 读新 jsonl 会话仍报同一 `expected 0, retained undefined`。定性：需数据模型级方案（域事件⇄seam 事件映射或单一事件模型），随 I08b 整体排到 B33 之后的独立批次。",
+    "BD36 定稿后的文档欠账（2026-12-09）：① **过渡期四面必须一次定齐**——键所有权（BD33）、事件写手与 msgId 口径（BD34）、完整性判据（BD35）、数据模型（BD36），缺一面必在第四面红；BD33→BD36 是同一缺口的四次显影，不许再按单面打补丁。② 该结论写成**设计说明书 v2.6 的修订说明条目**，**随 W7 发布门一起出、不单开 PR**；条目要点：四面定义与判定口径、四个 BD 的显影顺序、双层信封根治路径（外层域信封不动 + `payload.dsh` + 单写手）、以及「只加字段不迁移数据」的兼容承诺。"
   ],
   "self_check": {
     "file_overlap_within_wave": "已逐波两两比对，无重叠；三组同文件串行对见 serial_pairs",
