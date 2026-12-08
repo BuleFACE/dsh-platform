@@ -98,7 +98,7 @@
         "I14a",
         "I15"
       ],
-      "note": "B32 剩余主线起点（2026-12-09 转段）：I14a、I15 并行 2 条、文件互斥。分工：I14a 落预设进程级补丁渲染（packages/platform-core/src/preset-materialize/），I15 落会话登记与平台侧会话接口（packages/platform-core/src/session/）。I08b 遗留不阻塞本波。 【收口 2026-12-09】两条同轮并行、均按各自 PR 指 batch/32 合入：I14a（#267）代码+CI 全绿，tier=B 无真机；I15（#268）代码+CI 全绿但真机段 blocked（现网 platform-core=v23，`/v1/sessions` 404，迁移未在现网库执行），置 `code_merged_live_blocked`。故 W6 按「两条合入」收口；真机复跑清单（GET 200 / resume 命中 / 409 / 004 迁移实执行）挂到 W7 发布门入口前置，不得跳过。"
+      "note": "B32 剩余主线起点（2026-12-09 转段）：I14a、I15 并行 2 条、文件互斥。分工：I14a 落预设进程级补丁渲染（packages/platform-core/src/preset-materialize/），I15 落会话登记与平台侧会话接口（packages/platform-core/src/session/）。I08b 遗留不阻塞本波。 【收口 2026-12-09】两条同轮并行、均按各自 PR 指 batch/32 合入：I14a（#267）代码+CI 全绿，tier=B 无真机；I15（#268）代码+CI 全绿，真机段已于 2026-12-09 补跑并全部命中（列表 200 / resume 201 且 resumed:true / 退役续接 409 AGENT_NOT_ACTIVE / Bearer 负例 401，004 迁移在现网库实执行），置 `completed`，证据 `docs/reviews/B32-I15-真机段-回执.md` §5 与 `docs/reviews/assets/B32-I15-real/`。故 W6 两条均按「代码+真机」收口；原先挂 W7 的真机复跑清单已核销。"
     },
     "7": {
       "id": "W7",
@@ -728,8 +728,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/session; 全包 test 绿; 真机 curl -H 'X-Internal-Token: $INTERNAL_TOKEN' /v1/sessions 200 且 POST .../resume 命中续接",
       "evidence_tier": "B（+真机 A）",
       "on_fail": "session_binding 既有 DDL 冲突 → 只做增量列 ADD COLUMN IF NOT EXISTS，不动既有列；无法回避则停并报批次头改设计",
-      "status": "code_merged_live_blocked",
-      "notes": "platform-core 会话接口全部归本条（I07 已让出）；代码已提 PR #268，待 CI/合入 已合入（#268，squash 后头 4416b0c1）：四端点 + 409 AGENT_NOT_ACTIVE + 004 增量迁移（last_seq/preset_version，`ADD COLUMN IF NOT EXISTS`，state 列与五值 CHECK 原样未动）三处同改，CI 四作业全绿。真机段 blocked：现网 platform-core 仍是 `platform-core:v23`（本轮实查 deploy 镜像未换），`GET /v1/sessions` 404、`POST .../resume` 未命中；迁移未在现网库执行（表无 last_seq/preset_version）。按红线 PR 不构建镜像、VM 只拉不构建，真机 200 + resume 命中 + 409 取证待镜像窗口复跑，不得记作已验证。另：本片区鉴权实况为 `X-Internal-Token`（bind/c7/trace/session 同款 `safeTokenEqual` + `config.archive.internalToken`，fail-closed），台账 verify_cmd 写的 `Authorization: Bearer` 与仓内不符，已按实况执行并记入证据 01。【订正 2026-12-09】verify_cmd 鉴权头由 `Authorization: Bearer $K` 改为 `X-Internal-Token: $INTERNAL_TOKEN`：仓内 `/v1/sessions*` 守卫实况为 X-Internal-Token（`safeTokenEqual` + `config.archive.internalToken`，fail-closed），Bearer 头不被读取、用 Bearer 必 401；判据强度不变（端点真机可用 + resume 命中续接）。"
+      "status": "completed",
+      "notes": "platform-core 会话接口全部归本条（I07 已让出）；代码已提 PR #268，待 CI/合入 已合入（#268，squash 后头 4416b0c1）：四端点 + 409 AGENT_NOT_ACTIVE + 004 增量迁移（last_seq/preset_version，`ADD COLUMN IF NOT EXISTS`，state 列与五值 CHECK 原样未动）三处同改，CI 四作业全绿。真机段已验证（2026-12-09，现网 platform-core 换 test 镜像 `platform-core-test:b30-16ba833` 后）：① 004 迁移在现网库实执行（容器内 `node dist/session/migrate.js`，幂等 `ADD COLUMN IF NOT EXISTS` 增 `last_seq`/`preset_version`，既有 12 列 / 4 索引 / 触发器 / 其余 CHECK 均未动）；② 四条取证：`GET /v1/sessions` **200**（13 条在册绑定、含新字段 lastSeq/presetVersion）、`POST /v1/sessions/s-tp46lb17/resume` **201** `resumed:true`、退役智能体续接 **409 `AGENT_NOT_ACTIVE`**（绑定未被改动，样例行取证后清理）、`Authorization: Bearer` 与缺令牌均 **401 `UNAUTHORIZED`**（本片区只认 x-internal-token）。证据文件：`docs/reviews/B32-I15-真机段-回执.md` §5、`docs/reviews/assets/B32-I15-real/04-rest-probes.txt`、`docs/reviews/assets/B32-I15-real/05-schema-before-after.txt`、投放与 Pod/df 证据 `docs/reviews/assets/B32-I15-real/03-deploy-pods-df.txt`。残留（不影响本条判据）：仓库清单 `deploy/platform-core/04-platform-core.yaml` 的 tag 仍是 v23（现网已 `set image` 换新），清单同步归另一流；arm64 未验。另：本片区鉴权实况为 `X-Internal-Token`（bind/c7/trace/session 同款 `safeTokenEqual` + `config.archive.internalToken`，fail-closed），台账 verify_cmd 写的 `Authorization: Bearer` 与仓内不符，已按实况执行并记入证据 01。【订正 2026-12-09】verify_cmd 鉴权头由 `Authorization: Bearer $K` 改为 `X-Internal-Token: $INTERNAL_TOKEN`：仓内 `/v1/sessions*` 守卫实况为 X-Internal-Token（`safeTokenEqual` + `config.archive.internalToken`，fail-closed），Bearer 头不被读取、用 Bearer 必 401；判据强度不变（端点真机可用 + resume 命中续接）。"
     },
     {
       "id": "B32-I16",
