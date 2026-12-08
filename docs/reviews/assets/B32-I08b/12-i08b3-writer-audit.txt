@@ -1,0 +1,60 @@
+# 12 · I08b-3 事实核查：turn 路径上「引擎写侧」到底有没有接（BD33 ② 的前置问题）
+
+问题（批次头指定）：turn 路径上 `NatsWriteStore` 到底有没有被调用——是**没接线**，还是**被桥侧抢先**？若引擎也在写同一 subject，先停并落重复写证据。
+
+结论（两句）：**引擎写侧是接了的**（create 与 append 都有真实调用点，不是空装配）；**且与桥侧写同一个 subject**，只是 msgId 口径不同、JetStream 去重**不会**合并 —— 所以「只把 header 键改名」不足以完成 ②，必须连事件通道一起定归属。
+
+## 1. 引擎侧：写路径真实存在（静态锚点）
+
+    /app-runtime/dsh/node_modules/@deepseek-ai/dsh-agent-loop/lib/index.js
+    1654:  const persistence = this.runtime.ctx.get("sessionPersistence");
+    1658-1666: createStoredSession → await persistence.create(session.header, { inheritedEventCount, parentSource?, signal? })
+               → 返回 { handle, storedCount }
+    1674-1678: appendUnstoredSuffix(stored, session)：
+                 const suffix = session.snapshotEvents(SessionLogOffset(stored.storedCount));
+                 if (suffix.length > 0) await stored.handle.append(suffix);
+                 stored.storedCount += suffix.length;
+    1578:  await this.appendUnstoredSuffix(stored, session);      <- turn 结束时调用
+    1768:  await this.appendUnstoredSuffix(stored, preparation.session);
+
+即：**create 走 `persistence.create`，事件落盘走 `handle.append`**，两者都在 `dsh-agent-loop` 里被调用，属真实接线，不是"装了不用"。
+
+## 2. 为什么段①看到 events=0：不是"没接线"，是"被桥侧抢先"且桥侧先炸
+
+    /app/src/runner.ts
+     970:  const events = await this.eventStore.replay(sessionId, afterSequence);
+     972:  const latest = await this.eventStore.latestSequence(sessionId);
+    1980:  await this.eventStore.append(input);
+    2007:  await this.eventStore.append(input);
+    2061:  await this.eventStore.append(input);
+    2076:  void this.eventStore.append(input).catch(...)
+
+桥侧 `runner` 在**每条 canonical 事件产生时就 append**（4 个调用点），且是 `await`——段落①里 `EVENT_STORE_FAILURE` 正是这里抛的：
+`header.<sid>` 被后端包 `create()` 先写成 v4，桥侧 `validateHeader` 判 `unsupported shape`，append 失败并把整轮打成 error，
+于是引擎侧 `appendUnstoredSuffix`（在 turn 结束才 flush）根本没机会执行 → 流零新增（546 未变），KV `event.*` 0 条。
+
+## 3. 关键新事实：两侧写同一 subject，且 msgId 不同 → 去重不生效
+
+| 维度 | 桥侧 `NatsEventStore` | 后端包 `NatsWriteStore` |
+|---|---|---|
+| subject | `${subjectPrefix}.${sessionId}.event`（`nats-transport.ts:97` 注释、`eventSubject()`） | 同式：`eventSubject(prefix, sid) = \`${prefix}.${sid}.event\``（`transport.js`） |
+| stream | `DSH_SESSIONS`（subjects 仅 `dsh.session.>`） | 同一个 `DSH_SESSIONS` |
+| msgId | `${sessionId}:${eventId}`（`natsMessageId()`） | `${sessionId}:seq:${event.seq}`（`write-store.js:91` `composeMsgId`） |
+| 去重窗口 | 流级 `duplicate_window = 120000000000 ns`（120 s） |  同 |
+
+**msgId 口径不同 ⇒ 同一逻辑事件在 NATS 看来是两条不同消息 ⇒ 去重窗口吸收不了。** 一旦 BD33 的 header 键冲突被解决（后端包改 `pheader.<sid>`），
+两侧 append 都会成功，`DSH_SESSIONS` 就会**每个事件落两份**（`dsh.session.<sid>.event` 上两条不同 seq），I08b-3 段⑤「seq 0..n-1 连续、dup=0」必红，
+且 `header.lastSequence` / `eventCount` 与流水位对不上（两套计数）。
+
+## 4. 处置：停在这里，等归属拍板（不改、不重跑）
+
+按批次头纪律「若发现引擎也在写同一 subject，先停下来把重复写证据落下来再定」，本轮到此为止：
+
+- 未改后端包代码、未重新激活 persistence-nats、未重跑五段；
+- 未动 `DSH_SESSIONS` 流配置（8 GiB / max_age=0 / discard old / 120 s dup window 原样）；
+- ② 若要落地，除 `pheader.<sid>` 之外必须同时定**事件通道归属**（三选一）：
+  (a) 后端包事件换独立 subject 前缀（如 `dsh.persist.<sid>.event`）并扩流 subjects 或单开一流 —— 桥侧保 canonical 权威，最贴近 ② 原意；
+  (b) 后端包只落 header/元数据、事件 `append` 交给桥侧已有事件流（需要 seam 契约上承认"事件由外部写手负责"，属 ① 的一半）；
+  (c) 两侧统一 msgId 口径让去重合并（等价于承认双写，与 ③ 同类，不建议）。
+
+两条都不许单个落地：header 键与事件通道必须一起改，否则就是"改了还是红"或"看着绿其实双写"。
