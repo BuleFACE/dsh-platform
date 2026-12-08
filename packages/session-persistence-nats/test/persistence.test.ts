@@ -252,7 +252,9 @@ describe('B32-I08b-2a NatsSessionPersistence 五方法', () => {
     const live = { id: sid } as unknown as Session;
     await ctx.emit('session/event', live, event(0, 'turn/start'));
     await ctx.emit('session/event', live, event(1, 'step/start'));
-    await ctx.emit('session/flush', live);
+    // cordis 的 emit 是同步派发，不 await 监听器返回的 promise；这里用服务级 flush
+    // 当屏障（内部先排空 chains 再落物化），保证断言看到的是终态。
+    await svc.flush();
 
     // 写手仍归桥侧 I07：本后端一条流消息都不许发（BD34 回归锁）。
     expect(transport.publishCalls).toHaveLength(0);

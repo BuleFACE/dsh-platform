@@ -79,16 +79,16 @@ export class NatsSessionPersistence extends SessionPersistence {
     // 活会话路由（对照内置 jsonl/sqlite 后端的 install()）：seam 的落盘入口是
     // `sessions.flush()` 分发的 `session/flush`，事件来自 `session/event`；
     // 后端不订阅这两条就永远不会被 turn 路径触达（I08b-3 段① 首次实测暴露）。
-    const self = this;
-    ctx.effect(function* () {
-      yield ctx.on('session/event', (session: Session, event: SessionEvent) => {
-        self.enqueueAppend(session.id, event);
-      });
-      yield ctx.on('session/flush', (session: Session) => self.flushSession(session.id));
-      yield ctx.on('session/disposed', (session: Session) => {
-        void self.closeSession(session.id);
-      });
-    }, 'session-persistence-nats live routing');
+    // 监听挂在服务自己的 ctx 上，随 service fiber 卸载一并 dispose（与 dispose() 同序）。
+    ctx.on('session/event', (session: Session, event: SessionEvent) => {
+      this.enqueueAppend(session.id, event);
+    });
+    ctx.on('session/flush', (session: Session) => {
+      void this.flushSession(session.id);
+    });
+    ctx.on('session/disposed', (session: Session) => {
+      void this.closeSession(session.id);
+    });
   }
 
   /**
