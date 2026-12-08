@@ -353,8 +353,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/identity/credentials.controller.test.ts; 全包 test 绿; Select-String -Pattern 'secret' src/identity/credentials.controller.ts 仅出现在创建响应路径",
       "evidence_tier": "B",
       "on_fail": "仓储缺按智能体查列表 → 只读调用 listCredentials，不新增仓储方法（新增会与 I10a 争 identity.repository.ts）；确需新增则改由 I10a 预置、本条顺延",
-      "status": "planned",
-      "notes": "不改 identity.repository.ts（issueCredential/listCredentials/revokeCredential 已在位）"
+      "status": "merged",
+      "notes": "PR #245 合入 d682f34，B 档，CI 四绿；凭据签发/列表/吊销，明文密钥仅创建响应返回一次，列表无 secret 字段，吊销后验签只取 active；控制器 12 / 模块 15 / 挂载 27 / body 6 例定向全绿；不改 identity.repository.ts；状态口径「CI 通过、真机待验证」"
     },
     {
       "id": "B32-I11",
@@ -367,14 +367,15 @@
         "packages/platform-core/src/org/preset.controller.ts",
         "packages/platform-core/src/org/preset.repository.ts",
         "packages/platform-core/src/org/preset.controller.test.ts",
-        "packages/platform-core/src/org/preset.repository.test.ts"
+        "packages/platform-core/src/org/preset.repository.test.ts",
+        "packages/platform-core/src/org/migrations/006_preset_archived.sql"
       ],
       "criteria": "PUT 对已发布版本 409 PRESET_IMMUTABLE、对草稿可改；publish 生成新版本且旧版不可变；DELETE 仅允许删草稿；archive 幂等",
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/org/preset.controller.test.ts src/org/preset.repository.test.ts; 全包 test 绿",
       "evidence_tier": "B",
       "on_fail": "预设表无版本列 → 允许在本 issue 内加列，迁移只动 org/migrations/，不得改 session/migrations/（归 I15）",
-      "status": "planned",
-      "notes": ""
+      "status": "merged",
+      "notes": "PR #246 合入 8021190，B 档，CI 四绿；三态 draft/published/archived，DELETE 仅草稿 204，archive 幂等（二次 200 状态不变），PUT 已发布/已归档回 PRESET_IMMUTABLE；006 org 迁移扩 status 枚举与 published_at 约束（未触 session/migrations/）；控制器 40 / 仓储 27 例定向全绿，org+mount 436 例回归；回执 docs/reviews/B32-I11-回执.md；状态口径「CI 通过、真机待验证」"
     },
     {
       "id": "B32-I12",
@@ -562,7 +563,9 @@
     "BD21 引擎 turn 内不向 sessionPersistence 追加事件：headless one-shot 只调 create/close（trace 无 append），代码里 append 仅发生在 agent setup/resume 的 appendUnstoredSuffix；现行事件写手是 engine-bridge 的 nats-transport。I07 必须承担 append（订阅会话事件→handle.append），若改引擎写入点则触 R1，须另报（已并入设计 v2.4）。",
     "BD22 G-3 门桩的 NATS 连接不随进程退出关闭，one-shot 进程会挂到超时（exit 124）；生产为常驻进程不受影响，I04 需实现 dispose 时 drain（已并入设计 v2.4）。",
     "BD23 I09 引导的 member 角色暂未授予 session:rw/plugin:rw/mcp:rw 三枚新 rw 词（沿用日常 6 词）；三新词端点落点随 I10b/I13/I14a 承接。",
-    "BD24 生命周期审计（约定 3）归后续 issue：I10a 的状态迁移/软删除未写审计事件；退役智能体的会话/凭据连带处置不在本条。"
+    "BD24 生命周期审计（约定 3）归后续 issue：I10a 的状态迁移/软删除未写审计事件；退役智能体的会话/凭据连带处置不在本条。",
+    "BD25 I11 未做 archived 列表过滤与解除归档（unarchive）：当前 archived 为单向退役态；列表 ?status= 白名单仍只认 draft/published，archived 条目不出现在默认列表。",
+    "BD26 预设版本历史快照与「快照被篡改时发布/加载报错」归 I14b 发布门；I11 只做状态不可变，不固化清单快照、不做历史版本链。"
   ],
   "self_check": {
     "file_overlap_within_wave": "已逐波两两比对，无重叠；三组同文件串行对见 serial_pairs",
