@@ -13,7 +13,7 @@
     "1": {"id": "W1", "members": ["I01", "I02", "I03", "I09"], "status": "done", "done": ["I01", "I02", "I03", "I09"], "note": "并行 4 条，文件互斥"},
     "2": {"id": "W2", "members": ["I04", "I10a", "I10b", "I11"], "status": "done", "done": ["I04", "I10a", "I10b", "I11"], "note": "I04 ←G-1/2/3；I10a 串行于 I09；其余并行 4 条"},
     "3": {"id": "W3", "members": ["I05", "I06", "I13"], "status": "done", "done": ["I05", "I06", "I13"], "note": "并行 3 条，文件互斥"},
-    "4": {"id": "W4", "members": ["I07"], "status": "in_progress", "done": [], "note": ""},
+    "4": {"id": "W4", "members": ["I07"], "status": "done", "done": ["I07"], "note": ""},
     "5": {"id": "W5", "members": ["I08", "I12"], "status": "not_started", "done": [], "note": "I12 串行于 I07"},
     "6": {"id": "W6", "members": ["I14a", "I15"], "status": "not_started", "done": [], "note": "并行 2 条，文件互斥"},
     "7": {"id": "W7", "members": ["I14b"], "status": "not_started", "done": [], "note": ""},
@@ -314,8 +314,9 @@
       "verify_cmd": "pnpm --filter @dsh/engine-bridge exec vitest run src/http-server.resume.test.ts; pnpm --filter @dsh/engine-bridge run test（http-auth/http-lifecycle/bind.http 不得变红）",
       "evidence_tier": "B",
       "on_fail": "runner.openSession 不接受 resume → 只做 HTTP 层透传，runner 改造另立；旧用例变红一律不合",
-      "status": "planned",
-      "notes": "platform-core 侧会话接口一律归 I15，本条不碰"
+      "status": "merged",
+      "notes": "PR #251 合入 4f85ae8，B 档，CI 四绿；resume 定向 8 例，http-auth/http-lifecycle/bind.http 回归 19 例全绿。resume 布尔原样、字符串 \"true\"/\"false\" 接受、省略按 false；数字/\"yes\" 等非法类型 400 INVALID_RESUME；透传 runner.openSession({ resume })；带 resume 追加 resumed 与 eventCount（事件存储 replay 条数）；不带 resume 响应体与现网逐字一致。runner.openSession 本就接受 resume，未做 runner 改造，未改旧用例断言。未碰 runtime-catalog.ts（I07→I12 串行对）、app.module.ts、platform-core 其他文件、Dockerfile、PVC/PV、DSH_SESSIONS limit。引擎级 resume 整链真机归 I08，本条不写真机已验证。BD27 msgId 透传拆 I07b（见 BD29）。",
+      "verify": "CI 通过；引擎级整链真机归 I08"
     },
     {
       "id": "B32-I08",
@@ -608,7 +609,8 @@
     "BD25 I11 未做 archived 列表过滤与解除归档（unarchive）：当前 archived 为单向退役态；列表 ?status= 白名单仍只认 draft/published，archived 条目不出现在默认列表。",
     "BD26 预设版本历史快照与「快照被篡改时发布/加载报错」归 I14b 发布门；I11 只做状态不可变，不固化清单快照、不做历史版本链。",
     "BD27 msgID 分层：`seq` 是存储内序（同一会话内从 0 起的连续位置，随批次落位变化）；`eventId` 是跨层幂等键（跟随外部事件标识）。二者不等价、不能互换。重发场景：ack 丢失后重发，同一 eventId 若因批次重排拿到不同 seq，`<sid>:seq:n` 换值 → JetStream 判不出同一条 → 真写重；I07 若绕开 I05 的 publish 通道自己按 eventId 发，又会形成两条写路径并存。处置：eventId 只在写侧透传——`NatsWriteTransport.publish` 增可选 `msgId` 入参，appender 传 `<sid>:<eventId>`，不传回落 `<sid>:seq:<n>`（归 I07 窗口；I05 单写手场景下 seq 去重不回滚）；seam `SessionEvent` 结构不动，动上游契约须另报。",
-    "BD28 事件流容量取值：E（R5）取 `max_bytes` 8GiB（8589934592）不取原单 20GiB，`max_age` 保持 0。磁盘依据：测试 VM 根盘 139G、可用约 37G，kubelet 驱逐线约 21G；20GiB 流上限会顶进驱逐余量。`max_age` 保持 0（不按时间不可逆删除），满额仍 `discard=old`。注意：上限调大不等于续接一定通过；`SESSION_EVENTS_TRIMMED`（首条 seq 与 header 登记首序号不一致）判据一条不放松。"
+    "BD28 事件流容量取值：E（R5）取 `max_bytes` 8GiB（8589934592）不取原单 20GiB，`max_age` 保持 0。磁盘依据：测试 VM 根盘 139G、可用约 37G，kubelet 驱逐线约 21G；20GiB 流上限会顶进驱逐余量。`max_age` 保持 0（不按时间不可逆删除），满额仍 `discard=old`。注意：上限调大不等于续接一定通过；`SESSION_EVENTS_TRIMMED`（首条 seq 与 header 登记首序号不一致）判据一条不放松。",
+    "BD29（I07b）BD27 msgId 透传在 I07 窗口拆出：seam `SessionEvent`（来自 `@deepseek-ai/dsh-session`）事件体无 `eventId` 字段，后端包 write-store 拿不到 eventId 拼 `<sid>:<eventId>`；动 seam 上游契约须另报，不在 I07 范围。且 `NatsWriteTransport.publish` 位于后端包 `session-persistence-nats`，越出 I07「只动 engine-bridge/src」边界。待 I07b：①仅 engine-bridge/src 内新增 session-event-appender；②后端包 publish 只加可选 `msgId`、不改现有签名与测试；③appender 传 `<sid>:<eventId>`，不传回落 `<sid>:seq:<n>`。三条同时满足才落地；I05 单写手 seq 去重不回滚。"
   ],
   "self_check": {
     "file_overlap_within_wave": "已逐波两两比对，无重叠；三组同文件串行对见 serial_pairs",
@@ -617,4 +619,5 @@
     "count_matches_design": "设计 4.2 表 19 行，编号 I01–I09、I10a、I10b、I11–I13、I14a、I14b、I15–I17 连续无回退"
   }
 }
+
 
