@@ -219,8 +219,8 @@
       "verify_cmd": "pnpm install --frozen-lockfile; pnpm --filter dsh-session-persistence-nats run build; pnpm --filter dsh-session-persistence-nats run test（全绿，计数以实际用例为准）; pnpm ls -r --depth -1 含该包名; 断言测试文件命中 storage-contract、且不含自写的 assertStoredId/assertVersion/assertContiguous 定义",
       "evidence_tier": "B",
       "on_fail": "引擎包未导出 seam 类型 → 本地自带类型并在回执写明「类型为本地副本」，禁把相似接口当契约；seam 包未随包分发 storage-contract → 回执写实测路径与版本并报批次头改设计，不许回头自写 13 条；lockfile 冲突 → 批次头统一重锁，不在 issue 分支手改",
-      "status": "planned",
-      "notes": ""
+      "status": "merged",
+      "notes": "PR #243 合入 9e4dcee，B 档，CI 四绿；三包整目录（nats 2.29.3 + nkeys.js 1.1.0 + tweetnacl 1.0.3）；映射口径 msgID=<sid>:<eventId>、stream seq 0 起连续偏移、SESSION_EVENTS_TRIMMED 与 dispose drain 已入契约；状态口径「CI 通过、真机待验证」"
     },
     {
       "id": "B32-I05",
@@ -334,8 +334,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/identity/agents.controller.test.ts; 全包 test 绿",
       "evidence_tier": "B",
       "on_fail": "与 B29 既定状态机冲突 → 只做映射不改写，冲突点写回执报批次头",
-      "status": "planned",
-      "notes": "串行于 I09（同触 agents.controller.ts）；仓储层 setAgentStatus 已在位"
+      "status": "merged",
+      "notes": "PR #244 合入 869fa78，B 档，CI 四绿；PATCH/DELETE 生命周期（active↔suspended、active/suspended→retired、retired 终态），004 增量 retired_at 列（仅 identity/migrations/，未触 session/migrations/）；状态口径「CI 通过、真机待验证」"
     },
     {
       "id": "B32-I10b",
@@ -560,7 +560,9 @@
     "BD19 分发方式改判：A 路径（宿主 runtime 层 $R/node_modules 投放）在 J3 不成立——包在 Pod 内可见、运行时层为扁平实体目录、宿主侧可按包名解析，但 loader 报 Cannot find package，判定其解析基准不是 $R/node_modules。设计 3.3.4/3.3.5 需改为 C-1（profile 侧 <DSH_HOME>/profiles/<profile>/node_modules 投放 + 扩物化清单，emptyDir 重建需脚本重放），改完重跑 G-1；若最终必须进运行时镜像则触 R1，须另报。",
     "BD20 现网 DSH_SESSIONS 消息体无 seq 字段（{eventId,sessionId,runId,turnId,type,occurredAt}），会话内序号只能由 NATS stream sequence 或 KV header 的 eventCount 推导；G-3 门桩按 ev.seq 读写属自洽 schema，与现网不一致。I04 必须定映射（建议 msgID=<sid>:<eventId>，读按 subject 过滤 + stream seq 排序），并补一条契约断言（已并入设计 v2.4）。",
     "BD21 引擎 turn 内不向 sessionPersistence 追加事件：headless one-shot 只调 create/close（trace 无 append），代码里 append 仅发生在 agent setup/resume 的 appendUnstoredSuffix；现行事件写手是 engine-bridge 的 nats-transport。I07 必须承担 append（订阅会话事件→handle.append），若改引擎写入点则触 R1，须另报（已并入设计 v2.4）。",
-    "BD22 G-3 门桩的 NATS 连接不随进程退出关闭，one-shot 进程会挂到超时（exit 124）；生产为常驻进程不受影响，I04 需实现 dispose 时 drain（已并入设计 v2.4）。"
+    "BD22 G-3 门桩的 NATS 连接不随进程退出关闭，one-shot 进程会挂到超时（exit 124）；生产为常驻进程不受影响，I04 需实现 dispose 时 drain（已并入设计 v2.4）。",
+    "BD23 I09 引导的 member 角色暂未授予 session:rw/plugin:rw/mcp:rw 三枚新 rw 词（沿用日常 6 词）；三新词端点落点随 I10b/I13/I14a 承接。",
+    "BD24 生命周期审计（约定 3）归后续 issue：I10a 的状态迁移/软删除未写审计事件；退役智能体的会话/凭据连带处置不在本条。"
   ],
   "self_check": {
     "file_overlap_within_wave": "已逐波两两比对，无重叠；三组同文件串行对见 serial_pairs",
