@@ -1,0 +1,16 @@
+# dsh23 sdk profile 种子（SDK 宿主常驻 base 进程池通道，DSH_SDK_PROFILE=sdk）
+# 由 initContainer home-perm-seed 复制到 $DSH_HOME/profiles/sdk；Pod 重建后自动恢复。
+# bundles 对齐 sdk-host.ts 的 SDK_PROFILE_BUNDLES（dsh-base + dsh-sdk-app）；
+# node_modules 由 b32-pkg hostPath 嵌套挂载提供，本 ConfigMap 只种三件清单，不碰 node_modules。
+apiVersion: v1
+data:
+  cordis.patch.yml: |
+    []
+  cordis.yml: |
+    []
+  package.json: |
+    {"name":"dsh-profile-sdk","private":true,"dependencies":{},"dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base","@deepseek-ai/dsh-sdk-app"]}}}
+kind: ConfigMap
+metadata:
+  name: dsh-sdk-profile
+  namespace: dsh23

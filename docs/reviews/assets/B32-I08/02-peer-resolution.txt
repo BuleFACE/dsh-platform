@@ -1,0 +1,40 @@
+B32-I08 I08a 解析复核 + I08b peer 阻塞诊断 · 段2（只读探针，未写 live）
+日期：2026-12-08  Pod engine-bridge-f6bfd46f9-z8fvb  探针 /tmp/probe-verify2.cjs
+
+探针口径：createRequire 分别锚定 profile 目录 / 后端包 dist 目录 / runtime 目录，
+排除脚本位于 /tmp 造成的裸名 require 上下文假阳性。
+
+=== RESOLVE profile [/app-dsh-home/profiles/sdk] 后端包与三依赖 ===
+RESOLVE profile [/app-dsh-home/profiles/sdk] @deepseek-ai/dsh-session-persistence-nats -> /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence-nats/dist/index.js
+RESOLVE profile [/app-dsh-home/profiles/sdk] nats -> /app-dsh-home/profiles/sdk/node_modules/nats/index.js
+RESOLVE profile [/app-dsh-home/profiles/sdk] nkeys.js -> /app-dsh-home/profiles/sdk/node_modules/nkeys.js/lib/index.js
+RESOLVE profile [/app-dsh-home/profiles/sdk] tweetnacl -> /app-dsh-home/profiles/sdk/node_modules/tweetnacl/nacl-fast.js
+
+=== ENTRY profile（profile 上下文 require 后端包入口） ===
+ENTRY profile keys=SESSION_EVENTS_TRIMMED,composeMsgId,mapStreamSeqToOffset
+
+=== RESOLVE dist（write/read-store 真实加载起点）peer 依赖 ===
+RESOLVE dist [/app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence-nats/dist] @deepseek-ai/dsh-session-persistence FAIL MODULE_NOT_FOUND
+RESOLVE dist [/app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence-nats/dist] @deepseek-ai/dsh-session FAIL MODULE_NOT_FOUND
+
+=== RESOLVE runtime 对照（/app-runtime/dsh 上下文） ===
+RESOLVE runtime [/app-runtime/dsh] @deepseek-ai/dsh-session-persistence -> /app-runtime/dsh/node_modules/@deepseek-ai/dsh-session-persistence/lib/index.js
+RESOLVE runtime [/app-runtime/dsh] @deepseek-ai/dsh-session -> /app-runtime/dsh/node_modules/@deepseek-ai/dsh-session/lib/index.js
+
+=== 环境对照 ===
+/app/node_modules 顶层：@dsh  nats  yaml（无 @deepseek-ai peer）
+NODE_PATH=（空）
+
+=== 结论 ===
+1. I08a 包投放：后端包 + nats/nkeys.js/tweetnacl 在 profile 上下文均可解析，入口 require 成功、导出齐 —— 通过。
+2. peer 阻塞（I08b 第三处）：write-store.js / read-store.js 顶部
+   require("@deepseek-ai/dsh-session-persistence")、require("@deepseek-ai/dsh-session")；
+   这两个 peer 物理只在 /app-runtime/dsh/node_modules（另一挂载根），
+   从 profile node_modules 子树向上解析不到，跨挂载根不通；NODE_PATH 空、/app/node_modules 无 peer。
+3. 当前桥自研 NatsEventStore 不 require 后端包，故 peer 缺口未挡 bridge 启动；
+   后端包一旦经 profile 行进入加载链、加载 write/read-store，即 MODULE_NOT_FOUND。
+4. 处置（软链 / 拷贝 peer / 注入 NODE_PATH / 回 R1 进运行时镜像）属装配口径决策，
+   越出 I08 白名单，需报批次头批准；本轮未擅自改动。
+
+附注：旧探针 probe-verify.cjs 从 /tmp 裸名 require 后端包报 ENTRY ERR MODULE_NOT_FOUND，
+系 /tmp 上下文解析起点所致的假阳性；以本探针 createRequire(profile) 结果为准。

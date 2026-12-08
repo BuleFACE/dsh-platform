@@ -1,0 +1,20 @@
+B32-I08 五段 · 段5：追加 turn 后首条 seq 与 KV header eventCount 校验
+日期：2026-12-08  ns dsh23  sid = s-xo4kwl45
+
+=== 追加 turn 前（段1 基线） ===
+count=19  first_seq=0  last_seq=18  dup=0  missing=[]
+header lastSequence=18  expectedEventCount=19  match=true
+
+=== 追加 turn 后（探针 probe-session-events.mjs，subject dsh.session.s-xo4kwl45.event） ===
+EVENTS sid=s-xo4kwl45 subject=dsh.session.s-xo4kwl45.event count=44 first_seq=0 last_seq=43 dup=0 missing=[]
+HEADER sid=s-xo4kwl45 lastSequence=43 writerId=bridge-engine-bridge-559fdf884d-dx4gr-1 epoch=2 expectedEventCount=44 match=true
+
+=== 对齐校验 ===
+- 业务 sequence 0 起连续：first_seq=0，last_seq=43，dup=0，missing=[]（无重复、无缺口，不抛 SessionSequenceGapError）。
+- 新增事件 25 条（44 - 19），接续 seq 19..43，未覆盖、未重排历史 19 条。
+- KV header expectedEventCount=44（=lastSequence 43 + 1），与流内事件条数 count=44 对齐：match=true。
+- writerId 已切到新 Pod dx4gr（bridge-engine-bridge-559fdf884d-dx4gr-1），epoch=2；旧 Pod njjq2 的 epoch=1 header 被新写入覆盖。
+- 未出现 SESSION_EVENTS_TRIMMED；首条 seq 与 header eventCount 一致，段5 通过。
+
+=== 门用资源 ===
+本轮未新建门用流（DSH_SESSIONS_GATE）/门用 KV；未对 DSH_SESSIONS 流的 limit/max_age/discard 做任何改动。
