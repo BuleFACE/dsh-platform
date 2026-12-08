@@ -461,8 +461,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/plugin; pnpm --filter @dsh/engine-bridge exec vitest run src/runtime-catalog.test.ts; 两侧全包 test 绿; 真机 curl -H 'X-Internal-Token: $T' /v1/runtime/catalog 返回 JSON 数组",
       "evidence_tier": "B（+清单端点 A）",
       "on_fail": "桥无法扫描运行时层 → 端点可返回空数组并带 scanned=false，回执写「判定降级为全部未内置」，不得把空清单当全部可用",
-      "status": "planned",
-      "notes": "http-server.ts 与 app.module.ts 只追加，串行于 I07 与 I09"
+      "status": "in_progress",
+      "notes": "PR #253 开在 issue-32-I12（基线 batch/32@39037c5），PR 阶段不构建镜像。落点：platform-core/src/plugin/{controller,repository,module,controller.test} 四件套 + engine-bridge/src/runtime-catalog.ts(+test) + http-server.ts 仅追加 GET /v1/runtime/catalog + app.module.ts 仅追加 import/注册；I07 的 resume/msgId 段一字节未动。清单扫 DSH_RUNTIME_DIR/node_modules 一层 + @scope/*，校验值=package.json 原始字节 sha256；扫不动 scanned=false + 空数组（响应头 X-DSH-Runtime-Catalog-Scanned:false），控制面降级为全部未内置，空清单不当全部可用。未内置插件置 active（=允许进预设）→ 409 PLUGIN_NOT_BUILTIN 且拒绝留痕；verify 版本/校验值不符 → 409 PLUGIN_VERSION_MISMATCH / PLUGIN_CHECKSUM_MISMATCH。范围限定：预设保存/发布侧引用闸归 I14a/I14b，本条未改 org/**，只备判定要素 + 插件侧强开拒绝。边界：未碰 Dockerfile/deploy/org/session/mcp/migrations，无 PVC/PV，DSH_SESSIONS limit 未调，身份面未执行，不装包、零新增三方依赖。证据 B（拒绝未内置 + verify 409 两条用例）；清单端点 A 档真机待验证（本机 node v22 无依赖树，本地 vitest 不作数）。CI：头 9614344 红（typecheck/test 同因，清单客户端构造参数字段名不匹配）→ 修后头 d86ffcf 四作业（lint/typecheck/test/runtime-deps）全 success；判据未放松、断言未改。回执 docs/reviews/B32-I12-回执.md；本 PR 阶段不构建镜像，合入 commit 待批次头回填。"
     },
     {
       "id": "B32-I13",
