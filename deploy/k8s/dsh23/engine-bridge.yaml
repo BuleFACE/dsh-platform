@@ -2,7 +2,9 @@
 # 存储：dsh-home emptyDir(1Gi)、workspace emptyDir(2Gi)；initContainer home-perm-seed 修属主并种 headless profile。
 # B32-I08a：b32-pkg hostPath 整目录投到 profiles/sdk/node_modules（后端包 + nats/nkeys.js/tweetnacl），只读子路径挂载；
 # materializeProfile 只写 profile 三件、不删 node_modules。不改 dsh-runtime.Dockerfile（R1）。
-# apply 顺序：先 headless-profile-configmap.yaml（ConfigMap dsh-headless-profile），再本文件。
+# B32-I08b：sdk-profile-configmap.yaml 三件（package.json bundles=dsh-base/dsh-sdk-app、cordis.yml、cordis.patch.yml）
+# 由 initContainer 以 root 拷到 profiles/sdk/，绕过目录 root 属主、node(1000) 不可写；node_modules 仍走 b32-pkg 嵌套挂载。
+# apply 顺序：先 headless-profile-configmap.yaml 与 sdk-profile-configmap.yaml（ConfigMap），再本文件。
 # 依据：BL-D01/D05、B31-I09b；回执 docs/reviews/B31-dsh-home-emptyDir-回执.md。
 apiVersion: apps/v1
 kind: Deployment
@@ -84,7 +86,7 @@ spec:
             secretKeyRef:
               key: INTERNAL_TOKEN
               name: dsh-tokens
-        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
+        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-a7c5436
         imagePullPolicy: IfNotPresent
         name: engine-bridge
         ports:
@@ -138,6 +140,8 @@ spec:
         - chown 1000:1000 /app-dsh-home /workspace && chmod 700 /app-dsh-home && chmod
           755 /workspace && mkdir -p /app-dsh-home/profiles/headless && cp -f /headless-src/package.json
           /headless-src/cordis.yml /headless-src/cordis.patch.yml /app-dsh-home/profiles/headless/
+          && mkdir -p /app-dsh-home/profiles/sdk && cp -f /sdk-src/package.json /sdk-src/cordis.yml
+          /sdk-src/cordis.patch.yml /app-dsh-home/profiles/sdk/
           && chown -R 1000:1000 /app-dsh-home/profiles
         image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
         imagePullPolicy: IfNotPresent
@@ -154,6 +158,9 @@ spec:
           name: workspace
         - mountPath: /headless-src
           name: headless-src
+          readOnly: true
+        - mountPath: /sdk-src
+          name: sdk-src
           readOnly: true
       restartPolicy: Always
       schedulerName: default-scheduler
@@ -178,6 +185,10 @@ spec:
           defaultMode: 420
           name: dsh-headless-profile
         name: headless-src
+      - configMap:
+          defaultMode: 420
+          name: dsh-sdk-profile
+        name: sdk-src
       - hostPath:
           path: /home/raticat/b32-pkg
           type: Directory

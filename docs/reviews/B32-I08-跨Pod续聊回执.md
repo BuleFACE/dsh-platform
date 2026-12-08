@@ -74,12 +74,12 @@ A 档五段（重建前条数与末序号 / delete 与重建后 Pod 列表 / res
 - deploy 现网镜像已换：`crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-a7c5436`；旧 tag `v23` 保留作回滚。
 - 新 Pod `engine-bridge-f6bfd46f9-z8fvb` 2/2 Running。I07 的 resume 透出已在该镜像内。
 
-### 3.2 前置二：sdk profile 物化 —— 未齐
+### 3.2 前置二：sdk profile 物化 —— 已消解（initContainer + ConfigMap 三件）
 
-- 容器内 `profiles/sdk/` 仍只有 `node_modules`，**缺** `package.json` / `cordis.yml` / `cordis.patch.yml`。
-- `materializeProfile` 依赖 platform-url（现网未接线），渲染侧 I14a 未开工；包虽能 resolve，但没有 profile 行按包名引用，等于没进加载链。
-- 临时解法（手工 seed 三件，参照 `home-perm-seed` 对 headless 的做法）本轮未执行。
-- 附加约束：`/app-dsh-home/profiles/sdk/` 属主 `root:root 755`，容器以 `uid=1000(node)` 运行，`touch` 返回 `Permission denied`；三件无法 `kubectl exec` 落盘，seed 只能走 hostPath 新卷或 initContainer（configMap 参照 headless-src）。
+- 现状（B 阶段）：`profiles/sdk/` 三件已就位，属主 `node:node(1000)`：`package.json`（bundles `dsh-base` / `dsh-sdk-app`）、`cordis.yml`=`[]`、`cordis.patch.yml`=`[]`；`node_modules` 由 `b32-pkg` 嵌套挂载保留，三件与 node_modules 互不覆盖。
+- 实现：新增 ConfigMap `dsh-sdk-profile`；initContainer `home-perm-seed`（root）把三件拷到 `profiles/sdk/` 并 `chown -R 1000:1000`，绕过目录原 root 属主、node(1000) 不可写的限制；主容器不挂 sdk-src。
+- 验证：`node /app-runtime/dsh/lib/bin.js --profile sdk --dump-config` EXIT=0，`dsh-base` 经 `dsh-sdk-app` patch 叠加成功，无 error / 无 MODULE_NOT_FOUND；证据 `assets/B32-I08/03-sdk-profile-seed.txt`。
+- 未接线：持久化后端仍为默认 `session-persistence-jsonl`；后端包 `persistence-nats` 仅在 node_modules 可 resolve，**尚未在 `cordis.patch.yml` 注册进引擎加载链**。
 
 ### 3.3 第三阻塞：后端包 peer 依赖跨挂载根解析不到（本轮新实证）
 
@@ -108,7 +108,8 @@ RESOLVE runtime [/app-runtime/dsh] @deepseek-ai/dsh-session -> /app-runtime/dsh/
 | 段0 基线（df / live 计数 521·585） | `assets/B32-I08/00-baseline.txt` | 已落；复核计数与基线一致，live 未写 |
 | 段1 Pod / 挂载 / 包目录 / 启动日志 | `assets/B32-I08/01-pod-mount-package.txt` | 已落 |
 | 段2 解析复核 + peer 对照 | `assets/B32-I08/02-peer-resolution.txt` | 已落 |
-| 段3 delete Pod 与重建后 Pod 列表 | —— | **未采集**（前置二/三未解，不跑） |
+| 段2b sdk profile seed + dump-config | `assets/B32-I08/03-sdk-profile-seed.txt` | 已落 |
+| 段3 delete Pod 与重建后 Pod 列表 | —— | **未采集**（五段续接待跑） |
 | 段4 resume 请求/响应原文（resumed / eventCount） | —— | **未采集** |
 | 段5 追加一轮 turn + 首条 seq 与 header eventCount 校验 | —— | **未采集** |
 
@@ -122,5 +123,5 @@ live `DSH_SESSIONS=521`、KV `dsh_session_headers=585` 前后各贴同一两行�
 
 ## 6. 下一步与阻塞
 
-- **下一步**：① 批次头定 peer 缺口处置口径并批准；② 按批准口径补齐 peer 可达性；③ seed `profiles/sdk` 三件（或归 I14a 平台渲染）；④ 五项前置齐后再跑 A 档五段续接证据，首条 seq 与 header `eventCount` 对齐校验。
-- **阻塞**：前置二 profile 物化未齐；前置三 peer 跨挂载根不可达，处置待批。
+- **下一步**：跑 A 档五段续接证据（bridge 自研 NatsEventStore 链：重建前条数/末序号 → delete Pod 与重建列表 → resume 响应含 `resumed`/`eventCount` → 追加 turn → 首条 seq 与 header `eventCount` 对齐校验）。
+- **阻塞**：① peer 跨挂载根不可达——后端包若要在引擎注册为 nats 持久化后端，`write/read-store` 的两个 seam peer 需先打通（软链/拷 peer/NODE_PATH/回 R1 镜像），处置口径待批次头批准；本轮未把 nats 后端写进 `cordis.patch.yml`。② 五段续接证据尚未采集。
