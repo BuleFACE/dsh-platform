@@ -80,12 +80,12 @@
         "I08b-2c",
         "I08b-4"
       ],
-      "status": "in_progress",
+      "status": "blocked",
       "done": [
         "I08",
         "I12"
       ],
-      "note": "I08/I12 已合入；I08b 承接后端包实例化与 peer 装配（I08b-1/2/2a 已验）；BD33 定案后 I08b-2c 以 (b) 落地（#262 只记账+不发布、#263 补 live routing，CI 全绿、真机装载已验）；I08b-3 段① 复跑红在 BD35（记账口径 97 vs 63），已止损回退 jsonl，段②–⑤ 待拍板；I08b-4（tier=A 桥侧退位）未动"
+      "note": "I08/I12 已合入并验；I08b 链（I08b-1/2/2a/2c）代码全部合入、真机段②③ 绿，段④ 红在 BD36（canonical 事件体不是 seam 事件）→ 按批次头硬边界停止现场修复，I08b 置 blocked，连同 I08b-4 整体排到 B33 之后的独立批次；W5 置 blocked，当轮转 W6。"
     },
     "6": {
       "id": "W6",
@@ -93,9 +93,9 @@
         "I14a",
         "I15"
       ],
-      "status": "not_started",
+      "status": "in_progress",
       "done": [],
-      "note": "并行 2 条，文件互斥"
+      "note": "B32 剩余主线起点（2026-12-09 转段）：I14a、I15 并行 2 条、文件互斥。I08b 遗留不阻塞本波。"
     },
     "7": {
       "id": "W7",
@@ -459,9 +459,9 @@
       "verify_cmd": "宿主机核对 /home/raticat/b32-pkg/node_modules/@deepseek-ai/ 含两个 peer 及其闭包；kubectl -n dsh23 rollout restart deploy/engine-bridge 后等 2/2；容器内 --profile sdk --dump-config 与启动日志可见 persistence-nats 后端已注册、jsonl 已禁用；按 I08 五段复跑：重建前条数/末序号 → delete Pod 重建 → resume resumed/eventCount → 追加 turn → 首条 seq 与 header eventCount 对齐，无 SESSION_EVENTS_TRIMMED",
       "evidence_tier": "A",
       "on_fail": "peer 闭包无法整目录投放或同根解析仍 MODULE_NOT_FOUND → 停并报批次头，不许改判据为 resolve 通过即过；后端包实例化证据不足（仅 resolve 无加载链痕迹）→ 回执写清缺口，issue 不合并；需改镜像内容才打通 → 停并报 R1",
-      "status": "in_progress",
+      "status": "blocked",
       "notes": "承接 I08 未覆盖项：后端包 persistence-nats 仅 node_modules 可 resolve，尚未在 cordis.patch.yml 注册进引擎加载链；peer 跨挂载根不可达见 BD30。装配口径已由批次头拍板：首选整目录投 b32-pkg 同根，软链为备选一，NODE_PATH 为备选二（不优先）；R1（dsh-runtime.Dockerfile）不动。I08 五段验的是 bridge 自研 NatsEventStore，本条验后端包在生产链上实例化并复跑五段。2026-12-08 I08b-1 完成（第一步，只到解析层，未到实例化）：两个 peer 及其依赖闭包共 21 包 / 13.8 MB 已在宿主侧整目录投到 /home/raticat/b32-pkg/（与 nats/nkeys.js/tweetnacl/@deepseek-ai/dsh-session-persistence-nats 同根；b32-pkg 2.1 M→16 M），容器内 createRequire('/app-dsh-home/profiles/sdk/') 实测 @deepseek-ai/dsh-session 与 @deepseek-ai/dsh-session-persistence 均解析到 profile 子树 lib/index.js 且 require 成功、无 MODULE_NOT_FOUND（NODE_PATH 空、node v24.23.0）；既有四项未被覆盖（inode/mtime 未变）、未新增卷、b32-pkg 仍 ro 挂到 profiles/sdk/node_modules。未做：未改 cordis.patch.yml、未重启 deploy、未跑五段；引擎持久化后端仍默认 jsonl，解析通不等于实例化。遗留交 I08b-2：profile 侧与 runtime 侧各有一份 @deepseek-ai/cordis@4.2.0-alpha.3（实测 same path? false，双实例风险）、persistence-nats@0.1.0 兼容性未验。附查明 engine-bridge-559fdf884d-dx4gr RESTARTS=2 = ark-shim/engine-bridge 两容器各 1 次，因宿主 2026-12-08 19:25:27 整机硬重启（非应用崩溃、非本轮操作）。证据 docs/reviews/assets/B32-I08b/01..03，回执 docs/reviews/B32-I08b-回执.md。2026-12-08 合入回填：PR #254 squash 合入 batch/32（7fd0f67），本条保持 in_progress（只到 I08b-1 落地，未完成）；peer 闭包 21 包 / 13.8 MB 已投放并同根解析通；Pod 2 次重启＝整机硬重启波及（宿主 boot 19:25:27，两容器 exit 255，同 ns 全 Pod 同分钟计重启），非进程崩溃。2026-12-08 I08b-2 起：注册方案已备（目标行 dsh-base/cordis.patch.yml:142 id=session-persistence-jsonl，草案见 docs/reviews/assets/B32-I08b/04-patch-plan-not-applied.txt），但干跑实证后端包 @deepseek-ai/dsh-session-persistence-nats@0.1.0 不是合法 cordis 插件（导出面只有 SESSION_EVENTS_TRIMMED/composeMsgId/mapStreamSeqToOffset，无 apply/default/Config/name；挂载报 invalid plugin，对照 jsonl 同脚本 MOUNT OK），且缺 SessionPersistence 子类装配与真实 NATS transport（read-store.ts:175 注释自认「归后续集成」）。为免把引擎置于「无 sessionPersistence 服务」的非法组合，本轮未改 sdk-profile-configmap、未 apply、未重启，未实例化、五段未复跑；解卡需先补插件入口（建议另开 B32-I08b-2a，待批）。证据 docs/reviews/assets/B32-I08b/04-patch-plan-not-applied.txt、05-mount-blocker.txt，回执 §九。2026-12-08 合入回填：PR #255 squash 合入 batch/32（310a5c9）；I08b-2 结论＝装配前即卡住（后端包非合法 cordis 插件，挂载报 invalid plugin），未改 ConfigMap、未 apply、未重启，引擎与部署零改动；BD31 双 cordis 本轮未触发（未走到 Service/Context identity 冲突面），等插件入口补齐后再判。2026-12-08 I08b-2 真机装载实测（#257 合入后）：ConfigMap `dsh-sdk-profile` 的 cordis.patch.yml 由 `[]` 改为「jsonl disabled + insert persistence-nats（natsUrl=nats://nats:4222）」，apply 后 rv 2474750→2483625，rollout restart deploy/engine-bridge，新 Pod engine-bridge-58dbc4699f-bhrfr 2/2 Running（restarts 0/0）。装载判据成立：`--dump-config` 见 jsonl disabled:true 与 nats 条目；启动无 `invalid plugin`、无 `MODULE_NOT_FOUND`、无 jsonl fallback 告警；引擎侧 workspace 初始化直接调用本包 `NatsReadStore.list()`（调用栈证据）。BD31 实测结论：`cordis-same-instance: false`（两份副本确在），但 runtime/profile 两侧 Context 挂载均 apply 成功、`sessionPersistence` 均 present —— cordis 按鸭子类型认插件，Service identity 差异未阻断装载，软链备选未启用。同轮暴露并修复真实缺陷（BD32）：header KV 桶 `dsh_session_headers` 与桥自研 event store 的 msgId 去重键共用（`event.<sid>.<b64>` vs 本后端 `header.<sid>`），原 `listHeaders()` 全键按 header 解析 → `list()` 抛 `Cannot read properties of undefined (reading 'id')` → workspace 条目未激活；改为按 `header.` 前缀过滤 + 记录形状兜底，复跑后 `warning: 1 entry did not activate` 消失。旁证（DSH_SESSIONS messages 发一轮请求后增长）未取到：bridge `/v1/sessions` 需内部令牌，现网 DSH_INTERNAL_TOKEN 与 secret dsh-tokens 的 INTERNAL_TOKEN 不一致（401），真实 turn 归 I08b-3 五段复跑。台账状态仍 in_progress（五段未复跑）。2026-12-08 I08b-3 五段复跑（第①段前置即红，停止并落证）：令牌口径先只读比对——deploy env 确为 secretKeyRef（dsh-tokens/INTERNAL_TOKEN），secret 自 2026-12-01 未轮换，Pod env 与 secret sha256 前 8 位同为 bc0bf8dd；上一轮 401 真因是请求头（bridge 只认 `X-Internal-Token`，`Authorization: Bearer` fail-closed），改正后鉴权通过。段①：`POST /v1/sessions {}`→200 建 session-2018a68e-…，`POST /v1/sessions/<sid>/turns`→200 且 turn_end reason=completed，但同流跟 `EVENT_STORE_FAILURE: canonical event 持久化失败: header for session … has an unsupported shape`；复跑后 DSH_SESSIONS 仍 messages=546/seq 1..546（零新增），header inherited=0 eventCount=0、events count=0。根因（架构级，见 BD33）：桥自研 NatsEventStore 与后端包共用同一 KV 键 `header.<sid>` 且 schema 不兼容（后端包 {header:{version:4,…},inheritedEventCount,eventCount,materialized}；桥侧要求 version===1+sessionId+writerId+writerEpoch+leaseExpiresAt+lastSequence），后端包接管 sessionPersistence 后先占住该键，桥侧 append 直接判非法 → 事件进不了流。未做 delete Pod/resume/追加 turn；未改 secret、deploy auth、DSH_SESSIONS 流、桥侧代码；判据未改软。台账仍 in_progress，等批次头在三条处置路径中拍板（桥侧退位/键桶分离/桥侧兼容双形状）。证据 docs/reviews/assets/B32-I08b/10-i08b3-segment1-red.txt，回执 §十二。 2026-12-08 23:03 止损（批次头指令「先止损，不等架构决定」）：`dsh-sdk-profile` 的 `cordis.patch.yml` 回退为 `[]`（rv 2483625→2484449）+ `rollout restart deploy/engine-bridge`；新 Pod engine-bridge-67b589fcf5-4n62r 2/2、restarts 0/0、initContainer exit=0；`--dump-config` 回到 jsonl 单后端（第 85-86 行），全文无 nats 行；功能验证：建会话 session-202d81c1-… + 跑一轮 → `DSH_SESSIONS` 546→553（+7）、KV `event.*` 7 条、header 为 v1 形状（version=1/writerId=bridge-…/writerEpoch=1/leaseExpiresAt/lastSequence=6）、turn_end reason=completed、无 EVENT_STORE_FAILURE。**此为防假成功止损的临时态，非方案定案**；部署清单同步回退并在文件头写明「重新激活前必须两处一起改」。 2026-12-08 事实核查（BD33 ② 的前置问题）：turn 路径上引擎写侧**确实接了线**——`dsh-agent-loop/lib/index.js:1654-1666` `createStoredSession → persistence.create(session.header,…)`、`:1674-1678` `appendUnstoredSuffix → stored.handle.append(suffix)`，调用点 `:1578`/`:1768`；段① events=0 不是没接线，是**被桥侧抢先且桥侧先炸**（`/app/src/runner.ts:1980/2007/2061/2076` 每条事件即 await `eventStore.append`，header 形状不符抛错把整轮打成 error，引擎在 turn 末的 flush 没机会跑）。 关键新事实（BD34）：两侧写**同一 subject** `dsh.session.<sid>.event`、同一流 `DSH_SESSIONS`，但 msgId 口径不同——桥侧 `<sid>:<eventId>`（`natsMessageId()`）、后端包 `<sid>:seq:<seq>`（`write-store.js:91` composeMsgId），流 `duplicate_window=120s` **吸收不了**，一旦 header 键冲突解除，每个事件会落两份、段⑤ seq 连续/dup=0 必红。 按纪律停在此处：未改后端包代码、未重新激活 persistence-nats、未重跑五段；未动 DSH_SESSIONS 流/secret/auth env/镜像/PVC。证据 docs/reviews/assets/B32-I08b/11-i08b3-rollback-verify.txt、12-i08b3-writer-audit.txt，回执 §十三/§十四。",
-      "note": "(b) 修订版已在真机跑段①：路由已通、双写未回归，红在 BD35 记账口径（引擎 97 / 桥侧 63），已止损回退；段②③④⑤ 待 BD35 拍板后复跑。"
+      "note": "过渡期四轮真机：(b) 代码全合入（#262 只记账不发布 / #263 live routing / #265 P-a 判据归 canonical，CI 均绿）；真机段② Pod 重建全绿、段③ resume `resumed:true eventCount=63` 绿；段④ 追加 turn 红在 `RESUME_FAILED: events trimmed … (expected 0, retained undefined)`，根因 BD36 —— canonical 事件体是域信封，不是 seam `SessionEvent`。按硬边界停止改代码、已回退 jsonl，转 W6；本 issue 与 I08b-4 排 B33 之后独立批次。"
     },
     {
       "id": "B32-I08b-2a",
@@ -502,7 +502,7 @@
       "on_fail": "仍与桥侧同 subject 双写 → 立即停并落重复写证据，不许用「msgId 对齐」糊过去；改到桥代码/镜像才能过 → 停并转 ① 报 R1。",
       "status": "code_merged_live_blocked",
       "notes": "由 BD33 十/十二段实测与证据 12 的事实核查推出。阻塞项：事件通道归属须与 header 命名空间同批裁定（见 BD34）。落地后必须重跑 I08b-3 五段（判据不软化）。",
-      "note": "(b) 口径代码已合入：PR #262（pheader 命名空间 + append 不发布 + 守卫单测）、PR #263（live routing：writers/chains + session/event|flush|disposed 监听，CI 四作业绿）；真机部署校验 publish=0、pheader 记账生效（eventCount=97 materialized=true），段① 红在 BD35 记账口径（97 vs 63）→ 已按纪律回退 ConfigMap 促成 jsonl，五段停在段①。"
+      "note": "代码全部合入：#262（pheader 命名空间 + 不发布 + 守卫单测）、#263（live routing）、#265（P-a TRIMMED 判定权归 canonical）。真机：装载 ✅、段② 重建 ✅、段③ resume ✅、段④ ❌（BD36 事件体 schema）。不再现场修，随 I08b 转独立批次。"
     },
     {
       "id": "B32-I08b-4",
@@ -521,7 +521,8 @@
       "verify_cmd": "CI 四作业 + 真机五段复跑（I08b-3 判据原样）",
       "evidence_tier": "A（代码 + 真机 + 镜像重建）",
       "status": "pending",
-      "notes": "批次头 2026-12-08 原文定调：① 是目标方案但需镜像重建通道，会把一轮从「代码+真机」拖成「代码+构建+拉镜像」，且 VM 根盘只剩 37G，故本轮不选；③（桥侧兼容 v1/v4 双 shape）已明确否决——长期双写两套 schema，债务只会滚大。"
+      "notes": "批次头 2026-12-08 原文定调：① 是目标方案但需镜像重建通道，会把一轮从「代码+真机」拖成「代码+构建+拉镜像」，且 VM 根盘只剩 37G，故本轮不选；③（桥侧兼容 v1/v4 双 shape）已明确否决——长期双写两套 schema，债务只会滚大。",
+      "note": "tier=A。前置追加：除「桥侧退位 + 镜像重建通道 + 单写手」外，还须先解 BD36（域事件 ⇄ seam 事件的数据模型归属）；随 I08b 一起排到 B33 之后的独立批次。"
     },
     {
       "id": "B32-I09",
@@ -768,7 +769,8 @@
     "R5（已批准并执行）：DSH_SESSIONS max_bytes 256MiB→8GiB、max_age 仍 0、file、discard=old、msgs 521 未变、未重启 nats；上限调大不等于续接必然通过，TRIMMED 判据不放松。",
     "门与身份面的授权集中在 docs/reviews/B32-报批单.md，一次签掉；未批前门不跑、I04 不派。",
     "BD33 决断（批次头 2026-12-08）：过渡选 ②「键/桶分离 + 单一权威」——后端包 header 换独立命名空间（`pheader.<sid>`/独立桶），桥侧 `header.<sid>` 保 resume/eventCount 唯一权威；目标列 ① 为 B32-I08b-4（tier=A，前置=先证引擎写侧可用，需镜像重建通道）；③（桥侧兼容 v1/v4）否决。实测补记 BD34：引擎写侧确已接线且与桥侧同 subject、msgId 不一致，故 ② 必须连事件通道归属同批定，不许只改 header 键。",
-    "BD35 待批（2026-12-08）：(b) 过渡期记账口径——引擎侧事件数（97）≠ 桥侧 canonical 落流数（63），读侧 TRIMMED 判定越权。建议 P-a：expected 取桥侧 `header.lastSequence+1`，pheader 仅作「本包被触达 + 记账水位」观测；P-b/P-c 备选。未批准前不改读侧判定代码、不动五段判据。"
+    "BD35 待批（2026-12-08）：(b) 过渡期记账口径——引擎侧事件数（97）≠ 桥侧 canonical 落流数（63），读侧 TRIMMED 判定越权。建议 P-a：expected 取桥侧 `header.lastSequence+1`，pheader 仅作「本包被触达 + 记账水位」观测；P-b/P-c 备选。未批准前不改读侧判定代码、不动五段判据。",
+    "BD36 处置（2026-12-09 批次头硬边界执行）：P-a 落地后段②③ 绿、段④ 红（RESUME_FAILED / TRIMMED），不再现场改代码。`B32-I08b` 标 blocked，连同 `B32-I08b-4` 整体排到 B33 之后的独立批次（编号待定，前置＝单一写手 + 单一数据模型 + 镜像重建通道）；W5 置 blocked、当轮转 W6（I14a/I15）。"
   ],
   "doc_debt": [
     "BD1 说明书 §9.9.5（:1357）「工作区本体不在 emptyDir 内」与实测冲突，B32-I01 回改为「不在 home emptyDir 内」。",
@@ -805,7 +807,8 @@
     "BD32（I08b-2 实测）header KV 桶键空间与桥自研 event store 混住：`dsh_session_headers` 既存桥侧 msgId 去重键 `event.<sid>.<base64MsgId>`（I08 起写入），也存本后端 `header.<sid>`；本后端 `listHeaders()` 必须按 `header.` 前缀过滤，否则 `list()` 解析外键直接抛 TypeError 并打挂 workspace 条目装载（已修：connector 按前缀跳过 + transport 记录形状兜底 + 单测）。处置待设计确认：同桶靠前缀共存（现状），还是给后端包单独桶、把去重索引挪走；不改 DSH_SESSIONS 流配置。",
     "BD33（I08b-3 实测）桥侧 store 与后端包对同一 KV 键 `header.<sid>` 的写侧所有权冲突（BD32 的升级版）：BD32 只是桶里混住 `event.*` 外键（读侧过滤即可），本条是两侧都用 `header.<sid>` 但 schema 不兼容 —— 后端包 seam 契约 `{header:{version:4,…},inheritedEventCount,eventCount,materialized,owner,leaseExpiresAt}`，桥 `NatsEventStore` 要求 `{version:1,sessionId,writerId,writerEpoch,leaseExpiresAt,lastSequence,pending?}`；后端包接管 sessionPersistence 后先写该键，桥侧 validateHeader 判 `unsupported shape`，append 失败、DSH_SESSIONS 零新增（I08b-3 段①红）。处置待批次头拍板：①桥侧退位（canonical 交后端包，动 bridge 代码与镜像口径）；②键/桶分离但统一 resume/eventCount 权威；③桥侧兼容双形状（最小改动、长期双写）。不动 DSH_SESSIONS 流配置、不动 secret/auth env。",
     "BD34（I08b-3 事实核查）两侧 canonical 事件写同一 subject `${prefix}.<sid>.event` / 同一流 `DSH_SESSIONS`，但 msgId 口径不同：桥侧 `${sid}:${eventId}`（natsMessageId），后端包 `${sid}:seq:${seq}`（write-store composeMsgId，dist 第 91 行）。流 duplicate_window=120s 只按 msgId 去重，故同一逻辑事件会落两条不同 seq —— 「只把 header 键改成 pheader 让路」不足以完成 ②，事件通道必须同批定归属（独立前缀/独立流/或引擎不写 canonical），判定标准为复跑后每事件单条且 msgId 口径单一。",
-    "BD35 记账口径结构性偏差（2026-12-08 实测）：过渡期（(b)，写手=桥侧 I07）下，后端包 `pheader.<sid>.eventCount` = 引擎会话日志长度（实测 97），桥侧 canonical 落流 = 63（`header.lastSequence=62`），差 34 条——引擎 `session/event` 覆盖引擎日志全部事件，桥侧只写对外 canonical 事件，二者不是同一集合。故 `NatsReadStore` 拿 `pheader.eventCount` 当 expected 判 `SESSION_EVENTS_TRIMMED` 属结构性误判。候选口径 P-a（读侧 expected 改由桥侧 `header.lastSequence+1` 给出，pheader 退为观测）/ P-b（pheader 双栏 `engineEventCount`+`streamSeqHigh`）/ P-c（过渡期不比 pheader，I08b-4 后恢复严格相等），**改判据须先批准**。"
+    "BD35 记账口径结构性偏差（2026-12-08 实测）：过渡期（(b)，写手=桥侧 I07）下，后端包 `pheader.<sid>.eventCount` = 引擎会话日志长度（实测 97），桥侧 canonical 落流 = 63（`header.lastSequence=62`），差 34 条——引擎 `session/event` 覆盖引擎日志全部事件，桥侧只写对外 canonical 事件，二者不是同一集合。故 `NatsReadStore` 拿 `pheader.eventCount` 当 expected 判 `SESSION_EVENTS_TRIMMED` 属结构性误判。候选口径 P-a（读侧 expected 改由桥侧 `header.lastSequence+1` 给出，pheader 退为观测）/ P-b（pheader 双栏 `engineEventCount`+`streamSeqHigh`）/ P-c（过渡期不比 pheader，I08b-4 后恢复严格相等），**改判据须先批准**。",
+    "BD36 canonical 事件体与 seam 事件不同构（2026-12-09 真机实证）：桥侧 `dsh.session.<sid>.event` 落的是 B32 域事件信封（`eventId/runId/turnId/type/occurredAt/schemaVersion/producer/principal/sensitivity/traceId/payload/sequence/writerEpoch`，例 `run.started/sequence=0`、`user.message/sequence=1`、`run.error/sequence=65`），**没有 `seq`/`time`/`data`**；引擎 seam 要的是 `SessionEvent`（`type:\"turn/start\"…`+`seq`+`data`）。故「读侧从 NATS 读 canonical 供引擎 resume」在事件体层面不成立，P-a 只修好了判定基准（TRIMMED 判定权归 canonical），没修好可回放性；旁证：回退 jsonl 后本包 readEvents 读新 jsonl 会话仍报同一 `expected 0, retained undefined`。定性：需数据模型级方案（域事件⇄seam 事件映射或单一事件模型），随 I08b 整体排到 B33 之后的独立批次。"
   ],
   "self_check": {
     "file_overlap_within_wave": "已逐波两两比对，无重叠；三组同文件串行对见 serial_pairs",
