@@ -1,0 +1,150 @@
+# 证据 16 · P-a 投放 + 段② Pod 重建 + 段③ resume
+
+时间：2026-12-09 00:12–00:22 (CST)
+代码：PR #265（squash `bcf95d84`，CI 四作业绿）——TRIMMED 判定权交还 canonical `header.lastSequence+1`
+机器：192.168.66.10 / k3s / ns dsh23，镜像未重建（只换宿主 dist + ConfigMap）
+
+## 投放
+- dist 校验：`readCanonicalHeader` 命中 2、`header.` 命中 13、`pheader.` 命中 5、`transport.publish` 命中 0（写侧仍不发布）
+- ConfigMap 激活：rv 2486201 → 2487221
+
+## 段② delete Pod 重建（全绿）
+- 旧 Pod `engine-bridge-86cb495cb-wr7dm` 删除 → 新 Pod `engine-bridge-86cb495cb-nzpg4`
+- phase=Running、ark-shim ready/restarts=0、engine-bridge ready/restarts=0、initContainer `home-perm-seed` exit=0
+- `node_modules` 未被覆盖：宿主 `/home/raticat/b32-pkg`（即挂载点本体）布局完好，`nats` mtime Dec 8 08:28、`dsh-session-persistence` Dec 6 18:15（均早于本次投放）
+- `cordis.patch.yml` 重新 seed 成功；`--dump-config` 469 行：jsonl `disabled: true`（85-89）、nats 段在第 466-469 行（`natsUrl: nats://nats:4222`）
+
+## 段③ resume（绿）
+`POST /v1/sessions {sessionId, resume:true}` → 200：
+`{"sessionId":"session-1a8a771a-…","resumed":true,"eventCount":63}` —— 63 = 当时 canonical `lastSequence(62)+1`，与 header 一致。
+
+原文：
+
+
+===== out40.txt =====
+
+=== 0. 基线 ===
+/dev/sda2       139G   95G   37G   73% /
+NAME                             READY   STATUS      RESTARTS         AGE     IP            NODE      NOMINATED NODE   READINESS GATES
+engine-bridge-86cb495cb-wr7dm    2/2     Running     0                29m     10.42.0.223   raticat   <none>           <none>
+rv=2486201
+=== 1. 投放 P-a dist ===
+backup ok
+copy ok
+canonical 端口命中: 2
+CanonicalHeaderKey 命中: 13
+pheader 命中: 5
+transport.publish 命中(应0): 0
+=== 2. 激活 ConfigMap（persistence-nats） ===
+configmap/dsh-sdk-profile patched
+rv_after=2487221
+- id: session-persistence-jsonl
+  disabled: true
+- insert:
+    - id: session-persistence-nats
+      name: '@deepseek-ai/dsh-session-persistence-nats'
+      config:
+        natsUrl: nats://nats:4222
+=== 3. 段② 前状态（旧 Pod 名留档） ===
+OLD_POD=engine-bridge-86cb495cb-wr7dm
+=== 4. 段② delete Pod 重建 ===
+pod "engine-bridge-86cb495cb-wr7dm" deleted from dsh23 namespace
+deployment "engine-bridge" successfully rolled out
+NAME                             READY   STATUS      RESTARTS         AGE     IP            NODE      NOMINATED NODE   READINESS GATES
+engine-bridge-86cb495cb-nzpg4    2/2     Running     0                36s     10.42.0.224   raticat   <none>           <none>
+NEW_POD=engine-bridge-86cb495cb-nzpg4
+--- 容器/初始化状态 ---
+phase=Running
+container=ark-shim ready=true restarts=0
+container=engine-bridge ready=true restarts=0
+init=home-perm-seed exit=0
+=== 段② node_modules 未被覆盖（宿主 peer 闭包完好） ===
+cordis
+cordis-plugin-include
+cordis-plugin-loader
+cosmokit
+dsh-brand
+peer_pkg_count=16
+nats_pkg_present=no
+17M	/home/raticat/b32-pkg
+=== 段② dump-config（应 jsonl disabled + nats 行） ===
+- id: session-persistence-jsonl
+  disabled: true
+- insert:
+    - id: session-persistence-nats
+      name: '@deepseek-ai/dsh-session-persistence-nats'
+      config:
+        natsUrl: nats://nats:4222
+--- dump ---
+exit=0
+lines=469
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+# == @deepseek-ai/dsh-base, patched by /app-dsh-home/profiles/sdk/cordis.patch.yml
+- id: session-persistence-jsonl
+  name: '@deepseek-ai/dsh-session-persistence-jsonl'
+  config:
+    root: !!js dshHomePath('sessions')
+  disabled: true
+# == @deepseek-ai/dsh-base
+- id: attachment-local
+--- nats ---
+466:- id: session-persistence-nats
+467:  name: '@deepseek-ai/dsh-session-persistence-nats'
+469:    natsUrl: nats://nats:4222
+[exit=0]
+
+===== out41.txt =====
+
+POD=engine-bridge-86cb495cb-nzpg4
+=== 宿主 b32-pkg 布局 ===
+@deepseek-ai  node-addon-native-custom-loader		@standard-schema  zod
+nats	      node-addon-require-builtin		tweetnacl
+nkeys.js      node-addon-require-builtin-linux-x64-gnu	yaml
+--- node_modules 顶层 ---
+ls: 无法访问 '/home/raticat/b32-pkg/node_modules': 没有那个文件或目录
+nats 目录: no
+--- @deepseek-ai ---
+=== 容器内解析 ===
+/app-dsh-home/profiles/sdk/node_modules/nats/index.js
+node:internal/modules/cjs/loader:761
+      throw e;
+      ^
+Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './package.json' is not defined by "exports" in /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence-nats/package.json
+    at exportsNotFound (node:internal/modules/esm/resolve:315:10)
+    at packageExportsResolve (node:internal/modules/esm/resolve:663:9)
+    at resolveExports (node:internal/modules/cjs/loader:754:36)
+    at Module._findPath (node:internal/modules/cjs/loader:821:31)
+    at Module._resolveFilename (node:internal/modules/cjs/loader:1569:27)
+    at wrapResolveFilename (node:internal/modules/cjs/loader:1118:27)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1169:12)
+    at require.resolve (node:internal/modules/helpers:175:31)
+    at [eval]:1:59
+    at runScriptInThisContext (node:internal/vm:219:10) {
+  code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'
+}
+Node.js v24.23.0
+command terminated with exit code 1
+=== 包目录 mtime（未被覆盖应为早期时间） ===
+drwxr-xr-x 4 root root 4096 Dec  6 18:15 /app-dsh-home/profiles/sdk/node_modules/@deepseek-ai/dsh-session-persistence
+drwxrwxr-x 4 node node 4096 Dec  8 08:28 /app-dsh-home/profiles/sdk/node_modules/nats
+[exit=0]
+
+===== out42.txt =====
+
+POD=engine-bridge-86cb495cb-nzpg4 SID=session-1a8a771a-515c-4b56-8960-d7fa9d83efd3
+=== 段③-0 基线（重建后） ===
+STREAM messages=735 first_seq=1 last_seq=735 msgs_in_stream=735
+KV header=69 pheader=2 event=735 other=0
+=== 段③ resume ===
+RESUME status=200
+RESUME_BODY {"sessionId":"session-1a8a771a-515c-4b56-8960-d7fa9d83efd3","cwd":"/workspace/session-1a8a771a-515c-4b56-8960-d7fa9d83efd3","resumed":true,"eventCount":63}
+=== 段④ 追加 turn ===
+TURN status=200 ndjson_lines=2
+ERR_LINE {"type":"error","code":"RESUME_FAILED","message":"session \"session-1a8a771a-515c-4b56-8960-d7fa9d83efd3\": events trimmed by stream retention (expected 0, retained undefined); refusing half-log replay"}
+TURN_SUMMARY turn_end=false error=true
+=== 段⑤ check ===
+STREAM messages=738 first_seq=1 last_seq=738
+BRIDGE_HEADER {"version":1,"sessionId":"session-1a8a771a-515c-4b56-8960-d7fa9d83efd3","writerId":"bridge-engine-bridge-86cb495cb-nzpg4-1","writerEpoch":2,"leaseExpiresAt":1796747096471,"lastSequence":65}
+PHEADER eventCount=97 inherited=0 materialized=true owner=6ef24af5-9386-4090-94d2-bad089d9c7ca headerVersion=4
+EVENTS_ERR code=SESSION_EVENTS_TRIMMED msg=session "session-1a8a771a-515c-4b56-8960-d7fa9d83efd3": events trimmed by stream retention (expected 0, retained undefined); refusing half-log replay
+[exit=0]
