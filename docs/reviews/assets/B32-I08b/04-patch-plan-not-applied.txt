@@ -1,0 +1,109 @@
+# B32-I08b-2 证据 02：注册方案（patch 行怎么改）——**本轮未 apply**
+# 采集：2026-12-08 21:27 CST；对象：ns dsh23 / ConfigMap dsh-sdk-profile / Pod engine-bridge-559fdf884d-dx4gr
+# 说明：本文件只记录「要往哪一行写、按什么语法写、草案长什么样」，以及为什么没落下去（见 03）。
+# ---------------------------------------------------------------------------------------------------------
+POD=engine-bridge-559fdf884d-dx4gr   2026-12-08T21:27:23+08:00
+
+### A. 当前 ConfigMap dsh-sdk-profile 的 cordis.patch.yml
+[]
+
+### B. dsh-base bundle 里要替换的目标行（id/name/config）
+142:    - id: session-persistence-jsonl
+143-      name: '@deepseek-ai/dsh-session-persistence-jsonl'
+144-      config:
+145-        root: !!js dshHomePath('sessions')
+### C. loader 的 entry 选项（patch 行语义）
+25:## Entry Options
+26-
+27-| Field | Description |
+28-| --- | --- |
+29-| `id` | Stable id for resolving, updating, and removing the entry. |
+30-| `name` | Module specifier imported by the loader. |
+31-| `config` | Config passed to the plugin. |
+32-| `group` | Marks the entry as a group whose `config` is a child entry list. |
+33-| `disabled` | Stops the entry and prevents it from starting. |
+34-| `inject` | Adds required services or intercept config for this entry. |
+35-
+36-## API
+37-
+### D. 干跑：把后端包当 cordis 插件挂载（不改部署，只在新 Context 里试）
+nats module keys = [ 'SESSION_EVENTS_TRIMMED', 'composeMsgId', 'mapStreamSeqToOffset' ]
+nats typeof default = undefined | typeof apply = undefined
+jsonl module keys = [
+  'Config',
+  'JsonlCompressionSchema',
+  'JsonlSessionPersistence',
+  'apply',
+  'name'
+]
+jsonl typeof default = undefined | typeof apply = function
+mount nats-backend: MOUNT THROW Error :: invalid plugin, expect function or object with an "apply" method, received object
+mount jsonl-backend: MOUNT OK (no throw)
+### E. 后端包导出面（profile 侧实际文件）
+index.d.ts
+index.d.ts.map
+index.js
+index.js.map
+read-store.d.ts
+read-store.d.ts.map
+read-store.js
+read-store.js.map
+types.d.ts
+types.d.ts.map
+types.js
+types.js.map
+write-store.d.ts
+write-store.d.ts.map
+write-store.js
+write-store.js.map
+### F. seam 抽象类契约（SessionPersistence extends Service）
+124:export declare abstract class SessionPersistence extends Service {
+140:    abstract create(header: SessionHeader, options?: SessionPersistenceCreateOptions): Promise<SessionHandle>;
+156:    abstract open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle>;
+168:    abstract flush(): Promise<void>;
+183:    abstract stat(id: SessionId, options?: SessionPersistenceStatOptions): Promise<SessionPersistenceSnapshot | undefined>;
+189:    abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>;
+### G. jsonl 后端的注册范式（apply 里 new 一个 Service 子类）
+async function apply(ctx, config) {
+	let service;
+	ctx.effect(function* () {
+		const tracker = new JsonlBackendTracker(name);
+		yield tracker.install(ctx);
+		service = ctx.plugin({
+			name: "session-persistence-jsonl-service",
+			apply(serviceCtx) {
+				new JsonlSessionPersistence(serviceCtx, config, tracker);
+			}
+		});
+		yield service.dispose;
+	}, "session-persistence-jsonl resources");
+	await service.await();
+}
+//#endregion
+export { Config, JsonlCompressionSchema, JsonlSessionPersistence, apply, name };
+### H. profile 内 nats 客户端
+nats => /app-dsh-home/profiles/sdk/node_modules/nats/index.js
+version 2.29.3
+### I. 部署现状（未改动证据）
+NAME                             READY   STATUS    RESTARTS       AGE
+engine-bridge-559fdf884d-dx4gr   2/2     Running   2 (121m ago)   156m
+2474750
+
+--- exit=0 ---
+
+### J. 草案：profile cordis.patch.yml 应长这样（本轮**未写入仓库清单、未 apply**，留待后端包补齐插件入口后使用）
+
+`yaml
+# B32-I08b：把会话持久化后端从内置 jsonl 换到 NATS（后端包由 b32-pkg 同根提供）
+- id: session-persistence-jsonl
+  disabled: true
+
+- insert:
+    - id: session-persistence-nats
+      name: '@deepseek-ai/dsh-session-persistence-nats'
+      config: {}
+`
+
+写入位置：仓库 deploy/k8s/dsh23/sdk-profile-configmap.yaml 的 data.cordis.patch.yml（现为 []），由 initContainer home-perm-seed 拷进 profiles/sdk/。
+**为什么不现在写**：该行的 
+ame 指向的模块目前不是合法插件（证据 03），一旦写进清单并重启，loader 会丢弃这一行而 session-persistence-jsonl 已被 disabled: true 停掉，引擎将处于「无 sessionPersistence 服务」的非法组合，直接把会话链打挂。故本轮只留草案。
