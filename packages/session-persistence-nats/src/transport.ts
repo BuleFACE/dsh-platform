@@ -127,12 +127,23 @@ function eventSubject(prefix: string, sessionId: SessionId): string {
   return `${prefix}.${String(sessionId)}.event`;
 }
 
+/** 本后端在 header KV 桶里的键前缀；同桶其它前缀（桥 event store 的 `event.`）不属本后端。 */
+const HEADER_KEY_PREFIX = 'header.';
+
 function kvKey(sessionId: SessionId): string {
-  return `header.${String(sessionId)}`;
+  return `${HEADER_KEY_PREFIX}${String(sessionId)}`;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** 记录形状校验：header 必须是带字符串 id 的对象，否则不是本后端的 header 记录。 */
+function isHeaderRecordShape(record: LeasedHeaderRecord): boolean {
+  const value: unknown = record;
+  if (!isPlainRecord(value)) return false;
+  const header = value.header;
+  return isPlainRecord(header) && typeof header.id === 'string' && header.id.length > 0;
 }
 
 /** 写侧事件信封体为 `{ sessionId, seq, event }`；兼容直传事件体的假连接。 */
@@ -186,7 +197,10 @@ export class NatsTransport implements NatsWriteTransport, NatsReadTransport {
   }
 
   async listHeaders(): Promise<readonly LeasedHeaderRecord[]> {
-    return this.connector.listHeaders();
+    const records = await this.connector.listHeaders();
+    // 同桶混住桥 event store 的去重键（BD32）：键空间已在真实 connector 侧按前缀过滤，
+    // 这里再挡一道形状不对的记录，避免把非本后端条目喂给 read-store 的 list()。
+    return records.filter(isHeaderRecordShape);
   }
 
   async putHeaderCas(
@@ -337,6 +351,9 @@ export class NatsJetStreamConnector implements NatsConnector {
     const keys = await kv.keys();
     const records: LeasedHeaderRecord[] = [];
     for await (const key of keys) {
+      // 同桶里还住着桥自研 event store 的 msgId 去重键（`event.<sid>.<msgId>`），
+      // 只认本后端的 `header.<sid>` 键空间，别的键一律跳过（BD32）。
+      if (!key.startsWith(HEADER_KEY_PREFIX)) continue;
       const entry = await kv.get(key);
       if (entry === null) continue;
       records.push(parseLeasedRecord(parseJson(entry.string(), `header for ${key}`), entry.revision));
