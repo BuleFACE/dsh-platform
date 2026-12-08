@@ -1,0 +1,76 @@
+# 证据 14 · I08b-3 段① 复跑（(b) 修订版，live routing 生效后）
+
+时间：2026-12-08 23:52–23:57 (CST)
+会话：`session-1a8a771a-515c-4b56-8960-d7fa9d83efd3`（新建）
+
+## 判据结果
+| 判据 | 结果 |
+|---|---|
+| dump-config 装载面 | ✅ 469 行，jsonl 带 `disabled: true`、nats 段在（`natsUrl: nats://nats:4222`） |
+| create | ✅ 200 |
+| turn | ✅ 200、65 行 NDJSON、`turn_end reason=completed`、无 error 行 |
+| `DSH_SESSIONS` 增长 | ✅ 553 → 623（本轮会话贡献 63 条；另有前一轮残留增量） |
+| header 回 v1 | ✅ `version:1 writerId:bridge-…-7884c4ffdc-mnmcl-1 lastSequence:62` |
+| 引擎记账发生 | ✅ `pheader` 存在：`eventCount=97 inherited=0 materialized=true headerVersion=4`（上一轮为 eventCount=0，**live routing 生效**） |
+| 读侧一致性 | ❌ `SESSION_EVENTS_TRIMMED expected 97, retained 63` |
+
+## 结论
+路由已通、双写未回归（publish=0 已由部署校验与单测双证）。红在**记账口径**：引擎侧会话事件数 97 ≠ 桥侧落流 canonical 事件数 63，读侧拿前者当 expected 判 TRIMMED 必然误判。见 BD35。
+
+原文：
+
+
+===== out33.txt =====
+
+POD=engine-bridge-7884c4ffdc-mnmcl
+TOK_SHA8=bc0bf8dd
+=== 段①-A dump-config 装载面 ===
+exit=0
+lines=469
+--- jsonl(85-91) ---
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+# == @deepseek-ai/dsh-base, patched by /app-dsh-home/profiles/sdk/cordis.patch.yml
+- id: session-persistence-jsonl
+  name: '@deepseek-ai/dsh-session-persistence-jsonl'
+  config:
+    root: !!js dshHomePath('sessions')
+  disabled: true
+# == @deepseek-ai/dsh-base
+- id: attachment-local
+--- nats mentions ---
+466:- id: session-persistence-nats
+467:  name: '@deepseek-ai/dsh-session-persistence-nats'
+469:    natsUrl: nats://nats:4222
+=== 段①-B 探针投送 ===
+total 8
+-rw-r--r-- 1 node node 5431 Dec  8 15:47 i08b3c.js
+=== 段①-C baseline ===
+STREAM messages=560 first_seq=1 last_seq=560 msgs_in_stream=560
+KV header=67 pheader=1 event=560 other=0
+=== 段①-D create ===
+CREATE status=200
+CREATE_BODY {"sessionId":"session-1a8a771a-515c-4b56-8960-d7fa9d83efd3","cwd":"/workspace/session-1a8a771a-515c-4b56-8960-d7fa9d83efd3"}
+SID=session-1a8a771a-515c-4b56-8960-d7fa9d83efd3
+=== 段①-E turn ===
+TURN status=200 ndjson_lines=65
+TURN_END {"type":"status","phase":"turn_end","turn":1,"reason":{"kind":"completed"}}
+TURN_SUMMARY turn_end=true error=false
+=== 段①-F check ===
+STREAM messages=623 first_seq=1 last_seq=623
+BRIDGE_HEADER {"version":1,"sessionId":"session-1a8a771a-515c-4b56-8960-d7fa9d83efd3","writerId":"bridge-engine-bridge-7884c4ffdc-mnmcl-1","writerEpoch":1,"leaseExpiresAt":1796744968478,"lastSequence":62}
+PHEADER eventCount=97 inherited=0 materialized=true owner=null headerVersion=4
+EVENTS_ERR code=SESSION_EVENTS_TRIMMED msg=session "session-1a8a771a-515c-4b56-8960-d7fa9d83efd3": events trimmed by stream retention (expected 97, retained 63); refusing half-log replay
+SID_FINAL=session-1a8a771a-515c-4b56-8960-d7fa9d83efd3
+[exit=0]
+
+===== out34.txt =====
+
+POD=engine-bridge-7884c4ffdc-mnmcl SID=session-1a8a771a-515c-4b56-8960-d7fa9d83efd3
+SUBJECT dsh.session.session-1a8a771a-515c-4b56-8960-d7fa9d83efd3.event total=623 seq_first=undefined seq_last=undefined
+TYPE step.started = 95
+TYPE step.finished = 93
+TYPE thinking.delta = 85
+TYPE run.started = 69
+TYPE user.message = 69
+TYPE text.delta = 69
+TYPE run.finished = 65

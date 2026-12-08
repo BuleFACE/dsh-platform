@@ -6,8 +6,10 @@ apiVersion: v1
 data:
   # 2026-12-08 止损回退（BD33）：I08b-3 段①实测「create 200 / turn 200 但 canonical 事件零落」，
   # 为防「假成功」继续产生不可恢复会话，先回退到未激活态（jsonl 生效、不挂 persistence-nats）。
-  # 这是临时态，非方案定案：BD33 过渡方案为「键/桶分离 + 桥侧 header.<sid> 保持唯一权威」，
-  # 且事件通道归属待定（BD34）——重新激活前必须两处一起改，不得只改 header 键。
+  # 2026-12-08 23:57 二次回退（BD35）：(b) 口径（只记账不发布）落地后段① 复跑，路由已通、
+  # pheader 记账生效，但引擎侧事件数（97）≠ 桥侧 canonical 落流数（63），读侧判 SESSION_EVENTS_TRIMMED；
+  # 记账口径待拍板（P-a/P-b/P-c），拍板前保持未激活态。
+  # 这是临时态，非方案定案：重新激活前必须两处一起改（仓库 + 集群），不得只改 header 键。
   cordis.patch.yml: |
     []
   cordis.yml: |
