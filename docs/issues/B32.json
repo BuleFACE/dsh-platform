@@ -105,27 +105,33 @@
       "members": [
         "I14b"
       ],
-      "status": "not_started",
-      "done": [],
-      "note": ""
+      "status": "completed",
+      "done": [
+        "I14b"
+      ],
+      "note": "【收口 2026-12-09】I14b（#270，squash 头 16ba833abf）CI 四作业全绿；发布门纯函数回调 + 清单快照固化 / 篡改检测，tier=B 无真机段。风险 7 两链合并未在真机跑通，卡点在「快照 → SDK profile 补丁叠加位」装配注入位及其与物化保护的交互，证据见 docs/reviews/assets/B32-I14b/。"
     },
     "8": {
       "id": "W8",
       "members": [
         "I16"
       ],
-      "status": "not_started",
-      "done": [],
-      "note": ""
+      "status": "completed",
+      "done": [
+        "I16"
+      ],
+      "note": "【收口 2026-12-09】I16（#271，squash 头 5fb42a522d）CI 四作业全绿；fake bridge / memory 后端全链 e2e 1 条用例，断言只落解析后 JSON / 引擎事件结构；未走 on_fail 降级。"
     },
     "9": {
       "id": "W9",
       "members": [
         "I17"
       ],
-      "status": "not_started",
-      "done": [],
-      "note": ""
+      "status": "completed",
+      "done": [
+        "I17"
+      ],
+      "note": "【收口 2026-12-09】I17 回执 / 台账回填 / REST 操作手册齐；deploy/ 无新增 PVC/PV（diff 为空，正则零命中）；I15 verify_cmd 鉴权头订正为 X-Internal-Token。"
     }
   },
   "critical_path": {
@@ -694,8 +700,9 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/org/preset-manifest.test.ts; 全包 test 绿",
       "evidence_tier": "B",
       "on_fail": "需改 preset.controller.ts（I11 所有）→ 通过回调接口，不改该文件；确需改则与 I11 协商串行并在 PR 描述写明",
-      "status": "planned",
-      "notes": ""
+      "status": "completed",
+      "verify": "CI 四作业通过（lint/typecheck/test/runtime-deps，PR #270 头 5ed1efd9，squash 合入 16ba833abf）；发布门 10 例单测全绿：合成 / 渲染失败拒 PRESET_RENDER_FAILED 附原因、快照同号深冻结、manifest/plugins 篡改与 digest 形状非法判 PRESET_MANIFEST_TAMPERED。tier=B 无真机段；风险 7 两链合并未在真机跑通，卡点与证据见 B32-I14b-回执 §三 / assets/B32-I14b/",
+      "notes": "PR #270 已 squash 合入 batch/32（16ba833abf）。产物 packages/platform-core/src/org/preset-manifest.ts（发布门 evaluatePresetPublishGate + 快照 ManifestSnapshot + verifyManifestSnapshot/verifySnapshotOrThrow）与 preset-manifest.test.ts（10 例）。发布门为纯函数回调，未改 preset.controller.ts（I11 所有）；快照落库 / 回读接线归后续装配批次。风险 7 真机实证（2026-12-09 只读，ns dsh23）：现网镜像已切 *-test:b30-16ba833（含本条头）；headless profile cordis.patch.yml 已有一条模型补丁、sdk profile 为空 []；两 profile 均无 .materialized.json；补丁加载点 sdk-host.ts:220 读 cordis.patch.yml，per-session 绑定补丁走 patchStateDir/<sid>/patch.yml。卡点：快照 → SDK profile 补丁叠加位的装配注入位未接线，注入与物化保护的交互未实证；未自造第三入口。"
     },
     {
       "id": "B32-I15",
@@ -718,11 +725,11 @@
         "packages/platform-core/src/session/migrations/00X_session_registry.down.sql"
       ],
       "criteria": "GET /v1/sessions（分页+状态过滤，不含正文）、GET /v1/sessions/:id、DELETE /v1/sessions/:id、POST /v1/sessions/:id/resume 全部可用；已停用或已退役智能体续接 409 AGENT_NOT_ACTIVE；归属表增列（末序号、预设版本、状态）按 schema.ts 与 up/down.sql 三处同改落地",
-      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/session; 全包 test 绿; 真机 curl -H 'Authorization: Bearer $K' /v1/sessions 200 且 POST .../resume 命中续接",
+      "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/session; 全包 test 绿; 真机 curl -H 'X-Internal-Token: $INTERNAL_TOKEN' /v1/sessions 200 且 POST .../resume 命中续接",
       "evidence_tier": "B（+真机 A）",
       "on_fail": "session_binding 既有 DDL 冲突 → 只做增量列 ADD COLUMN IF NOT EXISTS，不动既有列；无法回避则停并报批次头改设计",
       "status": "code_merged_live_blocked",
-      "notes": "platform-core 会话接口全部归本条（I07 已让出）；代码已提 PR #268，待 CI/合入 已合入（#268，squash 后头 4416b0c1）：四端点 + 409 AGENT_NOT_ACTIVE + 004 增量迁移（last_seq/preset_version，`ADD COLUMN IF NOT EXISTS`，state 列与五值 CHECK 原样未动）三处同改，CI 四作业全绿。真机段 blocked：现网 platform-core 仍是 `platform-core:v23`（本轮实查 deploy 镜像未换），`GET /v1/sessions` 404、`POST .../resume` 未命中；迁移未在现网库执行（表无 last_seq/preset_version）。按红线 PR 不构建镜像、VM 只拉不构建，真机 200 + resume 命中 + 409 取证待镜像窗口复跑，不得记作已验证。另：本片区鉴权实况为 `X-Internal-Token`（bind/c7/trace/session 同款 `safeTokenEqual` + `config.archive.internalToken`，fail-closed），台账 verify_cmd 写的 `Authorization: Bearer` 与仓内不符，已按实况执行并记入证据 01。"
+      "notes": "platform-core 会话接口全部归本条（I07 已让出）；代码已提 PR #268，待 CI/合入 已合入（#268，squash 后头 4416b0c1）：四端点 + 409 AGENT_NOT_ACTIVE + 004 增量迁移（last_seq/preset_version，`ADD COLUMN IF NOT EXISTS`，state 列与五值 CHECK 原样未动）三处同改，CI 四作业全绿。真机段 blocked：现网 platform-core 仍是 `platform-core:v23`（本轮实查 deploy 镜像未换），`GET /v1/sessions` 404、`POST .../resume` 未命中；迁移未在现网库执行（表无 last_seq/preset_version）。按红线 PR 不构建镜像、VM 只拉不构建，真机 200 + resume 命中 + 409 取证待镜像窗口复跑，不得记作已验证。另：本片区鉴权实况为 `X-Internal-Token`（bind/c7/trace/session 同款 `safeTokenEqual` + `config.archive.internalToken`，fail-closed），台账 verify_cmd 写的 `Authorization: Bearer` 与仓内不符，已按实况执行并记入证据 01。【订正 2026-12-09】verify_cmd 鉴权头由 `Authorization: Bearer $K` 改为 `X-Internal-Token: $INTERNAL_TOKEN`：仓内 `/v1/sessions*` 守卫实况为 X-Internal-Token（`safeTokenEqual` + `config.archive.internalToken`，fail-closed），Bearer 头不被读取、用 Bearer 必 401；判据强度不变（端点真机可用 + resume 命中续接）。"
     },
     {
       "id": "B32-I16",
@@ -739,8 +746,9 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run test/e2e/rest-lifecycle.e2e.test.ts; 全包 test 绿",
       "evidence_tier": "B",
       "on_fail": "e2e 必须真机才能过 → 降级为 fake 全链 + 真机清单两段，真机段进 I17 回执，不许把 e2e 删成单测",
-      "status": "planned",
-      "notes": ""
+      "status": "completed",
+      "verify": "CI 四作业通过（lint/typecheck/test/runtime-deps，PR #271 头 8c3de52198，squash 合入 5fb42a522d）；fake bridge / memory 后端全链 e2e 1 条用例：bootstrap→建智能体→取令牌→建插件/MCP→发布预设→建会话→两轮 turn→取消→回放→续接→删除；断言只落解析后 JSON / 引擎事件结构；未走 on_fail 降级。",
+      "notes": "PR #271 已 squash 合入 batch/32（5fb42a522d）。产物 packages/platform-core/test/e2e/rest-lifecycle.e2e.test.ts：身份/预设/插件/MCP 内存实现，RecordingEngineAdapter 继承 MockEngineAdapter 补记 cancelTurn；不连 PG/NATS/真机引擎，不加依赖、不加持久卷。口径：平台侧无 turn 中途取消 REST 端点，取消映射为适配器可选原语 cancelTurn 调用记录；回放=台账列表+详情；仓内无独立事件级回放方法，未新增仓储方法。本机无依赖树未本地跑 vitest，时长以 CI test 作业为准。"
     },
     {
       "id": "B32-I17",
@@ -759,8 +767,9 @@
       "verify_cmd": "git diff --name-only origin/batch/32...HEAD -- deploy/; git diff origin/batch/32...HEAD -- deploy/ | Select-String '^\\+.*(PersistentVolume|persistentVolumeClaim)' 期望零命中; Select-String -Path docs/issues/B32.md -Pattern '待开工' 期望零命中",
       "evidence_tier": "A（清单差异）+ B（台账核对）",
       "on_fail": "出现新增 PVC/PV → 判越界，回退该清单改动并报用户，不许解释成临时卷",
-      "status": "planned",
-      "notes": ""
+      "status": "completed",
+      "verify": "回执 B32-I14b/I16/I17 三份齐；台账 B32.md §4/§7 与 B32.json 同步回填；deploy/ 改动为空、PVC/PV 正则零命中（基线既有 PVC 非本批新增）；操作手册 docs/reviews/B32-REST-操作手册.md 给出纯 REST 全链可复制命令；I15 verify_cmd 鉴权头订正为 X-Internal-Token。",
+      "notes": "本批 W7/W8/W9 收口：I14b #270（16ba833abf）、I16 #271（5fb42a522d）、I17 本条。未验证项单列：I08b 链（后端包实例化 / peer 装配 / 事件体同构）blocked 转后续独立批次；I15 真机段 blocked 待镜像窗口；I14b 风险 7 两链合并未在真机跑通。证据档位：A=真机/真实进程原始输出，B=CI 四绿 + 用例计数，C=静态审阅。"
     }
   ],
   "open_decisions": [

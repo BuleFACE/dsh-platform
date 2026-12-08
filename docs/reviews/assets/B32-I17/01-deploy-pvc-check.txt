@@ -1,0 +1,36 @@
+# B32-I17 · deploy/ PVC/PV 核查（无新增持久卷）
+
+- 日期：2026-12-09
+- 仓库：`BuleFACE/dsh-platform`；对比基线：`origin/batch/32`（I17 分支自 `5fb42a522d` 切出）
+- 范围：仅核查 `deploy/` 清单差异；本批改动文件全部在 `docs/` 内（回执 / 台账 / 操作手册），不含 `deploy/`。
+
+## 1. 清单变更（命令原文）
+
+```
+git diff --name-only origin/batch/32...HEAD -- deploy/
+```
+
+结果：**无输出**（`deploy/` 相对基线零改动）。
+
+## 2. 持久卷正则命中（命令原文）
+
+```
+git diff origin/batch/32...HEAD -- deploy/ | Select-String -Pattern '^\+.*(PersistentVolume|persistentVolumeClaim)'
+```
+
+结果：**零命中**（新增行中无 `PersistentVolume` / `persistentVolumeClaim`）。
+
+## 3. 基线既有 PVC（非本批新增，仅登记）
+
+下列 PVC 为基线既有清单，B32 未新增、未改其挂载口径：
+
+- `deploy/platform-core/03-data-pvc.yaml`（`kind: PersistentVolumeClaim`）
+- `deploy/scheduler/04-data-pvc.yaml`（`kind: PersistentVolumeClaim`）
+
+其余 `deploy/` 文件中出现 `PersistentVolume` / `persistentVolumeClaim` 字样处为既有卷引用或挂载声明，本批未改动。
+
+## 4. 边界对照
+
+- 未新增 per-user PVC、per-session 持久卷、对象存储物化卷、插件缓存卷（BL-D01/D09/C18 定案：`DSH_HOME` 与 `/workspace` 均 emptyDir）。
+- 未改 `dsh-runtime.Dockerfile`、未动 `DSH_SESSIONS` 配置。
+- 若后续批次出现新增 PVC/PV，按 I17 on_fail 判越界，回退并报用户，不解释成临时卷。
