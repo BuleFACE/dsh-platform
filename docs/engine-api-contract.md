@@ -4,6 +4,8 @@
 > 本文把分散在代码与旧文档里的引擎调用接口收敛为"照着一页就能对接"的线格式契约；所有路径、字段、状态码、错误码均以当前分支 `feat/dsh-admin-desktop` 源码为准。
 > 证据等级标注：**【实测】**＝本机真实请求并留存原始响应；**【单测】**＝vitest 用例覆盖；**【代码推导】**＝源码阅读推导，未在本轮发请求验证。
 
+> **2026-12-08 形态修订（依据 B33-C07 问答记录 A1/A3/B4，改文档不改实现）**：桥 → 引擎的现行主通道是 SDK 常驻宿主 `sdk-app`，不是「每 turn spawn 一次 headless」。`packages/engine-bridge/src/main.ts:39` 只在 `mode==='sdk-host'` 时装载 `SdkHost`，且为默认；仅显式 `DSH_LEGACY_HEADLESS=1` 才切 legacy-headless（`config.ts:237`）。宿主 argv 为 `--profile <DSH_SDK_PROFILE，缺省 sdk> --patch …`（`sdk-host.ts:448`），SDK profile 的 bundles 固定为 `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-sdk-app`（`sdk-host.ts:193`）。本文中凡「spawn headless 子进程」「headless 无热加载」等表述，均为 legacy 形态的历史描述；新增对接一律按 §4.0 的 sdk-app 形态。stdio NDJSON 线格式与事件映射（§4.4 / §4.5）不变。
+
 ## 0. 通用约定
 
 ### 0.1 地址与凭据占位（示例中禁止出现真实值）
@@ -25,10 +27,10 @@
                                   │ engine-bridge  │
                                   │ (引擎桥，Pod 内)│
                                   └───────┬────────┘
-                                          │ ④ spawn headless 子进程
+                                          │ ④ 托管 sdk-app 常驻宿主
                                           ▼
                                   ┌────────────────┐
-                                  │ dsh（headless） │
+                                  │ dsh（sdk-app）   │
                                   │ stdin 输入 /     │
                                   │ stdout NDJSON    │
                                   └────────────────┘
@@ -517,11 +519,11 @@ C:\Windows\System32\curl.exe -X POST "$BRIDGE_BASE/v1/sessions" -H "content-type
 | 未带内部令牌 / 错值 | 401 | `UNAUTHORIZED` |
 | MCP 链未启用（HMAC 密钥未配置） | 501 | `MCP_DISABLED` |
 
-**生效时机：下一轮生效。** 绑定变更只更新记录；已 spawn 的运行中子进程不受影响（headless 无热加载），由后续 turn spawn 前重新合成 patch 带入。
+**生效时机：下一轮生效。** 绑定变更只更新记录；已在运行的宿主进程不受影响（sdk-app 与 headless 都不热加载 profile / patch），由后续 turn 前重新合成 patch 带入；宿主被回收或桥重启后先 `session/resume` 再 `session/query`。
 
 ### 3.4 `POST /v1/sessions/{sid}/turns`
 
-起一轮 turn：spawn dsh headless 子进程，stdin 送输入，stdout 逐行原样转发 NDJSON。
+起一轮 turn：向 sdk-app 常驻宿主投递一轮（同 `sessionId` 的后续 turn 先 `session/resume` 再 `session/query`；无常驻进程时由进程池新起），stdin 送输入，stdout 逐行原样转发 NDJSON。legacy 形态下才是「每 turn spawn 一次 headless 进程」。
 
 **请求体**：
 
@@ -952,13 +954,30 @@ C:\Windows\System32\curl.exe -H "x-internal-token: $PLATFORM_INTERNAL_TOKEN" `
 
 ---
 
-## 4. 契约④：桥 → dsh 子进程（headless）
+## 4. 契约④：桥 → dsh 引擎进程（现行 sdk-app 常驻宿主；headless 为 legacy）
 
-源码：`packages/engine-bridge/src/runner.ts`（`buildArgv` / `startTurn`）、`config.ts`。
+源码：`packages/engine-bridge/src/runner.ts`（`buildArgv` / `startTurn`）、`sdk-host.ts`（宿主 argv / 进程池）、`config.ts`。
+
+### 4.0 现行形态：sdk-app 常驻宿主（默认）
+
+| 维度 | 现行（默认 `sdk-host`） | legacy（`DSH_LEGACY_HEADLESS=1`） |
+|---|---|---|
+| 进程形态 | SDK 常驻宿主，一进程可挂多个会话 | 每 turn 一个独立 headless 进程 |
+| argv | `--profile <DSH_SDK_PROFILE，缺省 sdk> --patch <patch文件>` | `--profile headless --json [--session-id <dshSid>] -` |
+| 生命周期 | 进程池管理：池键=（profile × 模型路由 × 预设）；会话引用归零后空闲 300000ms（5 分钟）摘除；池上限 16，满池且有引用返回 `POOL_FULL`；心跳静默 120000ms 判失活强杀；连续崩 3 次标记 `unavailable` | turn 结束即退出 |
+| 续接 | 宿主被回收或桥重启后，必须先 `session/resume` 再 `session/query`（B30-I27） | 依赖 DSH 会话事件 + `--session-id` |
+| 上下文注入 | 无旁路：只能 `session/prompt`（真实 user 消息），或预设 system 段静态部分、工具返回（tool result） | 同左 |
+| 热加载 | 无；profile / patch 变更由新进程带入 | 无 |
+| 方法表（0.2.3-alpha.3） | `initialize`、`session/prompt`、`session/query`、`session/resume`、`session/wait`、`session/working-directory/get|set`、`shutdown` | 不适用（stdio 线协议） |
+
+> 三条硬约束（B33-C07）：① 池上限 16，且 `initialize` 只握手一次并绑定 provider 与 model，故一进程只服务一条路由、一进程一预设；② 反向请求 `approval/request`、`user-question/ask` 当前无人应答、帧被直接丢弃，工具调用会一直等到 turn 120s 无输出被 `IDLE_TIMEOUT` 收尾（该缺口单独立项）；③ stdout 只走协议解析、stderr 才是日志出口，子进程里任何 `console.log` 都会污染协议流，且没有开关。
+
+---
+
 
 ### 4.1 命令行形态
 
-每 turn spawn 一次独立 headless 进程（headless 无热加载，patch / 插件 / 令牌变更由下一轮新进程带入）：
+以下仅为 **legacy headless** 形态（现行 sdk-app 形态见 §4.0）。每 turn spawn 一次独立 headless 进程（无热加载，patch / 插件 / 令牌变更由下一轮新进程带入）：
 
 ```text
 dsh [--patch <patch文件>] --profile headless --json [--session-id <dshSid>] -
@@ -971,7 +990,7 @@ dsh [--patch <patch文件>] --profile headless --json [--session-id <dshSid>] -
 | 参数 | 是否出现 | 含义 |
 |---|---|---|
 | `--patch <file>` | 条件出现 | 当轮合成的会话级 patch 文件；未绑定 / 绑定链未启用时回退静态 base patch（配置 `DSH_PATCH_PATH`，缺省 `/opt/dsh/patch.yml`）；base patch 不存在则按默认 profile 启动并记 WARN |
-| `--profile headless` | 固定 | headless 运行形态；平台不依赖 DSH GUI / 桌面端 |
+| `--profile <headless|sdk>` | 固定 | legacy 形态固定 `headless`；现行 sdk-app 形态取 `DSH_SDK_PROFILE`（缺省 `sdk`）。平台不依赖 DSH GUI / 桌面端 |
 | `--json` | 固定 | stdout 输出 NDJSON 事件流 |
 | `--session-id <dshSid>` | 条件出现 | 续接既有 DSH 磁盘会话；首轮尚未拿到原生 `session` 事件前 `dshSid` 为 `null`，不带此参数 |
 | `-` | 固定 | 从 stdin 读取本轮输入 |
@@ -1133,7 +1152,7 @@ stdout 按行 NDJSON；空行 / 心跳注释行跳过。事件类型与归一映
 
 | 旧未决项 | 现状口径 |
 |---|---|
-| G-01 DSH 是否具备会话概念 | headless 每轮独立进程；会话上下文由 DSH 磁盘会话携带，桥按 `sessionId` 续接；平台句柄 `engineRef` 不透明 |
+| G-01 DSH 是否具备会话概念 | 现行为 sdk-app 常驻宿主（一进程多会话），legacy 为每轮独立 headless 进程；运行态在引擎内存、持久化真相在 C7（`DSH_SESSIONS` + `dsh_session_headers`），桥按 `sessionId` 续接、跨重启先 `session/resume`；平台句柄 `engineRef` 不透明 |
 | G-02 单会话并发轮次是否允许 | 不允许：在途 turn 未结束 → 409 `SESSION_BUSY`；第二轮须等本轮收尾 |
 | G-04 异常退出后可恢复性 | 能力位 `resume=true`；磁盘续接已实证（同进程两轮粘滞同 Pod）；跨重启内存登记丢失，依赖磁盘会话续接，该项遗留见 phase1 §9.4 |
 
