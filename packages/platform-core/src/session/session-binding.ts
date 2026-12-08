@@ -116,8 +116,40 @@ export interface SessionBinding {
   sourceVersion: number;
   /** 最近一次投影到 NATS KV 的时刻；未投影为 null。 */
   projectedAt: string | null;
+  /** B32-I15：会话内末序号（存储位置序号，从 0 起；未登记过事件为 0）。 */
+  lastSeq: number;
+  /** B32-I15：绑定预设的版本快照；未绑定预设为 null。 */
+  presetVersion: number | null;
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * B32-I15 平台侧会话登记视图（列表/详情出参形状）。
+ * 刻意不含正文 / 消息体 / patch 片段：登记接口只回归属与状态台账。
+ */
+export interface SessionRegistryEntry {
+  sessionId: string;
+  orgId: string;
+  principalType: PrincipalType;
+  principalId: string;
+  executorId: string;
+  homeId: string;
+  state: SessionState;
+  lastSeq: number;
+  presetVersion: number | null;
+  sourceVersion: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 智能体状态（与 identity/identity.repository.ts 的 AgentStatus 同值集；只读镜像，不反向依赖 identity 包）。 */
+export const AGENT_ACTIVE_STATUSES = ['active', 'suspended', 'retired'] as const;
+export type AgentActiveStatus = (typeof AGENT_ACTIVE_STATUSES)[number];
+
+/** 非 active 即视为不可续接：suspended（停用）/ retired（退役）都拒绝。 */
+export function isAgentActive(status: AgentActiveStatus | null): boolean {
+  return status === 'active';
 }
 
 /** 最小 PG 池接口（对齐 fourlib/pg-pool 的 PgPoolLike，便于测试注入 fake pool）。 */
@@ -143,7 +175,7 @@ export function createSessionPgPool(connectionString: string, poolMax: number): 
 /** 读写列清单：与 `idx_session_binding_principal (principal_type, principal_id, executor_id)` 同序。 */
 const BINDING_COLUMNS =
   'session_id, org_id, user_id, principal_type, principal_id, executor_id, home_id, ' +
-  'state, source_version, projected_at, created_at, updated_at';
+  'state, source_version, projected_at, last_seq, preset_version, created_at, updated_at';
 
 /**
  * upsert 入参（三元组必填，执行器/工作区有缺省）。
@@ -191,6 +223,11 @@ function mapRow(row: Record<string, unknown> | undefined): SessionBinding {
     sourceVersion: Number(row.source_version),
     projectedAt:
       row.projected_at === null || row.projected_at === undefined ? null : String(row.projected_at),
+    lastSeq: row.last_seq === null || row.last_seq === undefined ? 0 : Number(row.last_seq),
+    presetVersion:
+      row.preset_version === null || row.preset_version === undefined
+        ? null
+        : Number(row.preset_version),
     createdAt: toIso(row.created_at, 'session_binding.created_at'),
     updatedAt: toIso(row.updated_at, 'session_binding.updated_at'),
   };
@@ -386,6 +423,55 @@ export class SessionBindingRepository {
       `SELECT ${BINDING_COLUMNS} FROM session_binding ORDER BY session_id`,
     );
     return rows.map((row) => mapRow(row));
+  }
+
+  /**
+   * B32-I15 登记台账分页查询：按 state 可选过滤，`created_at` 倒序；返回当前页行 + 命中总数。
+   * 只回归属台账字段，不读、不返回正文与消息体。
+   */
+  async listRegistry(options: {
+    state?: SessionState;
+    limit: number;
+    offset: number;
+  }): Promise<{ rows: SessionBinding[]; total: number }> {
+    if (options.state !== undefined && !isSessionState(options.state)) {
+      throw new Error(`session_binding.listRegistry 失败：state 非法（${String(options.state)}）`);
+    }
+    const limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : 50;
+    const offset = Number.isInteger(options.offset) && options.offset >= 0 ? options.offset : 0;
+    const where = options.state === undefined ? '' : 'WHERE state = $1';
+    const params: unknown[] = options.state === undefined ? [] : [options.state];
+    const { rows: countRows } = await this.pool.query(
+      `SELECT COUNT(*)::int AS n FROM session_binding${where}`,
+      params,
+    );
+    const total = Number(countRows[0]?.n ?? 0);
+    const { rows } = await this.pool.query(
+      `SELECT ${BINDING_COLUMNS} FROM session_binding
+        ${where}
+        ORDER BY created_at DESC, session_id DESC
+        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset],
+    );
+    return { rows: rows.map((row) => mapRow(row)), total };
+  }
+
+  /**
+   * B32-I15 只读探针：按 agentId 读 `agent_identity.status`（与 identity 仓储同表同列）。
+   * 跨表只读 SELECT，不写 identity 表、不改其 DDL；行缺失或状态非法返回 null（调用方按不可用处理）。
+   */
+  async readAgentStatus(agentId: string): Promise<AgentActiveStatus | null> {
+    if (typeof agentId !== 'string' || agentId === '') {
+      throw new Error('session_binding.readAgentStatus 失败：agentId 不能为空');
+    }
+    const { rows } = await this.pool.query(
+      'SELECT status FROM agent_identity WHERE agent_id = $1',
+      [agentId],
+    );
+    const status = rows[0]?.status;
+    return AGENT_ACTIVE_STATUSES.includes(status as AgentActiveStatus)
+      ? (status as AgentActiveStatus)
+      : null;
   }
 
   /**

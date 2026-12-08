@@ -12,7 +12,14 @@ import type { FourLibGateway } from '../gateway/ports.js';
 import { synthesizePatch } from '../mcp/patch-synth.js';
 import { MCP_BIND_STORE } from '../mcp/mcp.module.js';
 import type { SessionBindStore } from '../mcp/bind.js';
-import { SESSION_BINDING_REPO, type SessionBindingRepository, type SessionState } from './session-binding.js';
+import {
+  SESSION_BINDING_REPO,
+  isAgentActive,
+  type SessionBinding,
+  type SessionBindingRepository,
+  type SessionRegistryEntry,
+  type SessionState,
+} from './session-binding.js';
 import type { PrincipalType } from '@dsh/shared';
 
 /** 写绑定用的主体快照（B29-I05：三元组 + 执行器 + legacy user_id）。 */
@@ -25,6 +32,21 @@ interface BindingPrincipal {
 
 /** 同一会话写绑定失败的重试上限（turn 兜底路径，失败不阻断对话）。 */
 const BINDING_ATTEMPTS_MAX = 3;
+
+/**
+ * B32-I15 登记台账端点上抛的确定性错误；控制器按 `status`/`code` 映射仓内既有错误信封
+ * （`{ error: { code, message } }`），错误码用确定性常量，不吐引擎私有细节。
+ */
+export class SessionRegistryError extends Error {
+  constructor(
+    readonly status: 404 | 409,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'SessionRegistryError';
+  }
+}
 
 /**
  * 平台侧会话服务：对适配器原语做登记、审计与幂等封装。
@@ -397,4 +419,180 @@ export class SessionService {
     const existed = this.handles.delete(sessionId);
     return existed;
   }
+
+  // ───────────────────────────── B32-I15 登记台账 ─────────────────────────────
+
+  /**
+   * 登记台账分页列表（`GET /v1/sessions`）。只回归属台账字段，**不返回正文 / 消息体 / patch**。
+   * 配了 PG 仓储走库内分页 + 状态过滤；未配（休眠）兜底进程内句柄快照。
+   */
+  async listSessions(options: {
+    state?: SessionState;
+    limit: number;
+    offset: number;
+  }): Promise<{ items: SessionRegistryEntry[]; total: number }> {
+    if (this.bindings) {
+      const { rows, total } = await this.bindings.listRegistry(options);
+      return { items: rows.map(toRegistryEntry), total };
+    }
+    const items = [...this.handles.values()].map((handle) => this.handleToEntry(handle));
+    return { items, total: items.length };
+  }
+
+  /** 登记台账详情（`GET /v1/sessions/:id`）；不存在返回 null（控制器回 404）。 */
+  async getSession(sessionId: string): Promise<SessionRegistryEntry | null> {
+    if (this.bindings) {
+      const binding = await this.bindings.get(sessionId);
+      return binding === null ? null : toRegistryEntry(binding);
+    }
+    const handle = this.handles.get(sessionId);
+    return handle === undefined ? null : this.handleToEntry(handle);
+  }
+
+  /**
+   * 登记台账删除（`DELETE /v1/sessions/:id`）：关闭在途句柄并把绑定迁移到 terminated。
+   * 句柄与绑定都不存在 → 404 `SESSION_NOT_FOUND`；绑定迁移失败 best-effort，不阻断删除。
+   */
+  async deleteSession(sessionId: string): Promise<void> {
+    const handle = this.handles.get(sessionId);
+    const binding = this.bindings ? await this.bindings.get(sessionId) : null;
+    if (!handle && binding === null) {
+      throw new SessionRegistryError(404, 'SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
+    }
+    if (handle) {
+      try {
+        await this.adapter.closeSession(handle, 'registry-delete');
+        await this.audit.record({
+          actor: 'platform',
+          scope: 'platform',
+          action: 'session.delete',
+          resourceType: 'session',
+          resourceId: sessionId,
+          sessionId,
+          status: 'success',
+          payload: { reason: 'registry-delete' },
+        });
+      } catch (error) {
+        await this.audit.record({
+          actor: 'platform',
+          scope: 'platform',
+          action: 'session.delete',
+          resourceType: 'session',
+          resourceId: sessionId,
+          sessionId,
+          status: 'failure',
+          payload: { error: String(error instanceof Error ? error.message : error) },
+        });
+        throw error;
+      } finally {
+        this.handles.delete(sessionId);
+        this.boundSessions.delete(sessionId);
+        this.bindingAttempts.delete(sessionId);
+      }
+    }
+    if (binding) {
+      await this.transitionBinding(sessionId, 'terminated');
+    }
+  }
+
+  /**
+   * 续接（`POST /v1/sessions/:id/resume`）：
+   * 1. 必须是在册会话（绑定或进程内句柄），否则 404 `SESSION_NOT_FOUND`；
+   * 2. agent 主体先过智能体闸：`suspended`（停用）/ `retired`（退役）→ 409 `AGENT_NOT_ACTIVE`；
+   * 3. 以 `resume: true` 向适配器重开会话句柄，绑定回到 active，落 `session.resume` 审计。
+   */
+  async resumeSession(sessionId: string): Promise<SessionHandle> {
+    const binding = this.bindings ? await this.bindings.get(sessionId) : null;
+    if (binding === null) {
+      const handle = this.handles.get(sessionId);
+      if (handle === undefined) {
+        throw new SessionRegistryError(404, 'SESSION_NOT_FOUND', `会话不存在: ${sessionId}`);
+      }
+      return handle;
+    }
+
+    if (binding.principalType === 'agent' && this.bindings) {
+      const agentStatus = await this.bindings.readAgentStatus(binding.principalId);
+      if (!isAgentActive(agentStatus)) {
+        await this.audit.record({
+          actor: 'platform',
+          scope: 'platform',
+          action: 'session.resume',
+          resourceType: 'session',
+          resourceId: sessionId,
+          sessionId,
+          status: 'failure',
+          payload: {
+            stage: 'agent-gate',
+            agentId: binding.principalId,
+            agentStatus: agentStatus ?? 'missing',
+            code: 'AGENT_NOT_ACTIVE',
+          },
+        });
+        throw new SessionRegistryError(
+          409,
+          'AGENT_NOT_ACTIVE',
+          `智能体 ${binding.principalId} 状态为 ${agentStatus ?? '未知'}，不能续接`,
+        );
+      }
+    }
+
+    const handle = await this.adapter.openSession({
+      userId: binding.userId,
+      principalType: binding.principalType,
+      principalId: binding.principalId,
+      executorId: binding.executorId,
+      sessionId: binding.sessionId,
+      resume: true,
+    });
+    this.handles.set(handle.sessionId, handle);
+    await this.audit.record({
+      actor: binding.userId,
+      scope: 'user',
+      action: 'session.resume',
+      resourceType: 'session',
+      resourceId: handle.sessionId,
+      sessionId: handle.sessionId,
+      status: 'success',
+      payload: { resume: true, state: binding.state },
+    });
+    await this.writeBinding(handle, 'active', 'session.resume');
+    return handle;
+  }
+
+  /** 进程内句柄 → 登记台账视图（休眠兜底；字段缺省按台账口径补）。 */
+  private handleToEntry(handle: SessionHandle): SessionRegistryEntry {
+    return {
+      sessionId: handle.sessionId,
+      orgId: this.config?.c7?.orgId ?? '',
+      principalType: handle.principalType ?? 'user',
+      principalId: handle.principalId ?? handle.userId,
+      executorId: handle.executorId ?? 'local',
+      homeId: 'legacy',
+      state: 'active',
+      lastSeq: 0,
+      presetVersion: null,
+      sourceVersion: 1,
+      createdAt: handle.createdAt,
+      updatedAt: handle.createdAt,
+    };
+  }
+}
+
+/** 绑定记录 → 登记台账视图（纯投影，不回显正文 / 消息体）。 */
+function toRegistryEntry(binding: SessionBinding): SessionRegistryEntry {
+  return {
+    sessionId: binding.sessionId,
+    orgId: binding.orgId,
+    principalType: binding.principalType,
+    principalId: binding.principalId,
+    executorId: binding.executorId,
+    homeId: binding.homeId,
+    state: binding.state,
+    lastSeq: binding.lastSeq,
+    presetVersion: binding.presetVersion,
+    sourceVersion: binding.sourceVersion,
+    createdAt: binding.createdAt,
+    updatedAt: binding.updatedAt,
+  };
 }

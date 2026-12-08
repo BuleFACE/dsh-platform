@@ -13,7 +13,7 @@ import type { McpTokenServices } from '../mcp/mcp-factory.js';
 import { BindService, type SessionBindPort } from '../mcp/bind-service.js';
 import type { SessionBindStore } from '../mcp/bind.js';
 import { EngineModule } from '../engine/engine.module.js';
-import { SessionController } from './session.controller.js';
+import { SessionController, PlatformSessionController } from './session.controller.js';
 import { SessionService } from './session.service.js';
 import { BindController } from '../mcp/bind.controller.js';
 import {
@@ -86,7 +86,7 @@ export class SessionKvProjectorBootstrap implements OnModuleInit {
 
 @Module({
   imports: [EngineModule, McpModule],
-  controllers: [SessionController, BindController],
+  controllers: [SessionController, BindController, PlatformSessionController],
   providers: [
     {
       provide: SESSION_BINDING_REPO,
