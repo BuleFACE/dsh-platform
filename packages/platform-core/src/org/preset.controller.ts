@@ -111,9 +111,15 @@ export interface PresetHttpResponse {
 
 export interface PresetControllerOptions {
   auth: PresetAuthPort;
-  repository: Pick<PresetRepository, 'create' | 'get' | 'listByOrg' | 'publish' | 'updateManifest'>;
+  repository: Pick<
+    PresetRepository,
+    'create' | 'get' | 'listByOrg' | 'publish' | 'updateManifest' | 'deleteDraft' | 'archive'
+  >;
   maxBodyBytes?: number;
-  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'publish' | 'list' | 'get' | 'update' }) => void;
+  onError?: (
+    error: Error,
+    context: { phase: 'auth' | 'create' | 'publish' | 'list' | 'get' | 'update' | 'delete' | 'archive' },
+  ) => void;
 }
 
 function jsonResponse(status: number, payload: unknown): PresetHttpResponse {
@@ -172,9 +178,10 @@ export function presetDigest(manifest: Record<string, unknown>): string {
 export type PresetRoute =
   | { kind: 'collection' }
   | { kind: 'publish'; presetId: string }
+  | { kind: 'archive'; presetId: string }
   | { kind: 'item'; presetId: string };
 
-/** 认三种形状：`/v1/presets`、`/v1/presets/:id`、`/v1/presets/:id/publish`。 */
+/** 认四种形状：`/v1/presets`、`/v1/presets/:id`、`/v1/presets/:id/publish`、`/v1/presets/:id/archive`。 */
 export function matchPresetRoute(path: string): PresetRoute | null {
   const clean = (path.split('?')[0] ?? '').replace(/\/+$/, '');
   if (clean === PRESETS_PATH) return { kind: 'collection' };
@@ -186,6 +193,9 @@ export function matchPresetRoute(path: string): PresetRoute | null {
   }
   if (segments.length === 2 && segments[0] !== '' && segments[1] === 'publish') {
     return { kind: 'publish', presetId: decodeURIComponent(segments[0] ?? '') };
+  }
+  if (segments.length === 2 && segments[0] !== '' && segments[1] === 'archive') {
+    return { kind: 'archive', presetId: decodeURIComponent(segments[0] ?? '') };
   }
   return null;
 }
@@ -419,7 +429,9 @@ export class PresetController {
     if (route.kind === 'collection' && method === 'POST') return this.handleCreate(request, subject);
     if (route.kind === 'item' && method === 'GET') return this.handleGet(route.presetId, subject);
     if (route.kind === 'item' && method === 'PUT') return this.handleUpdate(route.presetId, request, subject);
+    if (route.kind === 'item' && method === 'DELETE') return this.handleDelete(route.presetId, subject);
     if (route.kind === 'publish' && method === 'POST') return this.handlePublish(route.presetId, subject);
+    if (route.kind === 'archive' && method === 'POST') return this.handleArchive(route.presetId, subject);
 
     // 契约 §5 没有 405；与 I37/I21 口径一致按 NOT_FOUND 回
     return presetError(404, 'NOT_FOUND', `不支持 ${method} ${request.path.split('?')[0] ?? ''}`);
@@ -558,9 +570,9 @@ export class PresetController {
     if (subject.orgId !== undefined && current.orgId !== null && current.orgId !== subject.orgId) {
       return presetError(403, 'ORG_MISMATCH', '跨组织访问被拒绝', { orgId: current.orgId });
     }
-    // published 不打库、直接拒（与 publish 的状态闸同一口径）。
+    // published/archived 不打库、直接拒：已发布版本不可变（B32-I11 点名 PRESET_IMMUTABLE）。
     if (current.status !== 'draft') {
-      return presetError(409, 'PRESET_STATE_CONFLICT', '已发布预设不可改内容：请改 draft 后重新 publish 升版本', {
+      return presetError(409, 'PRESET_IMMUTABLE', '已发布预设不可改内容：请改 draft 后重新 publish 升版本', {
         presetId,
         status: current.status,
         version: current.version,
@@ -602,8 +614,90 @@ export class PresetController {
     }
   }
 
-  private async handleGet(presetId: string, subject: PresetSubject): Promise<PresetHttpResponse> {
-    if (!hasScope(subject, 'preset:read')) {
+  /**
+   * `DELETE /v1/presets/:id`：只允许删草稿。published/archived 是线上契约，不进物理删除路径。
+   */
+  private async handleDelete(presetId: string, subject: PresetSubject): Promise<PresetHttpResponse> {
+    if (!hasScope(subject, 'preset:write')) {
+      return presetError(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 preset:write');
+    }
+    if (presetId.trim() === '') return presetError(400, 'INVALID_ARGUMENT', 'presetId 不能为空');
+
+    let current: Preset | null;
+    try {
+      current = await this.options.repository.get(presetId);
+    } catch (error) {
+      this.notify(asError(error), { phase: 'delete' });
+      return presetError(503, 'UPSTREAM_UNAVAILABLE', '预设读取失败，稍后重试');
+    }
+    if (current === null) return presetError(404, 'PRESET_NOT_FOUND', `预设不存在（${presetId}）`);
+    if (subject.orgId !== undefined && current.orgId !== null && current.orgId !== subject.orgId) {
+      return presetError(403, 'ORG_MISMATCH', '跨组织访问被拒绝', { orgId: current.orgId });
+    }
+    if (current.status !== 'draft') {
+      return presetError(409, 'PRESET_STATE_CONFLICT', '非草稿预设不能直接删除；请先归档', {
+        presetId,
+        status: current.status,
+      });
+    }
+
+    try {
+      await this.options.repository.deleteDraft(presetId);
+      return { status: 204, headers: {}, body: '' };
+    } catch (error) {
+      this.notify(asError(error), { phase: 'delete' });
+      const message = asError(error).message;
+      if (/不存在/.test(message)) return presetError(404, 'PRESET_NOT_FOUND', `预设不存在（${presetId}）`);
+      if (/并发冲突|拒绝/.test(message)) {
+        return presetError(409, 'PRESET_STATE_CONFLICT', '预设当前状态不允许删除，或状态已被改写，请重新读取', {
+          presetId,
+        });
+      }
+      return presetError(503, 'UPSTREAM_UNAVAILABLE', '预设删除失败，稍后重试');
+    }
+  }
+
+  /**
+   * `POST /v1/presets/:id/archive`：published → archived。已 archived 再调为幂等（200 且状态不变）。
+   */
+  private async handleArchive(presetId: string, subject: PresetSubject): Promise<PresetHttpResponse> {
+    if (!hasScope(subject, 'preset:write')) {
+      return presetError(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 preset:write');
+    }
+    if (presetId.trim() === '') return presetError(400, 'INVALID_ARGUMENT', 'presetId 不能为空');
+
+    let current: Preset | null;
+    try {
+      current = await this.options.repository.get(presetId);
+    } catch (error) {
+      this.notify(asError(error), { phase: 'archive' });
+      return presetError(503, 'UPSTREAM_UNAVAILABLE', '预设读取失败，稍后重试');
+    }
+    if (current === null) return presetError(404, 'PRESET_NOT_FOUND', `预设不存在（${presetId}）`);
+    if (subject.orgId !== undefined && current.orgId !== null && current.orgId !== subject.orgId) {
+      return presetError(403, 'ORG_MISMATCH', '跨组织访问被拒绝', { orgId: current.orgId });
+    }
+    if (current.status === 'draft') {
+      return presetError(409, 'PRESET_STATE_CONFLICT', '草稿不能归档；要撤草稿请删除', { presetId });
+    }
+
+    try {
+      const archived = await this.options.repository.archive(presetId);
+      return jsonResponse(200, toPresetView(archived, { includeManifest: true }));
+    } catch (error) {
+      this.notify(asError(error), { phase: 'archive' });
+      const message = asError(error).message;
+      if (/不存在/.test(message)) return presetError(404, 'PRESET_NOT_FOUND', `预设不存在（${presetId}）`);
+      if (/并发冲突|拒绝/.test(message)) {
+        return presetError(409, 'PRESET_STATE_CONFLICT', '预设当前状态不允许归档，或状态已被改写，请重新读取', {
+          presetId,
+        });
+      }
+      return presetError(503, 'UPSTREAM_UNAVAILABLE', '预设归档失败，稍后重试');
+    }
+  }
+
+  private async handleGet(presetId: string, subject: PresetSubject): Promise<PresetHttpResponse> {    if (!hasScope(subject, 'preset:read')) {
       return presetError(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 preset:read');
     }
     try {
@@ -674,7 +768,7 @@ export class PresetController {
     }
   }
 
-  private notify(error: Error, context: { phase: 'auth' | 'create' | 'publish' | 'list' | 'get' | 'update' }): void {
+  private notify(error: Error, context: { phase: 'auth' | 'create' | 'publish' | 'list' | 'get' | 'update' | 'delete' | 'archive' }): void {
     try {
       this.options.onError?.(error, context);
     } catch {

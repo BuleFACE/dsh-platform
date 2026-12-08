@@ -3,11 +3,14 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { isUlid } from '@dsh/shared';
 import {
+  PRESET_ARCHIVE_DDL,
   PRESET_DDL,
   PRESET_REPOSITORY,
   PRESET_STATUSES,
   PresetNameConflictError,
   PresetRepository,
+  canArchive,
+  canDelete,
   canEdit,
   canPublish,
   isPresetStatus,
@@ -51,19 +54,25 @@ function presetRow(overrides: Partial<Record<string, unknown>> = {}): Record<str
   };
 }
 
-describe('两态与守卫', () => {
-  it('status 只认 draft/published；没有 archived/五态', () => {
+describe('三态与守卫', () => {
+  it('status 只认 draft/published/archived；没有五态', () => {
     for (const s of PRESET_STATUSES) expect(isPresetStatus(s)).toBe(true);
-    expect(isPresetStatus('archived')).toBe(false);
+    expect(isPresetStatus('retired')).toBe(false);
     expect(isPresetStatus('published ')).toBe(false);
     expect(isPresetStatus(undefined)).toBe(false);
   });
 
-  it('只有 draft 能发布、能改内容', () => {
+  it('只有 draft 能发布、能改内容；只有 draft 能删除；published/archived 可归档', () => {
     expect(canPublish('draft')).toBe(true);
     expect(canPublish('published')).toBe(false);
     expect(canEdit('draft')).toBe(true);
     expect(canEdit('published')).toBe(false);
+    expect(canDelete('draft')).toBe(true);
+    expect(canDelete('published')).toBe(false);
+    expect(canDelete('archived')).toBe(false);
+    expect(canArchive('published')).toBe(true);
+    expect(canArchive('archived')).toBe(true);
+    expect(canArchive('draft')).toBe(false);
   });
 
   it('DI token 稳定', () => {
@@ -247,12 +256,75 @@ describe('publish：draft → published，version+1', () => {
   });
 });
 
+describe('deleteDraft：仅可物理删除草稿', () => {
+  it('draft 命中条件 DELETE；published → 仓储层拒绝（不发 DELETE）', async () => {
+    const pool = new FakePool();
+    const repo = new PresetRepository(pool);
+    pool.enqueue({ rows: [presetRow()] }); // get draft
+    pool.enqueue({ rows: [presetRow()] }); // DELETE RETURNING
+    await repo.deleteDraft('ps_1');
+    expect(pool.calls).toHaveLength(2);
+    expect(pool.lastCall.text).toContain('DELETE FROM preset');
+    expect(pool.lastCall.text).toContain("status = 'draft'");
+
+    pool.enqueue({ rows: [presetRow({ status: 'published', published_at: '2026-12-04T03:00:00Z' })] });
+    await expect(repo.deleteDraft('ps_1')).rejects.toThrow(/非 draft/);
+    expect(pool.calls).toHaveLength(3); // 没有第二次 DELETE
+  });
+
+  it('不存在 → 抛错；命中 0 行（并发改写）→ 抛错', async () => {
+    const pool = new FakePool();
+    const repo = new PresetRepository(pool);
+    pool.enqueue({ rows: [] });
+    await expect(repo.deleteDraft('ps_missing')).rejects.toThrow(/不存在/);
+
+    pool.enqueue({ rows: [presetRow()] });
+    pool.enqueue({ rows: [] });
+    await expect(repo.deleteDraft('ps_1')).rejects.toThrow(/并发冲突/);
+  });
+});
+
+describe('archive：published → archived，幂等', () => {
+  it('published 更新为 archived；二次调用原样返回（不打 UPDATE）', async () => {
+    const pool = new FakePool();
+    const repo = new PresetRepository(pool);
+    pool.enqueue({ rows: [presetRow({ status: 'published', published_at: '2026-12-04T03:00:00Z', version: 2 })] });
+    pool.enqueue({
+      rows: [presetRow({ status: 'archived', published_at: '2026-12-04T03:00:00Z', version: 2 })],
+    });
+
+    const archived = await repo.archive('ps_1');
+    expect(pool.calls).toHaveLength(2);
+    expect(pool.lastCall.text).toContain("SET status = 'archived'");
+    expect(archived.status).toBe('archived');
+
+    pool.enqueue({ rows: [presetRow({ status: 'archived', published_at: '2026-12-04T03:00:00Z', version: 2 })] });
+    const again = await repo.archive('ps_1');
+    expect(pool.calls).toHaveLength(3); // 只有第二次 get，没有 UPDATE
+    expect(again.status).toBe('archived');
+  });
+
+  it('draft → 仓储层拒绝；不存在 → 抛错；并发冲突 → 抛错', async () => {
+    const pool = new FakePool();
+    const repo = new PresetRepository(pool);
+    pool.enqueue({ rows: [presetRow()] });
+    await expect(repo.archive('ps_1')).rejects.toThrow(/draft/);
+
+    pool.enqueue({ rows: [] });
+    await expect(repo.archive('ps_missing')).rejects.toThrow(/不存在/);
+
+    pool.enqueue({ rows: [presetRow({ status: 'published', published_at: '2026-12-04T03:00:00Z' })] });
+    pool.enqueue({ rows: [] });
+    await expect(repo.archive('ps_1')).rejects.toThrow(/并发冲突/);
+  });
+});
+
 describe('mapRow 严格校验', () => {
   it('非法 status / 非法 version / 非对象 manifest → 抛错', async () => {
     const pool = new FakePool();
     const repo = new PresetRepository(pool);
 
-    pool.enqueue({ rows: [presetRow({ status: 'archived' })] });
+    pool.enqueue({ rows: [presetRow({ status: 'retired' })] });
     await expect(repo.get('ps_1')).rejects.toThrow(/状态非法/);
 
     pool.enqueue({ rows: [presetRow({ version: 0 })] });
@@ -281,8 +353,14 @@ describe('DDL 防漂移闸门与结构', () => {
     expect(PRESET_DDL).toContain('idx_preset_org_status');
   });
 
-  it('没有"不可变版本链"的痕迹：无 parent_version / 无 archived / 无五态', () => {
+  it('006 归档迁移：PRESET_ARCHIVE_DDL 与 006_preset_archived.sql 逐字一致', () => {
+    const sql = readFileSync(path.join(__dirname, 'migrations', '006_preset_archived.sql'), 'utf8');
+    expect(normalize(PRESET_ARCHIVE_DDL)).toBe(normalize(sql));
+  });
+
+  it('归档迁移扩展 status 枚举到 archived，并允许 archived 行保留 published_at', () => {
+    expect(PRESET_ARCHIVE_DDL).toContain("status IN ('draft','published','archived')");
+    expect(PRESET_ARCHIVE_DDL).toContain("status IN ('published','archived') AND published_at IS NOT NULL");
     expect(PRESET_DDL).not.toMatch(/parent_version/);
-    expect(PRESET_DDL).not.toMatch(/archived/);
   });
 });

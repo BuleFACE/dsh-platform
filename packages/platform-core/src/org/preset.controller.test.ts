@@ -53,6 +53,7 @@ function makeController(
     onCreate?: () => Preset;
     onPublish?: () => Preset;
     onUpdate?: (manifest: Record<string, unknown>) => Preset;
+    onArchive?: () => Preset;
     scopes?: string[];
     subjectOrgId?: string | null;
     typ?: 'user' | 'service' | 'agent';
@@ -62,6 +63,8 @@ function makeController(
   const calls: string[] = [];
   const created: unknown[] = [];
   const updated: unknown[] = [];
+  const deleted: string[] = [];
+  const archived: string[] = [];
   const scopes = options.scopes ?? ['preset:read', 'preset:write'];
   const deps: PresetControllerOptions = {
     auth: staticPresetTokenAuth({
@@ -98,10 +101,20 @@ function makeController(
         if (options.onUpdate) return options.onUpdate(manifest);
         return row({ presetId, manifest });
       },
+      async deleteDraft(presetId) {
+        calls.push(`delete:${presetId}`);
+        deleted.push(presetId);
+      },
+      async archive(presetId) {
+        calls.push(`archive:${presetId}`);
+        archived.push(presetId);
+        if (options.onArchive) return options.onArchive();
+        return row({ presetId, status: 'archived', version: 2, publishedAt: CREATED.toString() });
+      },
     },
     onError: (error, context) => calls.push(`err:${context.phase}:${error.message}`),
   };
-  return { controller: new PresetController(deps), calls, created, updated };
+  return { controller: new PresetController(deps), calls, created, updated, deleted, archived };
 }
 
 function req(over: Partial<PresetHttpRequest> = {}): PresetHttpRequest {
@@ -125,11 +138,12 @@ describe('canonicalJson / presetDigest', () => {
 });
 
 describe('matchPresetRoute', () => {
-  it('三种形状；别的一律 null', () => {
+  it('四种形状；别的一律 null', () => {
     expect(matchPresetRoute('/v1/presets')).toEqual({ kind: 'collection' });
     expect(matchPresetRoute('/v1/presets/?orgId=a')).toEqual({ kind: 'collection' });
     expect(matchPresetRoute('/v1/presets/ps_1')).toEqual({ kind: 'item', presetId: 'ps_1' });
     expect(matchPresetRoute('/v1/presets/ps_1/publish')).toEqual({ kind: 'publish', presetId: 'ps_1' });
+    expect(matchPresetRoute('/v1/presets/ps_1/archive')).toEqual({ kind: 'archive', presetId: 'ps_1' });
     expect(matchPresetRoute('/v1/presets/ps_1/other')).toBeNull();
     expect(matchPresetRoute('/v1/presets/a/b/publish')).toBeNull();
     expect(matchPresetRoute('/v1/tasks')).toBeNull();
@@ -535,14 +549,14 @@ describe('PresetController · PUT /v1/presets/:id（I16）', () => {
     expect(calls.filter((c) => c.startsWith('update:'))).toHaveLength(0);
   });
 
-  it('published 预设 PUT → 409 PRESET_STATE_CONFLICT；拒绝后内容与版本号均未变', async () => {
+  it('published 预设 PUT → 409 PRESET_IMMUTABLE；拒绝后内容与版本号均未变', async () => {
     const published = row({ status: 'published', version: 2, publishedAt: CREATED.toString(), manifest: { systemPrompt: '线上版' } });
     const { controller, calls, updated } = makeController({ preset: published });
     const res = await controller.handleHttp(
       req({ method: 'PUT', path: '/v1/presets/ps_01J9', body: JSON.stringify({ manifest: { systemPrompt: '想改线上' } }) }),
     );
     expect(res.status).toBe(409);
-    expect(JSON.parse(res.body).error.code).toBe('PRESET_STATE_CONFLICT');
+    expect(JSON.parse(res.body).error.code).toBe('PRESET_IMMUTABLE');
     expect(updated).toHaveLength(0);
     expect(calls.filter((c) => c.startsWith('update:'))).toHaveLength(0);
     // 仓储里那条仍是 published / version 2 / 原 manifest（fake 未被改写）
@@ -565,6 +579,89 @@ describe('PresetController · PUT /v1/presets/:id（I16）', () => {
     );
     expect(res2.status).toBe(403);
     expect(JSON.parse(res2.body).error.code).toBe('TOKEN_SCOPE_MISMATCH');
+  });
+});
+
+describe('PresetController · DELETE /v1/presets/:id（I11：仅草稿可删）', () => {
+  it('draft → 204 空响应；仓储 deleteDraft 被调一次', async () => {
+    const { controller, deleted } = makeController({ preset: row() });
+    const res = await controller.handleHttp(req({ method: 'DELETE', path: '/v1/presets/ps_01J9' }));
+    expect(res.status).toBe(204);
+    expect(res.body).toBe('');
+    expect(deleted).toEqual(['ps_01J9']);
+  });
+
+  it('published / archived → 409 PRESET_STATE_CONFLICT；不发删除', async () => {
+    const published = row({ status: 'published', version: 2, publishedAt: CREATED.toString() });
+    const pub = makeController({ preset: published });
+    const r1 = await pub.controller.handleHttp(req({ method: 'DELETE', path: '/v1/presets/ps_01J9' }));
+    expect(r1.status).toBe(409);
+    expect(JSON.parse(r1.body).error.code).toBe('PRESET_STATE_CONFLICT');
+    expect(pub.deleted).toHaveLength(0);
+
+    const archived = row({ status: 'archived', version: 2, publishedAt: CREATED.toString() });
+    const arc = makeController({ preset: archived });
+    const r2 = await arc.controller.handleHttp(req({ method: 'DELETE', path: '/v1/presets/ps_01J9' }));
+    expect(r2.status).toBe(409);
+    expect(arc.deleted).toHaveLength(0);
+  });
+
+  it('不存在 → 404；跨 org → 403；缺 preset:write → 403', async () => {
+    const missing = makeController({ preset: null });
+    expect((await missing.controller.handleHttp(req({ method: 'DELETE', path: '/v1/presets/ps_x' }))).status).toBe(404);
+
+    const cross = makeController({ preset: row({ orgId: 'org-b' }) });
+    const res = await cross.controller.handleHttp(req({ method: 'DELETE', path: '/v1/presets/ps_01J9' }));
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.body).error.code).toBe('ORG_MISMATCH');
+
+    const readOnly = makeController({ scopes: ['preset:read'] });
+    const res2 = await readOnly.controller.handleHttp(req({ method: 'DELETE', path: '/v1/presets/ps_01J9' }));
+    expect(res2.status).toBe(403);
+    expect(JSON.parse(res2.body).error.code).toBe('TOKEN_SCOPE_MISMATCH');
+  });
+});
+
+describe('PresetController · POST .../archive（I11：归档幂等）', () => {
+  it('published → 200 archived；仓储 archive 被调', async () => {
+    const published = row({ status: 'published', version: 2, publishedAt: CREATED.toString() });
+    const { controller, archived } = makeController({ preset: published });
+    const res = await controller.handleHttp(req({ method: 'POST', path: '/v1/presets/ps_01J9/archive' }));
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body) as { status: string; version: number };
+    expect(body.status).toBe('archived');
+    expect(body.version).toBe(2);
+    expect(archived).toEqual(['ps_01J9']);
+  });
+
+  it('已 archived 再调 → 200 幂等，状态/版本不变', async () => {
+    const archivedRow = row({ status: 'archived', version: 2, publishedAt: CREATED.toString() });
+    const { controller } = makeController({ preset: archivedRow, onArchive: () => archivedRow });
+    const res = await controller.handleHttp(req({ method: 'POST', path: '/v1/presets/ps_01J9/archive' }));
+    expect(res.status).toBe(200);
+    const body = JSON.parse(res.body) as { status: string; version: number };
+    expect(body.status).toBe('archived');
+    expect(body.version).toBe(2);
+  });
+
+  it('draft → 409；不存在 → 404；跨 org → 403；缺 preset:write → 403', async () => {
+    const draft = makeController({ preset: row() });
+    const r1 = await draft.controller.handleHttp(req({ method: 'POST', path: '/v1/presets/ps_01J9/archive' }));
+    expect(r1.status).toBe(409);
+    expect(JSON.parse(r1.body).error.code).toBe('PRESET_STATE_CONFLICT');
+
+    const missing = makeController({ preset: null });
+    expect((await missing.controller.handleHttp(req({ method: 'POST', path: '/v1/presets/ps_x/archive' }))).status).toBe(404);
+
+    const cross = makeController({ preset: row({ orgId: 'org-b' }) });
+    const r2 = await cross.controller.handleHttp(req({ method: 'POST', path: '/v1/presets/ps_01J9/archive' }));
+    expect(r2.status).toBe(403);
+    expect(JSON.parse(r2.body).error.code).toBe('ORG_MISMATCH');
+
+    const readOnly = makeController({ scopes: ['preset:read'] });
+    const r3 = await readOnly.controller.handleHttp(req({ method: 'POST', path: '/v1/presets/ps_01J9/archive' }));
+    expect(r3.status).toBe(403);
+    expect(JSON.parse(r3.body).error.code).toBe('TOKEN_SCOPE_MISMATCH');
   });
 });
 
