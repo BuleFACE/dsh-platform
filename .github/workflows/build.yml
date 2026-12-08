@@ -146,6 +146,10 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ steps.base-push.outputs.push == 'true' }}
           tags: ${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ env.BASE_IMAGE }}
+          # ACR 个人版不认 buildx 默认附带的 attestation 空描述符
+          # （denied: unknown manifest class for application/vnd.oci.empty.v1+json），故关掉 provenance/sbom。
+          provenance: false
+          sbom: false
 
   build:
     name: build-${{ matrix.image }}
@@ -234,4 +238,7 @@ jobs:
           platforms: ${{ matrix.platforms }}
           push: ${{ steps.push-target.outputs.push == 'true' }}
           tags: ${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ steps.push-target.outputs.repo }}:${{ steps.push-target.outputs.tag }}
+          # 同 base job：ACR 个人版拒收 buildx 默认 attestation 空描述符，关掉 provenance/sbom。
+          provenance: false
+          sbom: false
           build-args: GIT_SHA=${{ github.sha }}
