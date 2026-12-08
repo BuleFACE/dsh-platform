@@ -1,0 +1,29 @@
+B32-I15 真机库 agent_identity 只读核查（postgres-0）
+======================================================
+采集时间：2026-12-09（北京时间）；只读 SELECT，未写 identity 表、未改其 DDL。
+
+命令：
+  k3s kubectl -n dsh23 exec postgres-0 -- sh -lc \
+    'psql -U $POSTGRES_USER -d $POSTGRES_DB -c "\dt agent_identity" -c "SELECT count(*) AS agents FROM agent_identity;"'
+
+原始输出：
+```
+            List of relations
+ Schema |      Name      | Type  | Owner  |
+--------+----------------+-------+--------+
+ public | agent_identity | table | dsh    |
+(1 row)
+
+ agents
+--------
+      0
+(1 row)
+```
+
+要点：
+- `agent_identity` 表存在（owner=dsh），现网 0 行。
+- 本条续接闸 `readAgentStatus()` 对 agent 主体做只读探针：行缺失/状态非法 → null，
+  调用方按不可用处理；suspended（停用）/ retired（退役）→ 409 `AGENT_NOT_ACTIVE`，
+  active 放行。
+- 004 迁移（last_seq / preset_version）**未在本库实际执行**；现网 session_binding
+  仍缺这两列（见 02-vm-env-pods.txt §5）。本轮未手工 ALTER，待新镜像随启动迁移落地。

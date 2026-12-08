@@ -1,9 +1,26 @@
 import { timingSafeEqual } from 'node:crypto';
-import { Controller, Delete, Headers, HttpCode, Inject, Param, Post, Body, Query, Res, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Controller,
+  Delete,
+  Get,
+  Headers,
+  HttpCode,
+  Inject,
+  NotFoundException,
+  Param,
+  Post,
+  Body,
+  Query,
+  Res,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { EngineError, type EngineEvent, type SessionOpenRequest, type TurnRequest } from '@dsh/shared';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
 import type { PlatformConfig } from '../config/config.loader.js';
-import { SessionService } from './session.service.js';
+import { SessionService, SessionRegistryError } from './session.service.js';
+import { isSessionState, type SessionState } from './session-binding.js';
 
 interface NdjsonResponse {
   setHeader(name: string, value: string): void;
@@ -84,4 +101,124 @@ export class SessionController {
       res.end();
     }
   }
+}
+
+/* ───────────────────────── B32-I15 平台侧会话登记接口 ───────────────────────── */
+
+/** 列表缺省分页上限与单页硬顶（防一条超长台账把响应撑爆）。 */
+const DEFAULT_LIST_LIMIT = 50;
+const MAX_LIST_LIMIT = 200;
+
+function parsePaging(limitRaw?: string, offsetRaw?: string): { limit: number; offset: number } {
+  let limit = DEFAULT_LIST_LIMIT;
+  if (limitRaw !== undefined && limitRaw !== '') {
+    const parsed = Number(limitRaw);
+    if (Number.isSafeInteger(parsed) && parsed > 0) limit = Math.min(parsed, MAX_LIST_LIMIT);
+  }
+  let offset = 0;
+  if (offsetRaw !== undefined && offsetRaw !== '') {
+    const parsed = Number(offsetRaw);
+    if (Number.isSafeInteger(parsed) && parsed >= 0) offset = parsed;
+  }
+  return { limit, offset };
+}
+
+function parseStateFilter(raw: string | undefined): { ok: true; state?: SessionState } | { ok: false } {
+  if (raw === undefined || raw === '') return { ok: true };
+  if (!isSessionState(raw)) return { ok: false };
+  return { ok: true, state: raw };
+}
+
+/**
+ * B32-I15 平台侧会话登记接口（`/v1/sessions`）：
+ * - `GET    /v1/sessions`          分页 + 状态过滤；只回归属台账，不返回正文 / 消息体；
+ * - `GET    /v1/sessions/:id`       详情；
+ * - `DELETE /v1/sessions/:id`       删除（关闭句柄 + 绑定迁移 terminated）；
+ * - `POST   /v1/sessions/:id/resume` 续接；停用 / 退役智能体 → 409 `AGENT_NOT_ACTIVE`。
+ *
+ * 鉴权与既有 `:sid/bind`、`:sessionId/agui/*`、`:sessionId/trace` 同一套
+ * `X-Internal-Token`（`archive.internalToken`，fail-closed，常量时间比较）；**不是 Bearer**。
+ * 路由段数与既有二级路径不冲突：根列表 / `:id` / `:id/resume`。
+ */
+@Controller('v1/sessions')
+export class PlatformSessionController {
+  constructor(
+    @Inject(PLATFORM_CONFIG) private readonly config: PlatformConfig,
+    private readonly sessions: SessionService,
+  ) {}
+
+  private assertInternalToken(provided: string | undefined): void {
+    if (!safeTokenEqual(provided, this.config.archive.internalToken)) {
+      throw new UnauthorizedException({ error: { code: 'UNAUTHORIZED', message: '无效的内部令牌' } });
+    }
+  }
+
+  @Get()
+  async list(
+    @Headers('x-internal-token') token: string | undefined,
+    @Query('state') stateRaw?: string,
+    @Query('limit') limitRaw?: string,
+    @Query('offset') offsetRaw?: string,
+  ) {
+    this.assertInternalToken(token);
+    const parsedState = parseStateFilter(stateRaw);
+    if (!parsedState.ok) {
+      throw new BadRequestException({
+        error: { code: 'INVALID_ARGUMENT', message: `state 非法: ${String(stateRaw)}` },
+      });
+    }
+    const { limit, offset } = parsePaging(limitRaw, offsetRaw);
+    const result = await this.sessions.listSessions({ state: parsedState.state, limit, offset });
+    return { items: result.items, limit, offset, total: result.total };
+  }
+
+  @Get(':id')
+  async detail(@Headers('x-internal-token') token: string | undefined, @Param('id') id: string) {
+    this.assertInternalToken(token);
+    const entry = await this.sessions.getSession(id);
+    if (entry === null) {
+      throw new NotFoundException({ error: { code: 'SESSION_NOT_FOUND', message: `会话不存在: ${id}` } });
+    }
+    return entry;
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  async remove(
+    @Headers('x-internal-token') token: string | undefined,
+    @Param('id') id: string,
+  ): Promise<void> {
+    this.assertInternalToken(token);
+    try {
+      await this.sessions.deleteSession(id);
+    } catch (error) {
+      throw mapRegistryError(error);
+    }
+  }
+
+  @Post(':id/resume')
+  async resume(@Headers('x-internal-token') token: string | undefined, @Param('id') id: string) {
+    this.assertInternalToken(token);
+    try {
+      const handle = await this.sessions.resumeSession(id);
+      return {
+        sessionId: handle.sessionId,
+        engineRef: handle.engineRef,
+        status: handle.status,
+        resumed: true,
+      };
+    } catch (error) {
+      throw mapRegistryError(error);
+    }
+  }
+}
+
+/** 服务层确定性错误 → 仓内既有 Nest 异常（错误信封 `{ error: { code, message } }`）。 */
+function mapRegistryError(error: unknown): NotFoundException | ConflictException {
+  if (error instanceof SessionRegistryError) {
+    const body = { error: { code: error.code, message: error.message } };
+    if (error.status === 404) return new NotFoundException(body);
+    return new ConflictException(body);
+  }
+  throw error;
 }

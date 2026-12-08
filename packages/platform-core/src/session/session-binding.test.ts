@@ -1,4 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   DEFAULT_EXECUTOR_ID,
   DEFAULT_HOME_ID,
@@ -18,6 +21,9 @@ import {
 import {
   SESSION_BINDING_DDL,
   SESSION_BINDING_DDL_DOWN,
+  SESSION_REGISTRY_DDL,
+  SESSION_REGISTRY_DDL_DOWN,
+  SESSION_MIGRATIONS,
   ORG_MEMBERSHIP_DDL,
   ORG_MEMBERSHIP_DDL_DOWN,
 } from './migrations/schema.js';
@@ -568,6 +574,137 @@ describe('DDL 常量：三元组列与索引必须已在库里（本 issue 只�
     expect(ORG_MEMBERSHIP_DDL_DOWN).toContain('DROP TABLE IF EXISTS org_membership');
     expect(SESSION_BINDING_DDL_DOWN.indexOf('DROP INDEX')).toBeLessThan(
       SESSION_BINDING_DDL_DOWN.indexOf('DROP TABLE'),
+    );
+  });
+});
+
+// ───────────────────────── B32-I15 登记台账仓储 ─────────────────────────
+
+describe('SessionBindingRepository.listRegistry（分页 + 状态过滤）', () => {
+  it('带 state 过滤：先 COUNT 后分页查询，占位符与参数顺序正确，回显 total', async () => {
+    const pool = new FakePool()
+      .enqueue({ rows: [{ n: 2 }] }) // count
+      .enqueue({ rows: [bindingRow({ session_id: 'a' }), bindingRow({ session_id: 'b' })] }); // page
+    const repo = new SessionBindingRepository(pool);
+    const result = await repo.listRegistry({ state: 'active', limit: 20, offset: 40 });
+
+    expect(result.total).toBe(2);
+    expect(result.rows.map((r) => r.sessionId)).toEqual(['a', 'b']);
+    expect(pool.calls[0].text).toContain('COUNT(*)::int AS n FROM session_binding WHERE state = $1');
+    expect(pool.calls[0].params).toEqual(['active']);
+    expect(pool.calls[1].text).toContain('WHERE state = $1');
+    expect(pool.calls[1].text).toContain('LIMIT $2 OFFSET $3');
+    expect(pool.calls[1].params).toEqual(['active', 20, 40]);
+  });
+
+  it('不带 state：COUNT 与分页查询均无过滤参数', async () => {
+    const pool = new FakePool()
+      .enqueue({ rows: [{ n: 0 }] })
+      .enqueue({ rows: [] });
+    const repo = new SessionBindingRepository(pool);
+    const result = await repo.listRegistry({ limit: 50, offset: 0 });
+
+    expect(result.total).toBe(0);
+    expect(pool.calls[0].text).toContain('FROM session_binding');
+    expect(pool.calls[0].params).toEqual([]);
+    expect(pool.calls[1].params).toEqual([50, 0]);
+  });
+
+  it('非法 state 触库前抛错', async () => {
+    const pool = new FakePool();
+    const repo = new SessionBindingRepository(pool);
+    await expect(
+      repo.listRegistry({ state: 'bogus' as SessionState, limit: 10, offset: 0 }),
+    ).rejects.toThrow(/state 非法/);
+    expect(pool.calls).toHaveLength(0);
+  });
+});
+
+describe('SessionBindingRepository.readAgentStatus（只读探针）', () => {
+  it.each([
+    ['active', 'active'],
+    ['suspended', 'suspended'],
+    ['retired', 'retired'],
+  ])('状态 %s 原样回传', async (status, expected) => {
+    const pool = new FakePool().enqueue({ rows: [{ status }] });
+    const repo = new SessionBindingRepository(pool);
+    expect(await repo.readAgentStatus('agt_1')).toBe(expected);
+    expect(pool.lastCall.text).toContain('SELECT status FROM agent_identity WHERE agent_id = $1');
+    expect(pool.lastCall.params).toEqual(['agt_1']);
+  });
+
+  it('行缺失或状态非法 → null（调用方按不可用处理）', async () => {
+    const missing = new FakePool().enqueue({ rows: [] });
+    expect(await new SessionBindingRepository(missing).readAgentStatus('agt_x')).toBeNull();
+
+    const weird = new FakePool().enqueue({ rows: [{ status: 'bot' }] });
+    expect(await new SessionBindingRepository(weird).readAgentStatus('agt_y')).toBeNull();
+  });
+
+  it('agentId 为空触库前抛错', async () => {
+    const pool = new FakePool();
+    const repo = new SessionBindingRepository(pool);
+    await expect(repo.readAgentStatus('')).rejects.toThrow(/agentId 不能为空/);
+    expect(pool.calls).toHaveLength(0);
+  });
+});
+
+describe('SessionBinding 新列映射（last_seq / preset_version）', () => {
+  it('有值时按数值解析；缺列/NULL 回落 0 与 null', async () => {
+    const pool = new FakePool().enqueue({
+      rows: [bindingRow({ last_seq: 12, preset_version: 3 })],
+    });
+    const repo = new SessionBindingRepository(pool);
+    const hit = await repo.get('sess-1');
+    expect(hit?.lastSeq).toBe(12);
+    expect(hit?.presetVersion).toBe(3);
+
+    const legacy = new FakePool().enqueue({ rows: [bindingRow()] });
+    const row = await new SessionBindingRepository(legacy).get('sess-1');
+    expect(row?.lastSeq).toBe(0);
+    expect(row?.presetVersion).toBeNull();
+  });
+});
+
+describe('004_session_registry 迁移三处同改（schema.ts ↔ up.sql ↔ down.sql）', () => {
+  const MIG_DIR = join(dirname(fileURLToPath(import.meta.url)), 'migrations');
+  const upSql = readFileSync(join(MIG_DIR, '004_session_registry.up.sql'), 'utf8');
+  const downSql = readFileSync(join(MIG_DIR, '004_session_registry.down.sql'), 'utf8');
+
+  function addedColumns(sql: string): string[] {
+    return [...sql.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)].map((m) => m[1]).sort();
+  }
+
+  function droppedColumns(sql: string): string[] {
+    return [...sql.matchAll(/DROP COLUMN IF EXISTS (\w+)/g)].map((m) => m[1]).sort();
+  }
+
+  it('up 侧列名集合：schema 常量与 004 up.sql 一致（last_seq、preset_version）', () => {
+    expect(addedColumns(SESSION_REGISTRY_DDL)).toEqual(['last_seq', 'preset_version']);
+    expect(addedColumns(SESSION_REGISTRY_DDL)).toEqual(addedColumns(upSql));
+  });
+
+  it('down 侧列名集合：schema 常量与 004 down.sql 一致，且与 up 侧同集', () => {
+    expect(droppedColumns(SESSION_REGISTRY_DDL_DOWN)).toEqual(['last_seq', 'preset_version']);
+    expect(droppedColumns(SESSION_REGISTRY_DDL_DOWN)).toEqual(droppedColumns(downSql));
+    expect(droppedColumns(SESSION_REGISTRY_DDL_DOWN)).toEqual(addedColumns(SESSION_REGISTRY_DDL));
+  });
+
+  it('目标态 DDL 已折叠 004 增量；迁移清单含 004 条目且 up/down 指向同一常量', () => {
+    expect(SESSION_BINDING_DDL).toContain('ADD COLUMN IF NOT EXISTS last_seq');
+    expect(SESSION_BINDING_DDL).toContain('ADD COLUMN IF NOT EXISTS preset_version');
+    const entry = SESSION_MIGRATIONS.find((m) => m.id === '004_session_registry');
+    expect(entry).toBeDefined();
+    expect(entry?.up).toBe(SESSION_REGISTRY_DDL);
+    expect(entry?.down).toBe(SESSION_REGISTRY_DDL_DOWN);
+  });
+
+  it('增量只 ADD COLUMN：不动既有 state CHECK、不 drop/rename 既有列', () => {
+    expect(upSql).not.toMatch(/DROP COLUMN|RENAME|ALTER COLUMN/);
+    // 增量段不得出现对既有列（含 state）的 DDL 改写：只允许 ADD COLUMN IF NOT EXISTS
+    expect(upSql).not.toMatch(/ALTER TABLE\s+\w+\s+(DROP|RENAME|ALTER)/);
+    expect(SESSION_BINDING_DDL).toContain(
+      "CHECK (state IN ('creating','active','suspended','terminated','expired'))",
     );
   });
 });

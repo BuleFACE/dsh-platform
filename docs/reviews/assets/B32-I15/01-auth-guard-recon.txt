@@ -1,0 +1,78 @@
+B32-I15 鉴权守卫与路由侦察（源码实况，改代码前先读守卫）
+======================================================================
+
+一、本仓 `/v1/*` 实际使用的鉴权头名
+------------------------------------
+头名：`x-internal-token`（HTTP 头名大小写不敏感；Nest 侧装饰器写法 `@Headers('x-internal-token')`）。
+**不是** `Authorization: Bearer`。Bearer 头在本仓不被读取，守卫 fail-closed 一律 401。
+
+既有先例（文件:行）：
+
+1) `packages/platform-core/src/mcp/bind.controller.ts`
+   - :74  `@Controller('v1/sessions')`
+   - :91  `@Post(':sid/bind')`
+   - :132 `@Get(':sid/bind')`
+   - :93 / :133 `@Headers('x-internal-token') token: string | undefined`
+   - :85-89 `assertInternalToken()`：`safeTokenEqual(provided, this.config.archive.internalToken)`，
+     不等即抛 `UnauthorizedException({ error: { code: 'UNAUTHORIZED', message: '无效的内部令牌' } })`
+   - :41-48 `safeTokenEqual()`：期望令牌为空 → false；provided 为空/undefined → false；
+     含空白（`/\s/`）→ false；长度不等 → false；否则 `timingSafeEqual` 常量时间比较。
+
+2) `packages/platform-core/src/c7/c7.controller.ts`
+   - :90  `@Controller('v1/sessions')`
+   - :103 `@Get(':sessionId/agui/snapshot')`
+   - :114 `@Get(':sessionId/agui/events')`
+   - :170 `@Get(':sessionId/agui/stream')`
+   - :105 / :116 / :172 `@Headers('x-internal-token')`
+   - :360-367 `authorizeOrThrow()` → `this.authorizer.authorize(sessionId, token, assertion)`
+   - 令牌比对落点：`packages/platform-core/src/c7/authorizer.ts`
+     - :15-22 `safeTokenEqual()`（与 bind 同口径：fail-closed、空白拒绝、长度不等拒绝、timingSafeEqual）
+     - :75 `if (!safeTokenEqual(providedToken, this.config.c7.internalToken))`
+     - :76 不等 → `{ allowed: false, status: 401, code: 'UNAUTHORIZED', ... }`
+
+3) `packages/platform-core/src/c7/trace.controller.ts`
+   - :324 `@Controller('v1/sessions')`
+   - :335 `@Get(':sessionId/trace')`
+   - :337 `@Headers('x-internal-token')`
+   - :347-351 同一 `authorizer.authorize(sessionId, token, assertion)`
+
+4) `packages/platform-core/src/session/session.controller.ts`（既有内部会话端点）
+   - :35-42 `safeTokenEqual()`
+   - :59-63 `assertInternalToken()`：比对 `this.config.archive.internalToken`，fail-closed
+
+二、台账 verify_cmd 与仓内实况的偏差（如实记录，不软化）
+------------------------------------------------------
+台账 `docs/issues/B32.json` B32-I15 的 `verify_cmd` 写的是：
+  `真机 curl -H 'Authorization: Bearer $K' /v1/sessions 200 ...`
+该口径与仓内实况不符：本仓 `/v1/*` 实际守卫是 `X-Internal-Token`（见上四组依据），
+用 `Authorization: Bearer` 不会被守卫读取，必走 fail-closed 401。
+本条代码按实况实现：新控制器 `PlatformSessionController` 复用 `safeTokenEqual` +
+`config.archive.internalToken`，真机 curl 实况头名 `x-internal-token`。
+
+三、路由段数自查（既有二级/三级路径必须原样可用）
+----------------------------------------------
+既有（本条不得改动其注册与守卫）：
+  - `POST   /v1/sessions/:sid/bind`            bind.controller.ts:91
+  - `GET    /v1/sessions/:sid/bind`            bind.controller.ts:132
+  - `GET    /v1/sessions/:sessionId/agui/snapshot`  c7.controller.ts:103
+  - `GET    /v1/sessions/:sessionId/agui/events`   c7.controller.ts:114
+  - `GET    /v1/sessions/:sessionId/agui/stream`   c7.controller.ts:170
+  - `GET    /v1/sessions/:sessionId/trace`          trace.controller.ts:335
+
+本条新增（段数与上述不冲突）：
+  - `GET    /v1/sessions`                     根列表（根路径当前无人占用）
+  - `GET    /v1/sessions/:id`                详情
+  - `DELETE /v1/sessions/:id`                 删除
+  - `POST   /v1/sessions/:id/resume`          续接
+
+段数核对：既有均为「两段」（`/:sid/bind`、`/:sessionId/agui/*`、`/:sessionId/trace`）；
+新 `:id`、`:id/resume` 为两段/两段，字面第二段 `resume` 与 `bind` 不撞；根 `GET /v1/sessions`
+无第二段，不与任何二级路由冲突。
+
+四、错误信封形状（仓内既有口径）
+------------------------------
+既有控制器上抛形状统一为：
+  `{ error: { code: '<DETERMINATE_CODE>', message: '<human message>' } }`
+本条沿用：401 `UNAUTHORIZED`、400 `INVALID_ARGUMENT`、404 `SESSION_NOT_FOUND`、
+409 `AGENT_NOT_ACTIVE`；服务层 `SessionRegistryError(status, code, message)` 由控制器
+`mapRegistryError()` 映射到既有 Nest 异常，不吐引擎私有细节。
