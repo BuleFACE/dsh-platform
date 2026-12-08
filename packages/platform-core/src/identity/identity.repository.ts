@@ -156,6 +156,8 @@ export interface AgentIdentity {
   presetId: string | null;
   /** 归属类别（B30-I45a）：`member` 普通注册 agent；`butler` 组织管家。 */
   agentKind: AgentKind;
+  /** 退役时间（B32-I10a 软删除戳）；非 retired 为 `null`。 */
+  retiredAt: string | null;
 }
 
 /** 对外可见的凭据视图：**不含 secret_hash**。 */
@@ -180,7 +182,7 @@ export type CredentialVerification =
 
 export const IDENTITY_REPOSITORY = 'IDENTITY_REPOSITORY';
 
-const AGENT_COLUMNS = 'agent_id, org_id, display_name, responsible_id, status, preset_id, agent_kind, created_at';
+const AGENT_COLUMNS = 'agent_id, org_id, display_name, responsible_id, status, preset_id, agent_kind, created_at, retired_at';
 const CREDENTIAL_COLUMNS = 'credential_id, agent_id, secret_hash, status, expires_at, created_at';
 
 function mapAgent(row: Record<string, unknown> | undefined): AgentIdentity {
@@ -197,6 +199,7 @@ function mapAgent(row: Record<string, unknown> | undefined): AgentIdentity {
     presetId: row.preset_id === null || row.preset_id === undefined ? null : String(row.preset_id),
     agentKind,
     createdAt: toIso(row.created_at, 'agent_identity.created_at'),
+    retiredAt: toIsoOrNull(row.retired_at, 'agent_identity.retired_at'),
   };
 }
 
@@ -341,7 +344,9 @@ export class IdentityRepository {
       throw new Error(`identity.setAgentStatus 非法迁移：${current.status} → ${toStatus}`);
     }
     const { rows } = await this.pool.query(
-      `UPDATE agent_identity SET status = $3 WHERE agent_id = $1 AND status = $2
+      `UPDATE agent_identity SET status = $3,
+         retired_at = CASE WHEN $3 = 'retired' THEN now() ELSE retired_at END
+       WHERE agent_id = $1 AND status = $2
        RETURNING ${AGENT_COLUMNS}`,
       [agentId, current.status, toStatus],
     );

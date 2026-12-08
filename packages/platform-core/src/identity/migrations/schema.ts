@@ -116,6 +116,24 @@ export const AGENT_BUTLER_KEY_DDL_DOWN = `-- B30-I45a/I48 回滚：撤下管家�
 DROP INDEX IF EXISTS uq_agent_identity_org_butler;
 ALTER TABLE agent_identity DROP COLUMN IF EXISTS agent_kind;`;
 
+/**
+ * 004（B32-I10a）增量：`agent_identity` 增可空 `retired_at` 列（软删除时间戳）。与
+ * `004_agent_retired_at.up.sql` 逐字一致；进入 retired 时由仓储写 `now()`，其余状态保持 `NULL`。
+ */
+export const AGENT_RETIREMENT_DDL = `-- B32-I10a · 软删除时间戳增量：agent_identity 增可空 retired_at 列（幂等）。
+-- 权威 DDL 同步位：packages/platform-core/src/identity/migrations/schema.ts
+--   AGENT_RETIREMENT_DDL（本增量）。回滚见 004_agent_retired_at.down.sql。
+-- 口径：进入 retired 时由仓储写 now()；非 retired 行 retired_at 保持 NULL。
+
+ALTER TABLE agent_identity
+  ADD COLUMN IF NOT EXISTS retired_at TIMESTAMPTZ;
+`;
+
+/** 004 回滚：撤下 `retired_at` 列（列不存在时空转，幂等）。 */
+export const AGENT_RETIREMENT_DDL_DOWN = `-- B32-I10a 回滚：撤下 agent_identity.retired_at 列（列不存在时空转，幂等）。
+ALTER TABLE agent_identity DROP COLUMN IF EXISTS retired_at;
+`;
+
 /** 001 文件头（注释块，随 up.sql 一起入库，便于直读文件的人看到口径）。 */
 const IDENTITY_HEADER = `-- B29-I09 · identity 三表 DDL（v2 §4.1）：agent_identity / agent_credential / revocation_epoch。
 -- 代码侧常量（../schema.ts）与本文件逐字一致，schema.test.ts 设防漂移闸门。
@@ -141,4 +159,5 @@ export const IDENTITY_MIGRATIONS: ReadonlyArray<{ id: string; up: string; down: 
   { id: '001_identity', up: IDENTITY_DDL, down: IDENTITY_DDL_DOWN },
   { id: '002_agent_preset', up: AGENT_PRESET_BINDING_DDL, down: AGENT_PRESET_BINDING_DDL_DOWN },
   { id: '003_butler_agent_key', up: AGENT_BUTLER_KEY_DDL, down: AGENT_BUTLER_KEY_DDL_DOWN },
+  { id: '004_agent_retired_at', up: AGENT_RETIREMENT_DDL, down: AGENT_RETIREMENT_DDL_DOWN },
 ];

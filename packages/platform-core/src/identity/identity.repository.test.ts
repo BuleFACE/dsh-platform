@@ -58,6 +58,7 @@ function agentRow(overrides: Partial<Record<string, unknown>> = {}): Record<stri
     responsible_id: 'u-1',
     status: 'active',
     created_at: '2026-12-04T01:00:00Z',
+    retired_at: null,
     ...overrides,
   };
 }
@@ -291,6 +292,17 @@ describe('setAgentStatus', () => {
     expect(agent.status).toBe('suspended');
     expect(pool.calls[1].text).toContain('WHERE agent_id = $1 AND status = $2');
     expect(pool.calls[1].params).toEqual(['agt_x', 'active', 'suspended']);
+  });
+
+  it('进入 retired 写 retired_at；SQL 用 CASE 仅在退役时戳 now()', async () => {
+    const pool = new FakePool()
+      .enqueue({ rows: [agentRow({ status: 'active' })] })
+      .enqueue({ rows: [agentRow({ status: 'retired', retired_at: '2026-12-04T02:00:00.000Z' })] });
+    const repo = new IdentityRepository(pool);
+    const retired = await repo.setAgentStatus('agt_x', 'retired');
+    expect(retired.status).toBe('retired');
+    expect(retired.retiredAt).toBe('2026-12-04T02:00:00.000Z');
+    expect(pool.calls[1].text).toContain("retired_at = CASE WHEN $3 = 'retired' THEN now() ELSE retired_at END");
   });
 
   it('非法迁移 / 不存在 / 并发冲突都抛错', async () => {

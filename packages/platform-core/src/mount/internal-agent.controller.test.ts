@@ -24,6 +24,8 @@ const AGENT_BOUND: AgentIdentity = {
   status: 'active',
   createdAt: '2026-12-06T00:00:00.000Z',
   presetId: 'ps_test1',
+  agentKind: 'member',
+  retiredAt: null,
 };
 
 const AGENT_UNBOUND: AgentIdentity = { ...AGENT_BOUND, agentId: 'agt_test2', presetId: null };
