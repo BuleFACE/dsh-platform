@@ -1,0 +1,17 @@
+B32-I14a · 证据 01：PR #267 代码头 CI（check-runs 原文摘录）
+
+commit: 65d33efda6e5ec3c589b3990879f5263824bcbd8
+workflow run: https://github.com/BuleFACE/dsh-platform/actions/runs/48110141885
+
+check-runs（GET /repos/BuleFACE/dsh-platform/commits/<sha>/check-runs）：
+- runtime-deps  completed  success  job 147632599668
+- lint          completed  success  job 147632599523
+- typecheck     completed  success  job 147632599322
+- test          completed  success  job 147632598547
+
+test 作业日志摘录（job 147632598547）：
+- packages/platform-core test: ✓ src/preset-materialize/render.test.ts (10 tests) 22ms
+- packages/platform-core test: Test Files 106 passed | 2 skipped (108)
+- packages/platform-core test: Tests 1621 passed | 7 skipped (1628)
+
+口径：本条 evidence_tier=B，无真机段；以上为单测覆盖 + CI 四作业全绿，不作真机已验证结论。
