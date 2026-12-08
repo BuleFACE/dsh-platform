@@ -5,10 +5,16 @@
 # B30-I02 测试镜像口径：workflow_dispatch 勾选 push_test_image 后，推送独立测试仓库名
 #   <image>-test，tag b30-<提交号前 7 位>；发布仓库名与 v<run_number> 口径不变。隔离原因：
 #   同步器在清单缺失时按"最新创建"自动发现，测试镜像若落发布仓库名下，会被误选为升级目标。
+# B32 多架构口径：
+#   - 基镜像 base-node 由 base job 以 buildx 构建 linux/amd64,linux/arm64 双臂（此前为仓外手工 amd64 单臂）。
+#   - platform-core / engine-bridge 构建双臂 linux/amd64,linux/arm64；
+#     dsh-runtime 暂只构 linux/amd64（R1 未批、运行时闭包为 x64 构建，arm64 未验，见回执限定节）。
+#   - 多架构在 amd64 runner 上经 QEMU 模拟 arm64；镜像一律走本流水线构建，不在测试机本地 build。
 # 镜像：
-#   - platform-core  ← deploy/docker/platform-core.Dockerfile（context＝仓根）
-#   - engine-bridge  ← deploy/docker/engine-bridge.Dockerfile（context＝仓根）
-#   - dsh-runtime    ← deploy/docker/dsh-runtime.Dockerfile（context＝仓根）
+#   - base-node     ← deploy/docker/base-node.Dockerfile（context＝仓根）
+#   - platform-core ← deploy/docker/platform-core.Dockerfile（context＝仓根）
+#   - engine-bridge ← deploy/docker/engine-bridge.Dockerfile（context＝仓根）
+#   - dsh-runtime   ← deploy/docker/dsh-runtime.Dockerfile（context＝仓根）
 # 注意：VM 内网 registry(30002) 上 engine-bridge 名为 dsh-engine-bridge，与本 ACR 名 engine-bridge 无关。
 # 凭据：ACR_REGISTRY / ACR_USERNAME / ACR_PASSWORD 存于仓库 Actions secrets，本文件零硬编码。
 name: dsh-image-build
@@ -66,7 +72,7 @@ jobs:
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
-      - name: 核验基镜像 Node 版本（期望 v24.x，对齐 engines >=24 <25）
+      - name: 核验基镜像 Node 版本（期望 v24.x，对齐 engines >=24 <25；amd64 平台）
         env:
           ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
         shell: bash
@@ -81,20 +87,10 @@ jobs:
             *) echo "::error::基镜像 Node 版本 ${node_v} 不满足 engines >=24 <25" ; exit 1 ;;
           esac
 
-  build:
-    name: build-${{ matrix.image }}
+  base:
+    name: base-node 双臂基镜像构建
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: platform-core
-            dockerfile: deploy/docker/platform-core.Dockerfile
-          - image: engine-bridge
-            dockerfile: deploy/docker/engine-bridge.Dockerfile
-          - image: dsh-runtime
-            dockerfile: deploy/docker/dsh-runtime.Dockerfile
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -115,6 +111,86 @@ jobs:
             echo "::error::ACR 凭据缺失:$missing；请在仓库 Settings → Secrets and variables → Actions 中配置后重试"
             exit 1
           fi
+
+      - name: Setup QEMU（arm64 模拟）
+        uses: docker/setup-qemu-action@v3
+
+      - name: Setup buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: 解析基镜像推送目标（main 发布 / dispatch 测试 / 仅核验，口径与业务镜像一致）
+        id: base-push
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${{ inputs.push_test_image }}" = "true" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push base-node
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/base-node.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ steps.base-push.outputs.push == 'true' }}
+          tags: ${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ env.BASE_IMAGE }}
+
+  build:
+    name: build-${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: platform-core
+            dockerfile: deploy/docker/platform-core.Dockerfile
+            platforms: linux/amd64,linux/arm64
+          - image: engine-bridge
+            dockerfile: deploy/docker/engine-bridge.Dockerfile
+            platforms: linux/amd64,linux/arm64
+          - image: dsh-runtime
+            dockerfile: deploy/docker/dsh-runtime.Dockerfile
+            # R1 未批、运行时闭包为 x64 构建，arm64 未验；暂只构 amd64，不单臂构建 arm64。
+            platforms: linux/amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: 校验 ACR 凭据齐备（缺失即明确报错退出）
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "${ACR_REGISTRY:-}" ] || missing="$missing ACR_REGISTRY"
+          [ -n "${ACR_USERNAME:-}" ] || missing="$missing ACR_USERNAME"
+          [ -n "${ACR_PASSWORD:-}" ] || missing="$missing ACR_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::ACR 凭据缺失:$missing；请在仓库 Settings → Secrets and variables → Actions 中配置后重试"
+            exit 1
+          fi
+
+      - name: Setup QEMU（arm64 模拟）
+        uses: docker/setup-qemu-action@v3
+
+      - name: Setup buildx
+        uses: docker/setup-buildx-action@v3
 
       - name: Login to ACR
         uses: docker/login-action@v3
@@ -155,6 +231,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platforms }}
           push: ${{ steps.push-target.outputs.push == 'true' }}
           tags: ${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ steps.push-target.outputs.repo }}:${{ steps.push-target.outputs.tag }}
           build-args: GIT_SHA=${{ github.sha }}
