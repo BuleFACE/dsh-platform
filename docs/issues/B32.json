@@ -215,12 +215,31 @@
         "packages/session-persistence-nats/test/contract.test.ts",
         "pnpm-lock.yaml"
       ],
-      "criteria": "目录名 packages/session-persistence-nats，package.json 的 name 为 dsh-session-persistence-nats，dependencies 含 nats（随包整目录投放）；服务级 5 方法 create/open/flush/stat/list、会话级 4 方法 read/append/flush/close，加 4 个只读属性 id/header/inheritedEventCount/access（照抄说明书 §9.2.11）；契约断言复用 seam 包随附 storage-contract 的六个断言函数（assertStoredId/assertVersion/validateStoredEvents/materializeCreateHeader/materializeAppendBatch/assertContiguous），断言函数来自官方包、不自写同名断言，覆盖 5+4+4 全部成员；包可独立 build 且被 pnpm workspace 认出",
-      "verify_cmd": "pnpm install --frozen-lockfile; pnpm --filter dsh-session-persistence-nats run build; pnpm --filter dsh-session-persistence-nats run test（全绿，计数以实际用例为准）; pnpm ls -r --depth -1 含该包名; 断言测试文件命中 storage-contract、且不含自写的 assertStoredId/assertVersion/assertContiguous 定义",
+      "criteria": "目录名 packages/session-persistence-nats，package.json 的 name 为 @deepseek-ai/dsh-session-persistence-nats（带 scope 全名，v2.5 定案），dependencies 含 nats（随包整目录投放）；服务级 5 方法 create/open/flush/stat/list、会话级 4 方法 read/append/flush/close，加 4 个只读属性 id/header/inheritedEventCount/access（照抄说明书 §9.2.11）；契约断言复用 seam 包随附 storage-contract 的六个断言函数（assertStoredId/assertVersion/validateStoredEvents/materializeCreateHeader/materializeAppendBatch/assertContiguous），断言函数来自官方包、不自写同名断言，覆盖 5+4+4 全部成员；包可独立 build 且被 pnpm workspace 认出",
+      "verify_cmd": "pnpm install --frozen-lockfile; pnpm --filter @deepseek-ai/dsh-session-persistence-nats run build; pnpm --filter @deepseek-ai/dsh-session-persistence-nats run test（全绿，计数以实际用例为准）; pnpm ls -r --depth -1 含该包名; 断言测试文件命中 storage-contract、且不含自写的 assertStoredId/assertVersion/assertContiguous 定义",
       "evidence_tier": "B",
       "on_fail": "引擎包未导出 seam 类型 → 本地自带类型并在回执写明「类型为本地副本」，禁把相似接口当契约；seam 包未随包分发 storage-contract → 回执写实测路径与版本并报批次头改设计，不许回头自写 13 条；lockfile 冲突 → 批次头统一重锁，不在 issue 分支手改",
       "status": "merged",
-      "notes": "PR #243 合入 9e4dcee，B 档，CI 四绿；三包整目录（nats 2.29.3 + nkeys.js 1.1.0 + tweetnacl 1.0.3）；映射口径 msgID=<sid>:<eventId>、stream seq 0 起连续偏移、SESSION_EVENTS_TRIMMED 与 dispose drain 已入契约；状态口径「CI 通过、真机待验证」"
+      "notes": "PR #243 合入 9e4dcee，B 档，CI 四绿；三包整目录（nats 2.29.3 + nkeys.js 1.1.0 + tweetnacl 1.0.3）；映射口径 msgID=<sid>:<eventId>、stream seq 0 起连续偏移、SESSION_EVENTS_TRIMMED 与 dispose drain 已入契约；包名口径后由 I04x 收口为 scoped 全名；状态口径「CI 通过、真机待验证」"
+    },
+    {
+      "id": "B32-I04x",
+      "title": "后端包名 scoped 修正（I04 收口补丁）",
+      "wave": 2,
+      "depends_on": [
+        "B32-I04"
+      ],
+      "files": [
+        "packages/session-persistence-nats/package.json",
+        "docs/reviews/B32-全周期REST-设计-v2.md",
+        "docs/reviews/B32-I04x-回执.md"
+      ],
+      "criteria": "package.json 的 name 由无 scope 的 dsh-session-persistence-nats 改为 @deepseek-ai/dsh-session-persistence-nats，与 C-1/G-1 实证的 scoped 名、profile 行引用与投放目录对齐；仓内目录名 packages/session-persistence-nats/ 不变；设计升 v2.5 定案；I05/I06/I08 一律按 scoped 全名引用",
+      "verify_cmd": "pnpm install --frozen-lockfile; pnpm --filter @deepseek-ai/dsh-session-persistence-nats run build; pnpm --filter @deepseek-ai/dsh-session-persistence-nats run test（契约 11 例）; pnpm --filter @deepseek-ai/dsh-session-persistence-nats run lint; node scripts/ci/check-runtime-deps.mjs",
+      "evidence_tier": "B",
+      "on_fail": "lockfile 需重锁 → 批次头统一处理，不在 issue 分支手改外部依赖快照",
+      "status": "merged",
+      "notes": "PR #247 合入 118da9f，B 档，CI 四绿；frozen-lockfile 复核通过，lockfile importer 按目录路径登记、更名无外部依赖快照变化；契约 11 例全绿；状态口径「CI 通过、真机待验证」"
     },
     {
       "id": "B32-I05",
@@ -234,7 +253,7 @@
         "packages/session-persistence-nats/test/write-store.test.ts"
       ],
       "criteria": "create 首事件序号为 0；append 序号连续；flush 为唯一持久屏障且返回后立即可读到此前全部事件；同一事件标识重复 append 不产生重复序号",
-      "verify_cmd": "pnpm --filter dsh-session-persistence-nats exec vitest run test/write-store.test.ts; pnpm --filter dsh-session-persistence-nats run test",
+      "verify_cmd": "pnpm --filter @deepseek-ai/dsh-session-persistence-nats exec vitest run test/write-store.test.ts; pnpm --filter @deepseek-ai/dsh-session-persistence-nats run test",
       "evidence_tier": "B",
       "on_fail": "JetStream 去重语义与不产生重复序号冲突 → 回执写清冲突点报批次头改设计，不放宽判据",
       "status": "planned",
@@ -252,7 +271,7 @@
         "packages/session-persistence-nats/test/read-store.test.ts"
       ],
       "criteria": "open/read/stat/list 通过；租约过期后另一实例可接管且旧写者被拒（KV 比较并交换）；序号缺口会话进入损坏分支并返回固定错误码 SESSION_EVENTS_GAP，不静默跳过",
-      "verify_cmd": "pnpm --filter dsh-session-persistence-nats exec vitest run test/read-store.test.ts; 全包 test 绿; Select-String -Pattern 'SESSION_EVENTS_GAP' src/read-store.ts 命中",
+      "verify_cmd": "pnpm --filter @deepseek-ai/dsh-session-persistence-nats exec vitest run test/read-store.test.ts; 全包 test 绿; Select-String -Pattern 'SESSION_EVENTS_GAP' src/read-store.ts 命中",
       "evidence_tier": "B",
       "on_fail": "租约语义需改传输层 → 本 issue 只读不改桥，提「传输层租约缺口」报批次头，禁顺手改 engine-bridge",
       "status": "planned",
