@@ -76,6 +76,13 @@ export interface StoredHeaderRecord {
   readonly eventCount: number;
   /** 是否已经 `flush` 屏障物化，对其他进程可见。 */
   readonly materialized: boolean;
+  /**
+   * 写者属主（I06 `claimLease` 用 CAS 写入）。过渡态下写侧记账会覆盖写同一条
+   * 记录，必须把属主与租约期原样带回，否则会把租约抹掉；`create` 建档时为 `null`。
+   */
+  readonly owner?: string | null;
+  /** 租约到期时间戳（ms），语义同 {@link StoredHeaderRecord.owner}。 */
+  readonly leaseExpiresAt?: number | null;
 }
 
 /** 写路径配置。 */
@@ -183,11 +190,12 @@ export class NatsWriteHandle implements SessionHandle {
   private async putAccounting(): Promise<void> {
     const base = await this.transport.readHeader(this.id);
     await this.transport.putHeader(this.id, {
-      ...(base ?? {}),
       header: this.header,
       inheritedEventCount: Number(this.inheritedEventCount),
       eventCount: this.events.length,
       materialized: this.materialized,
+      owner: base?.owner ?? null,
+      leaseExpiresAt: base?.leaseExpiresAt ?? null,
     });
   }
 
