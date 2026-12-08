@@ -46,6 +46,14 @@ type PersistenceTransport = NatsWriteTransport &
 
 /**
  * NATS 后端 `SessionPersistence` 实现。方法签名以 seam 抽象类为准，不自写契约。
+ *
+ * **过渡态设计意图（B32-I08b-2c / BD33 ②，interim 不是 bug）**：
+ * - 写侧只记账（`pheader.<sid>`），不发布 canonical 事件；事件由桥侧 I07
+ *   `NatsEventStore` 写进 `dsh.session.<sid>.event`；
+ * - 读侧照旧从 NATS 流读 `<prefix>.<sid>.event`，因此引擎 `resume` 读到的永远是
+ *   **与桥侧同源**的 canonical 事件（单一权威在桥侧），两侧计数天然一致；
+ * - 桥侧退位、引擎独占写与 header 权威，是 `B32-I08b-4`（tier=A，需镜像重建通道）
+ *   的翻转目标，届时才启用 `publish` 与 `header.<sid>` 键空间。
  */
 export class NatsSessionPersistence extends SessionPersistence {
   private readonly writeStore: NatsWriteStore;

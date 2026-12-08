@@ -127,11 +127,30 @@ function eventSubject(prefix: string, sessionId: SessionId): string {
   return `${prefix}.${String(sessionId)}.event`;
 }
 
-/** 本后端在 header KV 桶里的键前缀；同桶其它前缀（桥 event store 的 `event.`）不属本后端。 */
-const HEADER_KEY_PREFIX = 'header.';
+/**
+ * 本后端在 header KV 桶里的键前缀（B32-I08b-2c / BD33 过渡态）。
+ *
+ * 同一 KV 桶 `dsh_session_headers` 里存在三套键：
+ * - `header.<sid>`：**桥侧自研 `NatsEventStore` 的写者租约记录（v1 形状）**，是
+ *   resume / `eventCount` / `lastSequence` 的唯一权威，本后端**只读不写**（本归属
+ *   在 I08b-4 才翻转为引擎独占）；
+ * - `event.<sid>.<b64>`：桥侧 msgId 去重键，与本后端无关；
+ * - `pheader.<sid>`：**本后端的记账命名空间**（seam header 快照 + eventCount，
+ *   v4 形状）。与桥侧键空间分离，避免两侧对同一个键写入互不兼容的 schema（BD33）。
+ *
+ * 为什么同桶改前缀而不是新开桶：桶名在 `NatsJetStreamConnectorOptions.kvBucket`
+ * 里全链路透传，新开桶要动装配配置与既有桶初始化路径；同桶换前缀只改键构造一
+ * 处，可逆、单点，失败也只影响本后端自身条目（BD33 决断的过渡方案 ②）。
+ */
+const PERSIST_HEADER_KEY_PREFIX = 'pheader.';
+
+/** 本后端 header 键（导出以便单测断言命名空间，防止回退成 `header.`）。 */
+export function persistHeaderKey(sessionId: SessionId): string {
+  return `${PERSIST_HEADER_KEY_PREFIX}${String(sessionId)}`;
+}
 
 function kvKey(sessionId: SessionId): string {
-  return `${HEADER_KEY_PREFIX}${String(sessionId)}`;
+  return persistHeaderKey(sessionId);
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -351,9 +370,10 @@ export class NatsJetStreamConnector implements NatsConnector {
     const keys = await kv.keys();
     const records: LeasedHeaderRecord[] = [];
     for await (const key of keys) {
-      // 同桶里还住着桥自研 event store 的 msgId 去重键（`event.<sid>.<msgId>`），
-      // 只认本后端的 `header.<sid>` 键空间，别的键一律跳过（BD32）。
-      if (!key.startsWith(HEADER_KEY_PREFIX)) continue;
+      // 同桶里另住桥侧 event store 的 `header.<sid>`（写者租约，v1 形状）与
+      // `event.<sid>.<msgId>`（去重键）；本后端只认自己的 `pheader.<sid>` 键空间，
+      // 其余一律跳过（BD32 读侧过滤 + BD33 命名空间分离）。
+      if (!key.startsWith(PERSIST_HEADER_KEY_PREFIX)) continue;
       const entry = await kv.get(key);
       if (entry === null) continue;
       records.push(parseLeasedRecord(parseJson(entry.string(), `header for ${key}`), entry.revision));
