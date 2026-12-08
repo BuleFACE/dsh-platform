@@ -6,6 +6,7 @@ import { PRESET_ID_RE, PresetChannel } from './preset.js';
 import { parseEngineChannel } from './config.js';
 import { BindError } from './mcp/bind-service.js';
 import type { SessionBindRecord } from './mcp/bind.js';
+import { RUNTIME_CATALOG_PATH, scanRuntimeCatalog } from './runtime-catalog.js';
 
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -145,6 +146,25 @@ async function handle(
   // 控制面统一边界：healthz 之外所有 /v1 业务路由都要求内部令牌；
   // 只有显式 insecure-local（且启动期已确认 loopback + memory）才跳过。
   if (path.startsWith('/v1/')) assertBusinessAuth(req, config);
+
+  // B32-I12：运行时插件只读清单。控制面拿它判「可用 / 未内置」（未内置不许进预设）。
+  // 与其它 /v1 业务路由共用同一条内部令牌边界（见上一条 assertBusinessAuth）；只读，不落盘、不装包。
+  // 响应体是 JSON **数组**（可空）；扫不动时数组为空并由 `X-DSH-Runtime-Catalog-Scanned: false` 标明，
+  // 控制面据此把判定降级为「全部未内置」，不许把空数组当全部可用。
+  if (path === RUNTIME_CATALOG_PATH) {
+    if (req.method !== 'GET') {
+      throw new BridgeHttpError(405, 'METHOD_NOT_ALLOWED', '该路径仅支持 GET');
+    }
+    const runtimeDir = (config.preset?.runtimeDir ?? '').trim() || (process.env.DSH_RUNTIME_DIR ?? '');
+    const scan = scanRuntimeCatalog({ runtimeDir });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-DSH-Runtime-Catalog-Scanned': scan.scanned ? 'true' : 'false',
+    });
+    res.end(JSON.stringify(scan.entries));
+    return;
+  }
 
   if (req.method === 'POST' && path === '/v1/sessions') {
     const body = await parseJsonBody(req, config.maxBodyBytes);

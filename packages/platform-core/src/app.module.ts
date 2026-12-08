@@ -13,6 +13,7 @@ import { HealthController } from './health/health.controller.js';
 import { McpModule } from './mcp/mcp.module.js';
 import { MountModule } from './mount/mount.module.js';
 import { EventsModule } from './org/events/events.module.js';
+import { PluginModule } from './plugin/plugin.module.js';
 import { SessionModule } from './session/session.module.js';
 
 /**
@@ -48,6 +49,8 @@ import { SessionModule } from './session/session.module.js';
     BootstrapModule,
     EventsModule,
     ButlerModule,
+    // B32-I12：插件登记（`/v1/plugins*` 由模块自己的中间件接，见 plugin.module.ts）
+    PluginModule,
   ],
   controllers: [HealthController, FacadeController],
 })
