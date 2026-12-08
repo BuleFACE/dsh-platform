@@ -718,8 +718,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/session; 全包 test 绿; 真机 curl -H 'Authorization: Bearer $K' /v1/sessions 200 且 POST .../resume 命中续接",
       "evidence_tier": "B（+真机 A）",
       "on_fail": "session_binding 既有 DDL 冲突 → 只做增量列 ADD COLUMN IF NOT EXISTS，不动既有列；无法回避则停并报批次头改设计",
-      "status": "planned",
-      "notes": "platform-core 会话接口全部归本条（I07 已让出）"
+      "status": "in_progress",
+      "notes": "platform-core 会话接口全部归本条（I07 已让出）；代码已提 PR #268，待 CI/合入"
     },
     {
       "id": "B32-I16",
