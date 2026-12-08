@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { Context } from '@deepseek-ai/cordis';
 import {
   SESSION_FORMAT_VERSION,
+  type Session,
   type SessionEvent,
   type SessionHeader,
   type SessionId,
@@ -236,5 +237,30 @@ describe('B32-I08b-2a NatsSessionPersistence 五方法', () => {
 
     await svc.dispose();
     expect(transport.closeCalls).toBe(1);
+  });
+
+  it('live routing（B32-I08b-2c）：session/event 只记账、session/flush 落物化，全程不发布 canonical 事件', async () => {
+    const transport = new FakeTransport();
+    const ctx = new Context();
+    const svc = new NatsSessionPersistence(ctx, transport, {
+      subjectPrefix: PREFIX,
+      instanceId: INSTANCE,
+      leaseTtlMs: TTL,
+    });
+    await svc.create(headerOf(sid));
+
+    const live = { id: sid } as unknown as Session;
+    await ctx.emit('session/event', live, event(0, 'turn/start'));
+    await ctx.emit('session/event', live, event(1, 'step/start'));
+    // cordis 的 emit 是同步派发，不 await 监听器返回的 promise；这里用服务级 flush
+    // 当屏障（内部先排空 chains 再落物化），保证断言看到的是终态。
+    await svc.flush();
+
+    // 写手仍归桥侧 I07：本后端一条流消息都不许发（BD34 回归锁）。
+    expect(transport.publishCalls).toHaveLength(0);
+    // 记账到位：水位 = 收到的事件数，flush 后物化。
+    expect(transport.headers.get(String(sid))?.eventCount).toBe(2);
+    expect(transport.headers.get(String(sid))?.materialized).toBe(true);
+    await svc.dispose();
   });
 });
