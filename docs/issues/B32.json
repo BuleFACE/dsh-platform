@@ -14,7 +14,7 @@
     "2": {"id": "W2", "members": ["I04", "I10a", "I10b", "I11"], "status": "done", "done": ["I04", "I10a", "I10b", "I11"], "note": "I04 ←G-1/2/3；I10a 串行于 I09；其余并行 4 条"},
     "3": {"id": "W3", "members": ["I05", "I06", "I13"], "status": "done", "done": ["I05", "I06", "I13"], "note": "并行 3 条，文件互斥"},
     "4": {"id": "W4", "members": ["I07"], "status": "done", "done": ["I07"], "note": ""},
-    "5": {"id": "W5", "members": ["I08", "I12"], "status": "not_started", "done": [], "note": "I12 串行于 I07"},
+    "5": {"id": "W5", "members": ["I08", "I12"], "status": "in_progress", "done": [], "note": "I12 串行于 I07"},
     "6": {"id": "W6", "members": ["I14a", "I15"], "status": "not_started", "done": [], "note": "并行 2 条，文件互斥"},
     "7": {"id": "W7", "members": ["I14b"], "status": "not_started", "done": [], "note": ""},
     "8": {"id": "W8", "members": ["I16"], "status": "not_started", "done": [], "note": ""},
@@ -334,8 +334,8 @@
       "verify_cmd": "ssh 测试机 → df -h / 留痕 → sudo k3s kubectl -n dsh23 delete pod -l app=engine-bridge → 等 2/2 Running → port-forward 18100:8100 → Invoke-RestMethod -Method Post -Uri /v1/sessions -Body '{\"sessionId\":\"<已知>\",\"resume\":true}'",
       "evidence_tier": "A",
       "on_fail": "需改镜像内容才能装后端包 → 停并报 R1，不许改判据为 CI 绿即过；续接失败 → 按现象-根因-修法写回执，issue 不合并，退回 I05/I06 或改设计",
-      "status": "planned",
-      "notes": "容量偏差 BD11：现场流 256MiB/max_age=0/discard=old，续接前首 seq 校验为硬要求；现网改流为 R5，未批前不得自行改流"
+      "status": "in_progress",
+      "notes": "容量偏差 BD11：现场流 256MiB/max_age=0/discard=old，续接前首 seq 校验为硬要求；现网改流为 R5，未批前不得自行改流；2026-12-08 巡检：I08a 包投放判通过（b32-pkg 挂载 + 容器内 require.resolve 通过，Pod engine-bridge-684dd9dd58-2bdpl 2/2）；I08b 真机续接卡两处——现网镜像 v23 非 batch/32（无 I07 的 resume 透出）、sdk profile 未物化（仅有 node_modules）。已触发测试镜像构建 run 48029352870（push_test_image=true，ref batch/32），决断见 docs/reviews/B32-I08-真机续接阻塞与拆分决断.md"
     },
     {
       "id": "B32-I09",
