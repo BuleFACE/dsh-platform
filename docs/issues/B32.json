@@ -95,7 +95,7 @@
       ],
       "status": "in_progress",
       "done": [],
-      "note": "B32 剩余主线起点（2026-12-09 转段）：I14a、I15 并行 2 条、文件互斥。I08b 遗留不阻塞本波。"
+      "note": "B32 剩余主线起点（2026-12-09 转段）：I14a、I15 并行 2 条、文件互斥。分工：I14a 落预设进程级补丁渲染（packages/platform-core/src/preset-materialize/），I15 落会话登记与平台侧会话接口（packages/platform-core/src/session/）。I08b 遗留不阻塞本波。"
     },
     "7": {
       "id": "W7",
@@ -673,8 +673,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core exec vitest run src/preset-materialize; 全包 test 绿",
       "evidence_tier": "B",
       "on_fail": "Gitea 物化与平台补丁两链合并方式不通（风险 7）→ 先停并报批次头在测试机实证，不许自造第三种渲染入口",
-      "status": "planned",
-      "notes": "preset-composer.ts 归本条；preset.controller/repository 归 I11"
+      "status": "in_progress",
+      "notes": "preset-composer.ts 归本条；preset.controller/repository 归 I11。代码已提 PR #267，待 CI/合入"
     },
     {
       "id": "B32-I14b",
