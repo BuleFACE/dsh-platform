@@ -1,4 +1,7 @@
-# B31 发布清单（同步器唯一真源）。
+# B32 发布清单（同步器唯一真源）。
+# B32 变更（2026-12-09）：main 436394b（PR #274，batch/32 合入）→ dsh-image-build run 31 → platform-core:v31 / engine-bridge:v31；portal 仍 v6（门户仓未动）。
+#   I08b（BD36 双层信封）按设计转 B33，未含在本批镜像内。
+# B31 发布清单（历史）。
 # B31 变更（2026-12-07）：main f640b63（PR #227）→ build run 23 → v23/v23；portal 仍 v6。
 #   实机部署与验证见 docs/reviews/B31-部署回执.md。
 # 口径：本文件存在时，dsh-sync.sh 先过 targets.env 刹车（hold 优先），未被 hold 时
@@ -20,14 +23,14 @@
 registry:
   host: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
   namespace: dsh-agent
-batch: 31
+batch: 32
 components:
   platform-core:
-    tag: v23
-    digest: "sha256:6d0d1cccccc4f947d5863d6bfb9611e11e5b2d81360ffc831820f0def1b16b6d"
+    tag: v31
+    digest: "sha256:0bdb266f8d056696f3745909e35b490e921d38e85e87fcd1eb9022526673964c"
   engine-bridge:
-    tag: v23
-    digest: "sha256:aeb3cccb5fd9fb8bead3a4a7f2fd84e9206f5cc62d2845a7b844a51df96cc646"
+    tag: v31
+    digest: "sha256:ca9ac4015d14f98b984de5198a3c3439a358dea552d5f5db2e41bd751e47d6d5"
   portal:
     tag: v6
     digest: "sha256:4a58d563c9370c5fcffe575dacac200659b4be040d71d039cf49e06325ca5bca"
