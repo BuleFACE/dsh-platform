@@ -1,0 +1,18 @@
+{
+  "commandId": "01JC4Z9K3M8Q2V7T5R1W6X0Y4D",
+  "sessionId": "s-8f2c1a",
+  "verb": "delete",
+  "domain": "business",
+  "type": "command.turn",
+  "producer": "platform-core",
+  "retry": 3,
+  "schemaVersion": "1.0",
+  "payload": {
+    "input": "删掉这个会话",
+    "dsh": {
+      "seq": -1,
+      "time": "2026-12-09T12:10:00.000Z",
+      "data": {}
+    }
+  }
+}

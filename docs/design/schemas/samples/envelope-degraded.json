@@ -1,0 +1,16 @@
+{
+  "commandId": "01JC4Z9K3M8Q2V7T5R1W6X0Y4C",
+  "sessionId": "s-8f2c1a",
+  "verb": "resume",
+  "domain": "business",
+  "type": "command.resume",
+  "issuedAt": "2026-12-09T12:05:00.000Z",
+  "deadlineMs": 60000,
+  "producer": "engine-bridge",
+  "caller": { "kind": "rest", "id": "token:c7", "scopes": ["session:read"] },
+  "traceId": "b7c1e0d3",
+  "schemaVersion": "1.0",
+  "payload": {
+    "input": "接着上一轮说"
+  }
+}
