@@ -65,7 +65,7 @@ export function readConfig(env = {}) {
     },
     dlq: {
       name: env.NATS_COMMANDS_DLQ_STREAM || 'DSH_COMMANDS_DLQ',
-      subject: 'dsh.cmd.dlq.>',
+      subject: 'dsh.dlq.cmd.>',
     },
     stateKv: {
       name: env.NATS_COMMAND_STATE_KV || 'dsh_command_state',
