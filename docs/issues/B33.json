@@ -1,0 +1,88 @@
+{
+  "batch": "B33",
+  "generated_at": "2026-12-09",
+  "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
+  "plan_doc": "docs/reviews/B33-立项书.md",
+  "ledger_doc": "docs/issues/B33.md",
+  "base_branch": "batch/33",
+  "base_sha": "b2b377e0",
+  "pr_target": "batch/33",
+  "merge_to_main": "only_at_closeout",
+  "total_issues": 21,
+  "status_legend": {
+    "pending": "未开始",
+    "in_progress": "进行中",
+    "verify": "待验证",
+    "completed": "已完成",
+    "blocked": "阻塞"
+  },
+  "waves": {
+    "0": { "id": "W0", "theme": "清障与口径", "members": ["I01", "I02", "I03", "I04"], "status": "pending", "note": "4 条并行，文件互斥：docs / engine-bridge / platform-core / deploy" },
+    "1": { "id": "W1", "theme": "命令面骨架", "members": ["I05", "I06", "I07", "I08", "I09", "I10"], "status": "pending", "note": "I05 定契约后 I06→I07→I08 串行；I09→I10 串行且都在 engine-bridge" },
+    "2": { "id": "W2", "theme": "真机打通", "members": ["I11", "I12", "I13"], "status": "pending", "note": "I11 首跳全链，I12/I13 依赖 I11" },
+    "3": { "id": "W3", "theme": "Room Sense", "members": ["I14", "I15", "I16", "I17"], "status": "pending", "note": "I14 与 I15/I16 可并行；I17 依赖 I15/I16" },
+    "4": { "id": "W4", "theme": "收口", "members": ["I18", "I19", "I20", "I21"], "status": "pending", "note": "I18/I19 可并行，I20 收口，I21 封板" }
+  },
+  "critical_path": ["I05", "I06", "I07", "I08", "I11", "I12", "I18", "I21"],
+  "gates": {
+    "G-1": { "name": "NATS 能力门", "criteria": "测试机建临时流 B33_GATE(b33.gate.>, max_age=1h)，走通 publish/consume/KV put-get/TTL 后删除，出回执", "on_fail": "参数不符则重定命令面参数，W1 顺延" },
+    "G-2": { "name": "引擎门", "criteria": "v31 真机复测 idle 5min 摘除 / 池上限 16 / 心跳 120s / session/resume 成功一次", "on_fail": "引擎参数变化则重算 I13 容量模型" },
+    "G-3": { "name": "门面基线门", "criteria": "抓 POST /v1/chat/completions、POST /v1/sessions、GET /v1/sessions/{sid}/agui/* 现状样本入仓", "on_fail": "样本不可复现则先修观测，不进 W1" },
+    "G-4": { "name": "信封冻结门", "criteria": "BD36 双层信封 schema 定稿（payload.dsh 字段集 + 无即降级规则），JSON Schema 入仓并通过 3 条样例", "on_fail": "schema 定不下来则 I02 与 I05 同批重设计" }
+  },
+  "storage_constraints": {
+    "pvc": "none",
+    "DSH_HOME": "emptyDir",
+    "workspace": "emptyDir",
+    "session_events": "NATS JetStream DSH_SESSIONS (dsh.session.<sid>.event)",
+    "session_headers": "KV dsh_session_headers",
+    "commands": "NATS JetStream DSH_COMMANDS (dsh.cmd.>)",
+    "command_state": "KV dsh_command_state"
+  },
+  "evidence_tiers": {
+    "A": "真机端到端，必须现场取证",
+    "B": "代码 + CI + 单测/契约测试，真机可另立",
+    "C": "纯文档或纯删除，diff 可判定"
+  },
+  "issues": [
+    { "id": "B33-I01", "title": "设计基线回写（C07 五项）", "wave": 0, "depends_on": [], "files": ["docs/baseline/概要与详细设计说明书-v1.9.md", "docs/engine-api-contract.md", "docs/手册/常见坑.md"], "criteria": "5.12 改为复用 platform sdk-host 链路；6.4 方法表按 0.2.3-alpha.3 重写；补密级到 read-only/workspace-write/danger-full-access 映射表；engine-api-contract 删除 spawn headless 过期写法；手册补 stdout 污染/反向请求无人应答/resume 失败分支三条。仅这四处变化", "verify_cmd": "git diff --numstat 只命中上述文件；四节标题齐全；无其他正文改动", "evidence_tier": "C", "on_fail": "出现第五处改动则退回另开 issue", "status": "pending", "notes": "C07 问答记录明确要求回写，未回写前不得派 I14–I17" },
+    { "id": "B33-I02", "title": "BD36 双层信封落地", "wave": 0, "depends_on": [], "files": ["packages/engine-bridge/src/"], "criteria": "canonical 事件体新增 payload.dsh（含 seq/time/data，turn_end 保留）；无 payload.dsh 的老事件读侧显式降级为不可 seam 回放，不补造；单测覆盖有/无 payload.dsh 两分支；真机段④待镜像重建后复跑", "verify_cmd": "单测两分支通过；grep payload.dsh 命中写入点；I08b 段④ 回执待补", "evidence_tier": "B", "on_fail": "若改桥影响 BD34 单写手则退回，先改设计", "status": "pending", "notes": "B32-I08b 留置项；代码合入后需 Actions 构建测试镜像才能跑真机" },
+    { "id": "B33-I03", "title": "B32-D1 两处写面缺陷", "wave": 0, "depends_on": [], "files": ["packages/platform-core/src/"], "criteria": "POST /v1/plugins 正常解析 body（不再 400 body 不能为空）；POST /v1/mcp/servers 路由注册（不再 404）；两者负例仍返回 400", "verify_cmd": "本地起服务：正常体 2xx；空体 400；mcp/servers 非 404；附 curl 输出", "evidence_tier": "B", "on_fail": "若路由归属别的模块则改文件面后重派", "status": "pending", "notes": "KNOWN-ISSUES 第 5 条" },
+    { "id": "B33-I04", "title": "portal 调度单副本断言", "wave": 0, "depends_on": [], "files": ["deploy/k8s/dsh23/portal.yaml"], "criteria": "Deployment env 加 SCHEDULES_SINGLE_PROCESS=true；重建 Pod 后启动日志无 scheduler NOT started；GET / 仍 200", "verify_cmd": "kubectl -n dsh23 logs portal | grep schedules；curl -o /dev/null -w %{http_code} http://127.0.0.1:30180/", "evidence_tier": "B", "on_fail": "若门户仍有其他启动错误则单独登记，不夹带", "status": "pending", "notes": "KNOWN-ISSUES 第 6 条；replicas=1 已核实" },
+    { "id": "B33-I05", "title": "命令信封与资源定义", "wave": 1, "depends_on": ["B33-I02"], "files": ["docs/reviews/B33-命令面契约.md", "deploy/k8s/dsh23/nats-resources.yaml"], "criteria": "信封 JSON Schema v1 定稿（commandId/sessionId/verb/domain/type/issuedAt/deadlineMs/caller/payload/traceId）；subject 规约；流与 KV 参数；幂等语义；3 个样例通过 schema 校验；资源创建脚本幂等", "verify_cmd": "node 校验脚本 3 样例全过；重复执行资源脚本无报错", "evidence_tier": "B", "on_fail": "G-1 未过则参数重定，不硬推", "status": "pending", "notes": "G-1/G-4 门通过后开工" },
+    { "id": "B33-I06", "title": "agentd worker 骨架", "wave": 1, "depends_on": ["B33-I05"], "files": ["packages/agentd/"], "criteria": "订阅 dsh.cmd.>；按 sessionId 串行链；AGENTD_MAX_INFLIGHT 默认 16；终态 ACK、失败 NAK；SIGTERM 停止拉取并 drain；单测跑内存 nats-server", "verify_cmd": "pnpm -F @deepseek-ai/dsh-agentd test 全绿；inflight 上限用例通过", "evidence_tier": "B", "on_fail": "内存 nats 起不来则改用测试机临时流，仍算 B 档", "status": "pending", "notes": "不含任何 IM 交互代码" },
+    { "id": "B33-I07", "title": "幂等与结果 KV", "wave": 1, "depends_on": ["B33-I06"], "files": ["packages/agentd/src/idempotency/", "packages/platform-core/src/commands/"], "criteria": "同 commandId 二次投递不重复执行；dsh_command_state 三态可查（accepted/running/终态）；KV create 冲突路径有单测；resultRef.lastSequence 取自 header", "verify_cmd": "重复投递用例：执行次数=1、返回同一状态；create 冲突用例通过", "evidence_tier": "B", "on_fail": "KV create 语义与预期不符则回 G-1 复测，不改设计", "status": "pending", "notes": "" },
+    { "id": "B33-I08", "title": "REST 命令化门面", "wave": 1, "depends_on": ["B33-I07"], "files": ["packages/platform-core/src/session/"], "criteria": "DSH_COMMAND_BUS=on：POST /v1/sessions/{sid}/turns 返回 202+commandId；off：与 v31 响应字节级一致（用 G-3 样本回归）；GET /v1/commands/{id} 三态；白名单按 caller.id", "verify_cmd": "G-3 样本逐条对比；两 flag 状态下 curl 输出留证", "evidence_tier": "B", "on_fail": "flag off 有差异则整条退回，不允许以新行为替代基线", "status": "pending", "notes": "" },
+    { "id": "B33-I09", "title": "暖池残留清除（C04）", "wave": 1, "depends_on": [], "files": ["packages/engine-bridge/src/"], "criteria": "删除 warm-pool 死代码与失效配置；构建与单测绿；diff 只删不增（注释除外）", "verify_cmd": "git diff --numstat 新增行仅注释；pnpm build/test 绿", "evidence_tier": "C", "on_fail": "若残留仍被引用则保留并登记理由，不强删", "status": "pending", "notes": "dsh23 无 scheduler/暖池，纯代码清理" },
+    { "id": "B33-I10", "title": "legacy headless 硬守卫（C05）", "wave": 1, "depends_on": ["B33-I09"], "files": ["packages/engine-bridge/src/config.ts", "packages/engine-bridge/src/main.ts"], "criteria": "DSH_LEGACY_HEADLESS=1 启动即 fail-fast 并打印迁移指引；未设置时路径与 v31 完全一致", "verify_cmd": "设 flag 启动退出码非 0 且日志含指引；不设启动正常", "evidence_tier": "B", "on_fail": "若现网仍有调用方使用则改 warn 模式并登记", "status": "pending", "notes": "选择守卫而非下线：可逆、风险低" },
+    { "id": "B33-I11", "title": "agentd 部署与全链", "wave": 2, "depends_on": ["B33-I08", "B33-I10"], "files": ["deploy/k8s/dsh23/agentd.yaml", "docs/reviews/B33-I11-回执.md"], "criteria": "Deployment 1 副本 Running；发一条 turn 命令 → 引擎执行 → DSH_SESSIONS 可读 → dsh_command_state=succeeded；回执含命令、状态、事件序列", "verify_cmd": "kubectl -n dsh23 get pods；nats 命令发布 + 状态查询 + 会话事件读取三段输出", "evidence_tier": "A", "on_fail": "任一环失败停在当轮，不合并下一波", "status": "pending", "notes": "首次真机，必须现场取证" },
+    { "id": "B33-I12", "title": "失败面演练", "wave": 2, "depends_on": ["B33-I11"], "files": ["docs/reviews/B33-I12-回执.md", "scripts/"], "criteria": "deadline 超时→timeout；连续失败→DLQ；SESSION_EVENTS_TRIMMED→failed 不重试；三条各一份取证", "verify_cmd": "三条演练命令与输出入回执；DLQ 流可见消息", "evidence_tier": "A", "on_fail": "演练不通则回到 I06/I07 修，不带病进 W3", "status": "pending", "notes": "" },
+    { "id": "B33-I13", "title": "容量核算", "wave": 2, "depends_on": ["B33-I11"], "files": ["docs/reviews/B33-I13-容量核算.md"], "criteria": "16 池上限下 N 房间×M 智能体的最坏并发与排队时延；5 分钟空窗重建成本；给出房间数上限与拒绝策略建议", "verify_cmd": "模型计算 + 真机一轮压测数据对照", "evidence_tier": "B", "on_fail": "数据不足则只给区间并标注不确定", "status": "pending", "notes": "" },
+    { "id": "B33-I14", "title": "反向请求应答器", "wave": 3, "depends_on": ["B33-I11"], "files": ["packages/engine-bridge/src/"], "criteria": "approval/request 按三档分级（read-only 自动放行、写操作 fail-closed）；user-question/ask 超时返回明确的无人应答标记；两者写审计", "verify_cmd": "单测三分支；真机一次 approval 与一次 user-question 取证", "evidence_tier": "B", "on_fail": "分级表定不下来则先只做 fail-closed，读放行后补", "status": "pending", "notes": "C07 的 B2 结论：必须单独立项" },
+    { "id": "B33-I15", "title": "房间绑定与 sessionId 派生", "wave": 3, "depends_on": ["B33-I11"], "files": ["packages/platform-core/src/room-sense/"], "criteria": "(roomId, agentId) → sid 稳定派生并可持久化；重复绑定幂等；绑定表可查", "verify_cmd": "同输入两次派生同 sid；重复绑定只一条记录", "evidence_tier": "B", "on_fail": "若需新存储表则先确认存储口径不变", "status": "pending", "notes": "C07 的 A2：平台不新增绑定接口" },
+    { "id": "B33-I16", "title": "room.context.get MCP 工具", "wave": 3, "depends_on": ["B33-I15"], "files": ["packages/platform-core/src/mcp/"], "criteria": "工具注册可见；返回最近 N 条摘要；摘要走 tool result，不进入 user 消息", "verify_cmd": "工具列表命中；一次调用返回结构校验；会话历史中无伪造 user 消息", "evidence_tier": "B", "on_fail": "若 MCP 注册面仍 404（B32-D1）则等 I03 合入", "status": "pending", "notes": "C07 的 B4：无上下文注入旁路" },
+    { "id": "B33-I17", "title": "旁听与插话策略", "wave": 3, "depends_on": ["B33-I15", "B33-I16"], "files": ["packages/platform-core/src/room-sense/policy.ts"], "criteria": "触发条件、静默窗口、频控阈值可配；默认只读；超阈值拒绝并审计", "verify_cmd": "配置变更生效；超频用例被拒并落审计", "evidence_tier": "B", "on_fail": "阈值无数据支撑则给保守默认并标注待调", "status": "pending", "notes": "" },
+    { "id": "B33-I18", "title": "Matrix 房间端到端联调", "wave": 4, "depends_on": ["B33-I12", "B33-I13", "B33-I14", "B33-I17"], "files": ["docs/reviews/B33-I18-回执.md"], "criteria": "一房间一智能体：旁听→触发→回帖全链；连续两条消息不重复插话；审计可见", "verify_cmd": "房间消息记录 + 命令状态 + 会话事件三段取证", "evidence_tier": "A", "on_fail": "不通则回 W3 对应 issue，不带病封板", "status": "pending", "notes": "D4 范围待用户确认（默认 1 房间 1 智能体）" },
+    { "id": "B33-I19", "title": "05 脚本后六步端到端", "wave": 4, "depends_on": ["B33-I11"], "files": ["docs/reviews/B33-I19-回执.md"], "criteria": "turn / close / 回放 / resume / 列表 / 删除 六步全绿", "verify_cmd": "05-trial-full-cycle.sh 后六步输出全绿并留证", "evidence_tier": "A", "on_fail": "失败步骤单独登记，不写已完成", "status": "pending", "notes": "KNOWN-ISSUES 第 3 条；B32 遗留" },
+    { "id": "B33-I20", "title": "回执与台账收口", "wave": 4, "depends_on": ["B33-I18", "B33-I19"], "files": ["docs/reviews/", "docs/issues/B33.json", "docs/issues/B33.md"], "criteria": "全部回执入仓；手册与 KNOWN-ISSUES 同步；B33.json 状态与实际一致；deploy/ 无新增 PVC/PV", "verify_cmd": "grep -r 'PersistentVolumeClaim' deploy/ 为空；json 与回执对账", "evidence_tier": "C", "on_fail": "有任何未验证项写明，不抹平", "status": "pending", "notes": "" },
+    { "id": "B33-I21", "title": "封板发布", "wave": 4, "depends_on": ["B33-I20"], "files": ["deploy/releases/latest.yaml"], "criteria": "tag batch-33；镜像构建全绿；清单切版；测试机部署；真机核验；回执", "verify_cmd": "tag 存在；Actions run 绿；rollout status success；/v1/sessions 200", "evidence_tier": "A", "on_fail": "任一步失败回退上一 tag", "status": "pending", "notes": "沿用 B32 的 merge commit + tag + 清单流程" }
+  ],
+  "open_decisions": [
+    { "id": "D1", "topic": "立项书范围是否批准", "owner": "用户", "impact": "未批准不开 W1", "baseline": "按本稿范围执行" },
+    { "id": "D2", "topic": "legacy 通道：守卫 or 下线", "owner": "用户", "impact": "I10 方案", "baseline": "守卫（可逆）" },
+    { "id": "D3", "topic": "命令面 flag 灰度名单", "owner": "用户", "impact": "I08 验收", "baseline": "先只开内部令牌调用方" },
+    { "id": "D4", "topic": "Room Sense 首期范围", "owner": "用户", "impact": "I18 范围", "baseline": "1 房间 1 智能体" }
+  ],
+  "doc_debt": [
+    "B33-C02 会话分叉转 B34，尚未登记到候选表",
+    "B33-C06 组织生命周期 REST 转 B34，尚未登记",
+    "I13 容量模型需要真机压测数据回填"
+  ],
+  "self_check": {
+    "no_new_pvc": true,
+    "dshes_sessions_limit_unchanged": true,
+    "runtime_dockerfile_untouched": true,
+    "pr_builds_image": false,
+    "unverified_not_marked_done": true
+  }
+}
