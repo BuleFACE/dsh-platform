@@ -1,0 +1,299 @@
+/**
+ * B33-I08 单测：命令面门面控制器行为断言（非静态检查）。
+ *
+ * 覆盖：
+ * - flag on：turns 202 + commandId，信封发到 dsh.cmd.<sid>.turn、Msg-Id=commandId；
+ * - flag off：未命中白名单 → `handled:false`（交回 legacy，行为与今天一致）；命中白名单 → 202；
+ * - 查询：只读 `dsh_command_state` 假存储，accepted/running/终态视图可读；未命中 404；off 404；
+ * - 鉴权三支（有效 / 缺头 / 错令牌）；非法 body / 非法参数 400；发布 / 读库失败 503；
+ * - legacy 路径一律 `handled:false`，本门面不拦截。
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  CommandsController,
+  commandPrincipalResolver,
+  type CommandsHttpRequest,
+} from './commands.controller.js';
+import { parseCommandBusConfig, type CommandBusConfig } from './config.js';
+import type { CommandPublisher, CommandStateRecord, CommandStateStore } from './store.js';
+
+const API_KEY = 'facade-secret-key';
+const NOW = new Date('2026-12-09T12:00:00.000Z');
+const FIXED_ID = '01JC4Z9K3M8Q2V7T5R1W6X0Y4B';
+
+function record(over: Partial<CommandStateRecord>): CommandStateRecord {
+  return {
+    status: 'accepted',
+    attempt: 1,
+    startedAt: null,
+    endedAt: null,
+    resultRef: { sessionId: 's-1', lastSequence: null },
+    error: null,
+    retryable: false,
+    ...over,
+  };
+}
+
+interface FakePublisher extends CommandPublisher {
+  calls: { subject: string; envelope: unknown; msgId: string }[];
+  throwNext: boolean;
+}
+
+interface Harness {
+  controller: CommandsController;
+  publisher: FakePublisher;
+  store: CommandStateStore & { records: Map<string, CommandStateRecord> };
+  config: CommandBusConfig;
+}
+
+function makeHarness(
+  options: {
+    flag?: 'off' | 'on';
+    whitelist?: string;
+    apiKey?: string;
+    records?: Record<string, CommandStateRecord>;
+    publisherThrow?: boolean;
+  } = {},
+): Harness {
+  const config = parseCommandBusConfig({
+    DSH_COMMAND_BUS: options.flag ?? 'on',
+    DSH_COMMAND_BUS_ALLOWLIST: options.whitelist ?? '',
+    DSH__FACADE__APIKEY: options.apiKey ?? API_KEY,
+  });
+
+  const publisher: FakePublisher = {
+    calls: [],
+    throwNext: options.publisherThrow ?? false,
+    async publish(subject, envelope, msgId) {
+      if (this.throwNext) throw new Error('nats down');
+      this.calls.push({ subject, envelope, msgId });
+      return { seq: this.calls.length, duplicate: false };
+    },
+  };
+
+  const records = new Map<string, CommandStateRecord>(Object.entries(options.records ?? {}));
+  const store: CommandStateStore & { records: Map<string, CommandStateRecord> } = {
+    records,
+    async get(commandId) {
+      return records.get(commandId) ?? null;
+    },
+  };
+
+  const controller = new CommandsController({
+    config,
+    resolvePrincipal: commandPrincipalResolver(config.apiKey),
+    publisher,
+    store,
+    now: () => NOW,
+    newCommandId: () => FIXED_ID,
+  });
+
+  return { controller, publisher, store, config };
+}
+
+function req(over: Partial<CommandsHttpRequest>): CommandsHttpRequest {
+  return {
+    method: 'POST',
+    path: '/v1/sessions/s-1/turns',
+    headers: { authorization: `Bearer ${API_KEY}` },
+    body: JSON.stringify({ input: '你好' }),
+    ...over,
+  };
+}
+
+async function run(harness: Harness, request: CommandsHttpRequest) {
+  const result = await harness.controller.handleHttp(request);
+  if (!result.handled) return { handled: false as const };
+  const body = result.response.body === '' ? {} : JSON.parse(result.response.body);
+  return { handled: true as const, status: result.response.status, body };
+}
+
+describe('POST /v1/sessions/:sid/turns（flag on）', () => {
+  it('202 + commandId；信封发到 dsh.cmd.<sid>.turn，Msg-Id=commandId', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(harness, req({ path: '/v1/sessions/s-8f2c1a/turns' }));
+
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(202);
+    expect(result.body).toEqual({ commandId: FIXED_ID });
+
+    expect(harness.publisher.calls).toHaveLength(1);
+    const call = harness.publisher.calls[0]!;
+    expect(call.subject).toBe('dsh.cmd.s-8f2c1a.turn');
+    expect(call.msgId).toBe(FIXED_ID);
+    const envelope = call.envelope as Record<string, unknown>;
+    expect(envelope.domain).toBe('business');
+    expect(envelope.type).toBe('command.turn');
+    expect(envelope.producer).toBe('platform-core');
+    expect(envelope.schemaVersion).toBe('1.0');
+    expect(envelope.sessionId).toBe('s-8f2c1a');
+  });
+
+  it('请求体 input / presetId / traceId 进入信封 payload', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    await run(
+      harness,
+      req({
+        path: '/v1/sessions/s-1/turns',
+        headers: { authorization: `Bearer ${API_KEY}`, 'x-request-id': 'trace-9' },
+        body: JSON.stringify({ input: '接着说', presetId: 'dsh-default' }),
+      }),
+    );
+    const envelope = harness.publisher.calls[0]!.envelope as Record<string, unknown>;
+    expect(envelope.payload).toEqual({ input: '接着说', presetId: 'dsh-default' });
+    expect(envelope.traceId).toBe('trace-9');
+  });
+
+  it('发布失败 → 503 UPSTREAM_UNAVAILABLE', async () => {
+    const harness = makeHarness({ flag: 'on', publisherThrow: true });
+    const result = await run(harness, req({}));
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(503);
+    expect(result.body.error.code).toBe('UPSTREAM_UNAVAILABLE');
+  });
+
+  it('缺令牌 / 错令牌 → 401', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const missing = await run(harness, req({ headers: {} }));
+    expect(missing.handled).toBe(true);
+    if (missing.handled) expect(missing.status).toBe(401);
+
+    const wrong = await run(harness, req({ headers: { authorization: 'Bearer nope' } }));
+    expect(wrong.handled).toBe(true);
+    if (wrong.handled) expect(wrong.status).toBe(401);
+  });
+
+  it('非法 JSON / 非对象 body → 400', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const badJson = await run(harness, req({ body: '{not-json' }));
+    expect(badJson.handled).toBe(true);
+    if (badJson.handled) expect(badJson.status).toBe(400);
+
+    const notObject = await run(harness, req({ body: '[1,2,3]' }));
+    expect(notObject.handled).toBe(true);
+    if (notObject.handled) expect(notObject.status).toBe(400);
+  });
+
+  it('非法 sessionId / 非法 deadlineMs → 400', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const badSid = await run(harness, req({ path: '/v1/sessions/bad sid!/turns' }));
+    expect(badSid.handled).toBe(true);
+    if (badSid.handled) expect(badSid.status).toBe(400);
+
+    const badDeadline = await run(harness, req({ body: JSON.stringify({ deadlineMs: -5 }) }));
+    expect(badDeadline.handled).toBe(true);
+    if (badDeadline.handled) expect(badDeadline.status).toBe(400);
+  });
+});
+
+describe('POST /v1/sessions/:sid/turns（flag off 灰度）', () => {
+  it('off 且未命中白名单 → handled:false（交回 legacy，不拦截）', async () => {
+    const harness = makeHarness({ flag: 'off', whitelist: 'org-a:s-1' });
+    const result = await run(harness, req({ path: '/v1/sessions/s-9/turns' }));
+    expect(result.handled).toBe(false);
+    expect(harness.publisher.calls).toHaveLength(0);
+  });
+
+  it('off 但白名单命中 (orgId, sessionId) → 202', async () => {
+    const harness = makeHarness({ flag: 'off', whitelist: 'org-a:s-1' });
+    const result = await run(
+      harness,
+      req({
+        path: '/v1/sessions/s-1/turns',
+        headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': 'org-a' },
+      }),
+    );
+    expect(result.handled).toBe(true);
+    if (result.handled) expect(result.status).toBe(202);
+    expect(harness.publisher.calls).toHaveLength(1);
+  });
+
+  it('off 白名单按 body.orgId 兜底命中', async () => {
+    const harness = makeHarness({ flag: 'off', whitelist: 'org-b:s-2' });
+    const result = await run(
+      harness,
+      req({ path: '/v1/sessions/s-2/turns', body: JSON.stringify({ orgId: 'org-b', input: 'hi' }) }),
+    );
+    expect(result.handled).toBe(true);
+    if (result.handled) expect(result.status).toBe(202);
+  });
+
+  it('orgId 不匹配白名单 → handled:false', async () => {
+    const harness = makeHarness({ flag: 'off', whitelist: 'org-a:s-1' });
+    const result = await run(
+      harness,
+      req({ path: '/v1/sessions/s-1/turns', headers: { 'x-org-id': 'org-z' } }),
+    );
+    expect(result.handled).toBe(false);
+  });
+});
+
+describe('GET /v1/commands/:id', () => {
+  it.each([
+    ['accepted', record({ status: 'accepted' })],
+    ['running', record({ status: 'running', startedAt: NOW.toISOString() })],
+    ['succeeded', record({ status: 'succeeded', endedAt: NOW.toISOString(), retryable: false })],
+    ['failed', record({ status: 'failed', endedAt: NOW.toISOString(), retryable: true, error: { code: 'ENGINE_5XX', message: 'bridge 5xx' } })],
+    ['timeout', record({ status: 'timeout', endedAt: NOW.toISOString() })],
+  ] as const)('状态 %s 视图可读（含 retryable / resultRef.lastSequence=null 容错）', async (status, rec) => {
+    const harness = makeHarness({ flag: 'on', records: { [FIXED_ID]: rec } });
+    const result = await run(harness, { method: 'GET', path: `/v1/commands/${FIXED_ID}`, headers: { authorization: `Bearer ${API_KEY}` } });
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(200);
+    expect(result.body.commandId).toBe(FIXED_ID);
+    expect(result.body.status).toBe(status);
+    expect(result.body.resultRef).toEqual({ sessionId: 's-1', lastSequence: null });
+    expect(result.body.retryable).toBe(rec.retryable);
+  });
+
+  it('KV 未命中 → 404 COMMAND_NOT_FOUND（不读会话台账）', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(harness, { method: 'GET', path: '/v1/commands/nope', headers: { authorization: `Bearer ${API_KEY}` } });
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(404);
+    expect(result.body.error.code).toBe('COMMAND_NOT_FOUND');
+  });
+
+  it('flag off → 404 COMMAND_BUS_DISABLED（未启用）', async () => {
+    const harness = makeHarness({ flag: 'off', records: { [FIXED_ID]: record({ status: 'succeeded' }) } });
+    const result = await run(harness, { method: 'GET', path: `/v1/commands/${FIXED_ID}`, headers: { authorization: `Bearer ${API_KEY}` } });
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(404);
+    expect(result.body.error.code).toBe('COMMAND_BUS_DISABLED');
+  });
+
+  it('读库失败 → 503；错令牌 → 401', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    harness.store.get = async () => {
+      throw new Error('kv down');
+    };
+    const down = await run(harness, { method: 'GET', path: `/v1/commands/${FIXED_ID}`, headers: { authorization: `Bearer ${API_KEY}` } });
+    expect(down.handled).toBe(true);
+    if (down.handled) expect(down.status).toBe(503);
+
+    const wrong = await run(harness, { method: 'GET', path: `/v1/commands/${FIXED_ID}`, headers: { authorization: 'Bearer x' } });
+    expect(wrong.handled).toBe(true);
+    if (wrong.handled) expect(wrong.status).toBe(401);
+  });
+});
+
+describe('legacy 路径回归（本门面不拦截）', () => {
+  it.each([
+    ['POST', '/v1/sessions'],
+    ['POST', '/internal/sessions'],
+    ['GET', '/v1/sessions/s-1/agui/snapshot'],
+    ['GET', '/v1/sessions'],
+    ['DELETE', '/internal/sessions/s-1'],
+  ] as const)('%s %s → handled:false', async (method, path) => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(harness, { method, path, headers: { authorization: `Bearer ${API_KEY}` }, body: '{}' });
+    expect(result.handled).toBe(false);
+    expect(harness.publisher.calls).toHaveLength(0);
+  });
+});
