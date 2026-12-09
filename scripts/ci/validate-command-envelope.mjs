@@ -29,6 +29,10 @@ const EXPECT = {
   'envelope-valid.json': 'valid',
   'envelope-degraded.json': 'degraded',
   'envelope-invalid.json': 'invalid',
+  // B33-I05：命令 verb 样例（turn / close / resume），均为合法且带 payload.dsh。
+  'command-turn.json': 'valid',
+  'command-close.json': 'valid',
+  'command-resume.json': 'valid',
 };
 
 function parseArgs(argv) {
