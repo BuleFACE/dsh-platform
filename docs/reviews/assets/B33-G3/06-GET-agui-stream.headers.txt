@@ -1,0 +1,8 @@
+HTTP/1.1 200 OK
+X-Powered-By: Express
+content-type: text/event-stream; charset=utf-8
+cache-control: no-cache, no-transform
+connection: keep-alive
+x-accel-buffering: no
+Date: Wed, 09 Dec 2026 09:13:31 GMT
+Transfer-Encoding: chunked

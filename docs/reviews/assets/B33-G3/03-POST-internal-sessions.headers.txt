@@ -1,0 +1,8 @@
+HTTP/1.1 201 Created
+X-Powered-By: Express
+Content-Type: application/json; charset=utf-8
+Content-Length: 157
+ETag: W/"9d-TNToiikSAcalZz7Sr3V6sY5jeSo"
+Date: Wed, 09 Dec 2026 09:13:31 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5

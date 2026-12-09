@@ -1,0 +1,7 @@
+gate=G-3
+capturedAt=2026-12-09T17:13:28+08:00 (CST)
+capturedOn=test VM 192.168.66.10（Debian 13 / k3s 单节点）
+service=platform-core（ns dsh23），baseUrl=http://10.43.16.68:3100（ClusterIP）
+probeSessionId=s-b33g3probe（探针会话，抓完已 DELETE 关闭）
+capturedBy=scripts/ci/b33-g3-capture.sh
+note=flag off（DSH_COMMAND_BUS 未开），即 v31 现状；三把令牌明文已脱敏为 <REDACTED_*>；>8KiB 正文截断；换行统一为 LF

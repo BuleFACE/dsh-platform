@@ -1,0 +1,7 @@
+201  01-POST-chat-completions
+404  02-POST-v1-sessions
+201  03-POST-internal-sessions
+200  04-GET-agui-snapshot
+200  05-GET-agui-events
+200  06-GET-agui-stream (SSE 长连接，15s 后主动断开属预期)
+204  07-DELETE-internal-sessions

@@ -1,0 +1,1 @@
+{"sessionId":"s-b33g3probe","cursor":0,"canonicalSequence":-1,"resyncRequired":false,"state":{"runStatus":"idle","pendingInterrupts":[],"subagents":[],"artifacts":[],"capabilities":{"agui":true,"streaming":true,"toolCalls":false,"thinkingEvents":false,"resume":false}}}
