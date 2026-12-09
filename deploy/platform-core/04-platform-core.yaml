@@ -5,7 +5,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: platform-core
-  namespace: dsh-platform
+  namespace: dsh23
   labels:
     dsh/app: platform-core
 ---
@@ -13,7 +13,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: platform-core
-  namespace: dsh-platform
+  namespace: dsh23
   labels:
     dsh/app: platform-core
 spec:
@@ -238,12 +238,12 @@ apiVersion: v1
 kind: Service
 metadata:
   name: platform-core
-  namespace: dsh-platform
+  namespace: dsh23
   labels:
     dsh/app: platform-core
 spec:
   # 对外入口选型：NodePort（选型理由见 B30-I04 回执「改动」节）。
-  # 集群内仍经 ClusterIP DNS `platform-core.dsh-platform:3100` 可达——门户 facade baseURL
+  # 集群内仍经 ClusterIP DNS `platform-core.dsh23:3100` 可达——门户 facade baseURL
   # 走集群内地址，不回环 NodePort；NodePort 仅作为最小集/测试环境的节点级 /v1 入口
   # （/v1/* 与 /healthz 同在 3100 端口，经同一 Service 暴露，无需按路径拆分）。
   # 生产 D-75 定案 Traefik Ingress + 内部 CA TLS（生产上线前闸门），本基础清单不预埋无 TLS 的半成品 Ingress。

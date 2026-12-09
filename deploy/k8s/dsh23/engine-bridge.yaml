@@ -6,6 +6,16 @@
 # 由 initContainer 以 root 拷到 profiles/sdk/，绕过目录 root 属主、node(1000) 不可写；node_modules 仍走 b32-pkg 嵌套挂载。
 # apply 顺序：先 headless-profile-configmap.yaml 与 sdk-profile-configmap.yaml（ConfigMap），再本文件。
 # 依据：BL-D01/D05、B31-I09b；回执 docs/reviews/B31-dsh-home-emptyDir-回执.md。
+# B33-W0-A 清障（2026-12-09）：两个镜像 tag 拉到发布口径 v31（原主容器 engine-bridge-test:b30-16ba833、
+#   initContainer engine-bridge:v23 均为脏 tag）；三处 hostPath 改为占位 __DSH_*_HOSTPATH__，
+#   由 deploy/k8s/dsh23/render-hostpaths.sh 渲染：不设环境变量时回落现网值（下方 3 行），
+#   换机用 DSH_RUNTIME_HOSTPATH / DSH_SHIM_HOSTPATH / DSH_B32PKG_HOSTPATH 覆盖。
+#   现网默认值（=渲染器默认，勿删）：
+#     DSH_RUNTIME_HOSTPATH=/home/raticat/b31-runtime/runtime/dsh
+#     DSH_SHIM_HOSTPATH=/home/raticat/dsh23-src/deploy/docker
+#     DSH_B32PKG_HOSTPATH=/home/raticat/b32-pkg
+#   hostPath type 保持 Directory 不变：新机缺目录仍会 ContainerCreating，这是刻意保留的显式失败
+#   （改 DirectoryOrCreate 会静默建空目录、运行到 profile 物化阶段才炸）。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -86,7 +96,7 @@ spec:
             secretKeyRef:
               key: INTERNAL_TOKEN
               name: dsh-tokens
-        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833
+        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v31
         imagePullPolicy: IfNotPresent
         name: engine-bridge
         ports:
@@ -143,7 +153,7 @@ spec:
           && mkdir -p /app-dsh-home/profiles/sdk && cp -f /sdk-src/package.json /sdk-src/cordis.yml
           /sdk-src/cordis.patch.yml /app-dsh-home/profiles/sdk/
           && chown -R 1000:1000 /app-dsh-home/profiles
-        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
+        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v31
         imagePullPolicy: IfNotPresent
         name: home-perm-seed
         resources: {}
@@ -168,7 +178,7 @@ spec:
       terminationGracePeriodSeconds: 30
       volumes:
       - hostPath:
-          path: /home/raticat/b31-runtime/runtime/dsh
+          path: __DSH_RUNTIME_HOSTPATH__
           type: Directory
         name: dsh-runtime
       - emptyDir:
@@ -178,7 +188,7 @@ spec:
           sizeLimit: 1Gi
         name: dsh-home
       - hostPath:
-          path: /home/raticat/dsh23-src/deploy/docker
+          path: __DSH_SHIM_HOSTPATH__
           type: Directory
         name: shim-script
       - configMap:
@@ -190,6 +200,6 @@ spec:
           name: dsh-sdk-profile
         name: sdk-src
       - hostPath:
-          path: /home/raticat/b32-pkg
+          path: __DSH_B32PKG_HOSTPATH__
           type: Directory
         name: b32-pkg
