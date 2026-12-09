@@ -7,9 +7,18 @@
 #   同步器在清单缺失时按"最新创建"自动发现，测试镜像若落发布仓库名下，会被误选为升级目标。
 # B32 多架构口径：
 #   - 基镜像 base-node 由 base job 以 buildx 构建 linux/amd64,linux/arm64 双臂（此前为仓外手工 amd64 单臂）。
-#   - platform-core / engine-bridge 构建双臂 linux/amd64,linux/arm64；
-#     dsh-runtime 暂只构 linux/amd64（R1 未批、运行时闭包为 x64 构建，arm64 未验，见回执限定节）。
-#   - 多架构在 amd64 runner 上经 QEMU 模拟 arm64；镜像一律走本流水线构建，不在测试机本地 build。
+#   - platform-core / engine-bridge 构建双臂 linux/amd64,linux/arm64，走 amd64 runner + QEMU 模拟 arm64。
+#   - 镜像一律走本流水线构建，不在测试机本地 build。
+# B33-R1 dsh-runtime 双臂口径（方案 B：原生 runner，不走 QEMU 多平台单 job）：
+#   - 运行时镜像 `npm install -g @deepseek-ai/dsh` 会按宿主架构取可选原生依赖（sharp / sherpa-onnx / koffi），
+#     QEMU 下 arm64 侧装包既慢又易在 postinstall 处失败，故拆两个原生 job。
+#   - amd64 → ubuntu-latest，arm64 → ubuntu-24.04-arm（GitHub 托管 arm64 runner，公共仓免费）；
+#     两者各按 digest 推送单平台镜像（push-by-digest，不打最终 tag，不留 -amd64/-arm64 残留 tag）。
+#   - runtime-index job 用 `docker buildx imagetools create` 把两个 digest 合成 manifest list，
+#     最终 tag 与既有口径不变（main → v<run_number>；dispatch 勾选 → <image>-test:b30-<sha7>）。
+#   - 校验纪律：只看 index 不够，必须拉 arm64 子清单 config 断言 architecture=arm64。
+#   - 回退：arm64 托管 runner 不可用时，把 matrix 里 arm64 的 runner 换回 ubuntu-latest 并恢复 QEMU 步骤；
+#     失败面与耗时估算见 docs/design/B33-R1-运行时镜像双臂.md。
 # 镜像：
 #   - base-node     ← deploy/docker/base-node.Dockerfile（context＝仓根）
 #   - platform-core ← deploy/docker/platform-core.Dockerfile（context＝仓根）
@@ -165,10 +174,6 @@ jobs:
           - image: engine-bridge
             dockerfile: deploy/docker/engine-bridge.Dockerfile
             platforms: linux/amd64,linux/arm64
-          - image: dsh-runtime
-            dockerfile: deploy/docker/dsh-runtime.Dockerfile
-            # R1 未批、运行时闭包为 x64 构建，arm64 未验；暂只构 amd64，不单臂构建 arm64。
-            platforms: linux/amd64
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -242,3 +247,220 @@ jobs:
           provenance: false
           sbom: false
           build-args: GIT_SHA=${{ github.sha }}
+  # B33-R1 · dsh-runtime 推送口径解析
+  # 三个下游 job（两个架构 job + 索引合成 job）共用同一份解析，避免口径分叉。
+  runtime-plan:
+    name: dsh-runtime 推送口径解析
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      push: ${{ steps.plan.outputs.push }}
+      repo: ${{ steps.plan.outputs.repo }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: 解析 dsh-runtime 推送目标（口径与 build 矩阵逐字一致）
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          IMAGE=dsh-runtime
+          SHA7="${GITHUB_SHA:0:7}"
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "repo=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "tag=v${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+            echo "本次 ref=${GITHUB_REF}：合成后推送发布仓库 ${IMAGE}:v${GITHUB_RUN_NUMBER}"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${{ inputs.push_test_image }}" = "true" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "repo=${IMAGE}-test" >> "$GITHUB_OUTPUT"
+            echo "tag=b30-${SHA7}" >> "$GITHUB_OUTPUT"
+            echo "手动触发且勾选推送测试镜像：合成后推送 ${IMAGE}-test:b30-${SHA7}"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+            echo "repo=${IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "tag=dev" >> "$GITHUB_OUTPUT"
+            echo "本次 ref=${GITHUB_REF}（event=${GITHUB_EVENT_NAME}）：仅构建核验，不推送 ACR"
+          fi
+
+  # B33-R1 · dsh-runtime 原生分架构构建
+  # 每台 runner 与目标平台同架构：npm 装包时可选原生依赖（sharp / sherpa-onnx / koffi）按宿主架构解析，
+  # 不经 QEMU；各架构按 digest 推送单平台镜像，最终 tag 由 runtime-index 合成。
+  runtime:
+    name: dsh-runtime-${{ matrix.arch }}
+    needs: runtime-plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: 校验 ACR 凭据齐备（缺失即明确报错退出）
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "${ACR_REGISTRY:-}" ] || missing="$missing ACR_REGISTRY"
+          [ -n "${ACR_USERNAME:-}" ] || missing="$missing ACR_USERNAME"
+          [ -n "${ACR_PASSWORD:-}" ] || missing="$missing ACR_PASSWORD"
+          if [ -n "$missing" ]; then
+            echo "::error::ACR 凭据缺失:$missing；请在仓库 Settings → Secrets and variables → Actions 中配置后重试"
+            exit 1
+          fi
+
+      - name: Setup buildx（原生架构，不装 QEMU）
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: 仅构建核验（不推送）
+        if: needs.runtime-plan.outputs.push != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/dsh-runtime.Dockerfile
+          platforms: ${{ matrix.platform }}
+          push: false
+          provenance: false
+          sbom: false
+          build-args: GIT_SHA=${{ github.sha }}
+
+      - name: 构建并按 digest 推送单平台镜像
+        id: build
+        if: needs.runtime-plan.outputs.push == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/dsh-runtime.Dockerfile
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ secrets.ACR_REGISTRY }}/${{ env.ACR_NAMESPACE }}/${{ needs.runtime-plan.outputs.repo }},push-by-digest=true,name-canonical=true,push=true
+          # 同 base/build job：ACR 个人版拒收 buildx 默认 attestation 空描述符，关掉 provenance/sbom。
+          provenance: false
+          sbom: false
+          build-args: GIT_SHA=${{ github.sha }}
+
+      - name: 记录 digest
+        if: needs.runtime-plan.outputs.push == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "${{ steps.build.outputs.digest }}" > "digest-${{ matrix.arch }}.txt"
+          cat "digest-${{ matrix.arch }}.txt"
+
+      - name: 上传 digest（供索引合成 job 使用）
+        if: needs.runtime-plan.outputs.push == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-digest-${{ matrix.arch }}
+          path: digest-${{ matrix.arch }}.txt
+          retention-days: 1
+          if-no-files-found: error
+
+  # B33-R1 · 双臂索引合成与自校验
+  runtime-index:
+    name: dsh-runtime 双臂索引合成
+    needs: [runtime-plan, runtime]
+    if: needs.runtime-plan.outputs.push == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: 下载两个架构的 digest
+        uses: actions/download-artifact@v4
+        with:
+          pattern: runtime-digest-*
+          path: digests
+
+      - name: Login to ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ secrets.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
+      - name: 合成 manifest list
+        shell: bash
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          REPO: ${{ needs.runtime-plan.outputs.repo }}
+          TAG: ${{ needs.runtime-plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          AMD="$(tr -d '[:space:]' < digests/runtime-digest-amd64/digest-amd64.txt)"
+          ARM="$(tr -d '[:space:]' < digests/runtime-digest-arm64/digest-arm64.txt)"
+          case "$AMD" in sha256:*) ;; *) echo "::error::amd64 digest 非法：$AMD"; exit 1 ;; esac
+          case "$ARM" in sha256:*) ;; *) echo "::error::arm64 digest 非法：$ARM"; exit 1 ;; esac
+          REF="${ACR_REGISTRY}/${ACR_NAMESPACE}/${REPO}:${TAG}"
+          echo "合成 ${REF}"
+          echo "  amd64 → ${ACR_REGISTRY}/${ACR_NAMESPACE}/${REPO}@${AMD}"
+          echo "  arm64 → ${ACR_REGISTRY}/${ACR_NAMESPACE}/${REPO}@${ARM}"
+          docker buildx imagetools create -t "${REF}" \
+            "${ACR_REGISTRY}/${ACR_NAMESPACE}/${REPO}@${AMD}" \
+            "${ACR_REGISTRY}/${ACR_NAMESPACE}/${REPO}@${ARM}"
+          echo "---- imagetools inspect ----"
+          docker buildx imagetools inspect "${REF}" | tee index.txt
+          echo "---- 索引双臂断言 ----"
+          grep -E 'Platform:[[:space:]]+linux/' index.txt
+          n="$(grep -cE 'Platform:[[:space:]]+linux/' index.txt || true)"
+          grep -qE 'Platform:[[:space:]]+linux/amd64' index.txt
+          grep -qE 'Platform:[[:space:]]+linux/arm64' index.txt
+          if [ "${n}" != "2" ]; then
+            echo "::error::索引内平台条目应为 2，实际 ${n}"; exit 1
+          fi
+          echo "索引双臂断言通过：linux/amd64 + linux/arm64"
+
+      - name: 校验索引双臂与 arm64 config（Distribution API，不依赖 docker image inspect）
+        # 为什么不用 docker image inspect：runner 的 docker 28 起默认 containerd image store，对多架构 tag
+        # 只会返回索引描述符（Os/Architecture 为空）。校验脚本直连 registry：manifests/<tag> → 索引，
+        # manifests/<child digest> → 子清单，blobs/<config digest> → config，断言 os=linux / architecture。
+        shell: bash
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          REPO: ${{ needs.runtime-plan.outputs.repo }}
+          TAG: ${{ needs.runtime-plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          echo "arm64 分架构构建产出 digest：$(tr -d '[:space:]' < digests/runtime-digest-arm64/digest-arm64.txt)"
+          python3 scripts/ci/verify-manifest-arch.py \
+            --registry "${ACR_REGISTRY}" \
+            --repository "${ACR_NAMESPACE}/${REPO}" \
+            --ref "${TAG}" \
+            --expect linux/amd64 \
+            --expect linux/arm64 \
+            --require-arch amd64 \
+            --require-arch arm64 \
+            --print
+
+      - name: 输出最终索引摘要
+        shell: bash
+        env:
+          ACR_REGISTRY: ${{ secrets.ACR_REGISTRY }}
+          REPO: ${{ needs.runtime-plan.outputs.repo }}
+          TAG: ${{ needs.runtime-plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          REF="${ACR_REGISTRY}/${ACR_NAMESPACE}/${REPO}:${TAG}"
+          echo "最终镜像：${REF}"
+          docker buildx imagetools inspect "${REF}" | head -40
