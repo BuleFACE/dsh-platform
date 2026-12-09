@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-09T21:55+08:00",
+  "updated_at": "2026-12-09T22:20+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "5e2e530",
+  "base_sha_now": "179f1a1a",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -80,10 +80,11 @@
   "open_decisions": [
     { "id": "D1", "topic": "立项书范围是否批准", "owner": "用户", "impact": "未批准不开 W1", "baseline": "按本稿范围执行" },
     { "id": "D2", "topic": "legacy 通道：守卫 or 下线", "owner": "用户", "impact": "I10 方案", "baseline": "守卫（可逆）" },
-    { "id": "D3", "topic": "命令面 flag 灰度名单", "owner": "用户", "impact": "I08 验收", "baseline": "先只开内部令牌调用方" },
+    { "id": "D3", "topic": "命令面 flag 灰度名单", "owner": "用户", "impact": "I08 验收", "baseline": "先只开内部令牌调用方", "status": "已裁决（2026-12-09）", "decision": "flag 名 DSH_COMMAND_BUS；取值仅 off|on、默认 off；非法值拒绝启动（fail-closed，不静默降级）；灰度按 orgId+sessionId 白名单（环境变量列表，不引配置中心），首期只开测试 org、生产默认 off；legacy 只新增不替换，下线/守卫归 I10" },
     { "id": "D4", "topic": "Room Sense 首期范围", "owner": "用户", "impact": "I18 范围", "baseline": "1 房间 1 智能体" }
   ],
   "doc_debt": [
+    "C08 勘误（2026-12-09）：I05 资源脚本 TTL 实现单位双错已由 I07 修正，契约 §2.3 已记勘误说明（不升 schemaVersion）；历史回执/台账中的旧提法保留原样",
     "B33-C02 会话分叉转 B34，尚未登记到候选表",
     "B33-C06 组织生命周期 REST 转 B34，尚未登记",
     "I13 容量模型需要真机压测数据回填"
