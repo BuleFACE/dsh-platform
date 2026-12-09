@@ -8,7 +8,7 @@
   "base_sha": "b2b377e0",
   "pr_target": "batch/33",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 22,
+  "total_issues": 23,
   "status_legend": {
     "pending": "未开始",
     "in_progress": "进行中",
@@ -17,7 +17,7 @@
     "blocked": "阻塞"
   },
   "waves": {
-    "0": { "id": "W0", "theme": "清障与口径", "members": ["I01", "I02", "I03", "I04", "W0-A"], "status": "in_progress", "note": "4 条并行，文件互斥：docs / engine-bridge / platform-core / deploy；另有追加项 W0-A（ARM64 清障，进行中；I01–I04 仍未派）" },
+    "0": { "id": "W0", "theme": "清障与口径", "members": ["I01", "I02", "I03", "I04", "W0-A", "W0-B"], "status": "in_progress", "note": "4 条并行，文件互斥：docs / engine-bridge / platform-core / deploy；另有追加项 W0-A（ARM64 清障，进行中）与 W0-B（R1 dsh-runtime 双臂镜像，进行中；I01–I04 仍未派）" },
     "1": { "id": "W1", "theme": "命令面骨架", "members": ["I05", "I06", "I07", "I08", "I09", "I10"], "status": "pending", "note": "I05 定契约后 I06→I07→I08 串行；I09→I10 串行且都在 engine-bridge" },
     "2": { "id": "W2", "theme": "真机打通", "members": ["I11", "I12", "I13"], "status": "pending", "note": "I11 首跳全链，I12/I13 依赖 I11" },
     "3": { "id": "W3", "theme": "Room Sense", "members": ["I14", "I15", "I16", "I17"], "status": "pending", "note": "I14 与 I15/I16 可并行；I17 依赖 I15/I16" },
@@ -66,7 +66,8 @@
     { "id": "B33-I18", "title": "Matrix 房间端到端联调", "wave": 4, "depends_on": ["B33-I12", "B33-I13", "B33-I14", "B33-I17"], "files": ["docs/reviews/B33-I18-回执.md"], "criteria": "一房间一智能体：旁听→触发→回帖全链；连续两条消息不重复插话；审计可见", "verify_cmd": "房间消息记录 + 命令状态 + 会话事件三段取证", "evidence_tier": "A", "on_fail": "不通则回 W3 对应 issue，不带病封板", "status": "pending", "notes": "D4 范围待用户确认（默认 1 房间 1 智能体）" },
     { "id": "B33-I19", "title": "05 脚本后六步端到端", "wave": 4, "depends_on": ["B33-I11"], "files": ["docs/reviews/B33-I19-回执.md"], "criteria": "turn / close / 回放 / resume / 列表 / 删除 六步全绿", "verify_cmd": "05-trial-full-cycle.sh 后六步输出全绿并留证", "evidence_tier": "A", "on_fail": "失败步骤单独登记，不写已完成", "status": "pending", "notes": "KNOWN-ISSUES 第 3 条；B32 遗留" },
     { "id": "B33-I20", "title": "回执与台账收口", "wave": 4, "depends_on": ["B33-I18", "B33-I19"], "files": ["docs/reviews/", "docs/issues/B33.json", "docs/issues/B33.md"], "criteria": "全部回执入仓；手册与 KNOWN-ISSUES 同步；B33.json 状态与实际一致；deploy/ 无新增 PVC/PV", "verify_cmd": "grep -r 'PersistentVolumeClaim' deploy/ 为空；json 与回执对账", "evidence_tier": "C", "on_fail": "有任何未验证项写明，不抹平", "status": "pending", "notes": "" },
-    { "id": "B33-I21", "title": "封板发布", "wave": 4, "depends_on": ["B33-I20"], "files": ["deploy/releases/latest.yaml"], "criteria": "tag batch-33；镜像构建全绿；清单切版；测试机部署；真机核验；回执", "verify_cmd": "tag 存在；Actions run 绿；rollout status success；/v1/sessions 200", "evidence_tier": "A", "on_fail": "任一步失败回退上一 tag", "status": "pending", "notes": "沿用 B32 的 merge commit + tag + 清单流程" }
+    { "id": "B33-I21", "title": "封板发布", "wave": 4, "depends_on": ["B33-I20"], "files": ["deploy/releases/latest.yaml"], "criteria": "tag batch-33；镜像构建全绿；清单切版；测试机部署；真机核验；回执", "verify_cmd": "tag 存在；Actions run 绿；rollout status success；/v1/sessions 200", "evidence_tier": "A", "on_fail": "任一步失败回退上一 tag", "status": "pending", "notes": "沿用 B32 的 merge commit + tag + 清单流程" },
+    {"id": "B33-W0-B", "title": "ARM64 运行时镜像双臂（R1，追加项）", "wave": 0, "depends_on": ["B33-W0-A"], "files": [".github/workflows/build.yml", "scripts/ci/verify-manifest-arch.py", "docs/design/B33-R1-运行时镜像双臂.md", "docs/reviews/B33-R1-回执.md"], "criteria": "dsh-runtime 由 platforms=linux/amd64 单臂改为原生分架构两 job（amd64→ubuntu-latest、arm64→ubuntu-24.04-arm，不装 QEMU），各按 push-by-digest 推单平台镜像；runtime-index 用 docker buildx imagetools create 合成 manifest list，最终 tag 口径不变（main→v<run_number>、dispatch 勾选→<image>-test:b30-<sha7>）；索引内 Platform: linux/amd64 与 linux/arm64 各一条共两条；再直连 Distribution API 拉 arm64 子清单 config（manifests/<tag> → manifests/<arm64 digest> → blobs/<config digest>）断言 os=linux、architecture=arm64；不改 dsh-runtime.Dockerfile 安装逻辑、不动 deploy/releases/latest.yaml、不动 ns dsh23 运行态", "verify_cmd": "workflow_dispatch（ref=issue 分支，勾 push_test_image）→ run #43/48251429915 绿；scripts/ci/verify-manifest-arch.py 输出 index platforms=['linux/amd64','linux/arm64'] 且 arm64 config os=linux architecture=arm64（rc=0）；git diff 只命中 build.yml、校验脚本与本条文档", "evidence_tier": "B", "on_fail": "arm64 托管 runner 不可用则回退 QEMU（matrix runner 换 ubuntu-latest + 补 setup-qemu）；ACR 拒 push-by-digest 则改推 <tag>-amd64/-arm64 临时 tag 后合成；依赖装不上属依赖变更，R1 未批只登记不改 Dockerfile", "status": "completed", "status_note": "镜像侧完成；ARM64 真机未拉未跑、release tag 待 main 构建、消费侧仅设计", "notes": "run #43 产出 dsh-runtime-test:b30-3b4f699（index digest sha256:dd055b5f…c2922ef34674），amd64 2m27s / arm64 2m32s / 索引 35s。踩坑两条已固化：docker 28 containerd image store 下 docker image inspect 对多架构 tag 只给索引描述符（Architecture 为空），ACR /v2/ 不吃 Basic 须走 Bearer 质询换 token。消费侧（engine-bridge initContainer 从镜像 copy 到 emptyDir / 或 sidecar）只出设计不出实现，见 docs/design/B33-R1-运行时镜像双臂.md §五，另开 issue 落地；现网 engine-bridge 仍挂 hostPath /home/raticat/b31-runtime/runtime/dsh，镜像产出不会自动生效"}
   ],
   "open_decisions": [
     { "id": "D1", "topic": "立项书范围是否批准", "owner": "用户", "impact": "未批准不开 W1", "baseline": "按本稿范围执行" },
