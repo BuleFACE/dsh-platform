@@ -18,6 +18,12 @@ import {
   type CommandsRuntimeDeps,
 } from './commands.module.js';
 import { parseCommandBusConfig } from './config.js';
+import type { PrincipalTokenProvider } from './principal.js';
+
+/** 测试默认令牌提供者：固定 `k`（与旧 `DSH__FACADE__APIKEY=k` 口径对齐）。 */
+function testPrincipalProvider(): PrincipalTokenProvider {
+  return { getApiKey: () => 'k' };
+}
 
 class FakeConnection implements CommandsConnection {
   published: { subject: string; msgID: string | undefined; payload: string }[] = [];
@@ -64,6 +70,7 @@ function harness(
       connects += 1;
       return connection;
     },
+    principalProvider: testPrincipalProvider(),
     ...deps,
   });
   return { runtime, connects: () => connects };
@@ -148,7 +155,7 @@ describe('CommandsRuntime：装配形状', () => {
 
   it('连接失败时 turns 请求回 503，而不是进程崩掉', async () => {
     const { runtime } = harness(
-      { DSH_COMMAND_BUS: 'on', DSH__FACADE__APIKEY: 'k' },
+      { DSH_COMMAND_BUS: 'on' },
       {
         connectNats: async () => {
           throw new Error('nats down');
@@ -187,15 +194,34 @@ describe('CommandsHttpMiddleware', () => {
     ]);
   });
 
-  it('off 未命中白名单的 turns 路径 → next()（交回既有通道）', async () => {
+  it('off 未命中白名单：已授权 → 404 DISABLED（不 next）；无令牌 → 401', async () => {
     const { runtime } = harness({ DSH_COMMAND_BUS: 'off', DSH_COMMAND_BUS_ALLOWLIST: 'org-a:s-1' });
     const middleware = new CommandsHttpMiddleware(runtime);
-    let nexted = false;
-    middleware.use(fakeRequest('/v1/sessions/s-9/turns'), fakeResponse(), () => {
-      nexted = true;
+
+    // 有令牌、非白名单 → 404，门面接管（不再交回 legacy）
+    const res404 = fakeResponse();
+    const req404 = fakeRequest('/v1/sessions/s-9/turns');
+    req404.headers = { authorization: 'Bearer k' };
+    let nexted404 = false;
+    middleware.use(req404, res404, () => {
+      nexted404 = true;
     });
     await settle();
-    expect(nexted).toBe(true);
+    expect(nexted404).toBe(false);
+    expect(res404.statusCode).toBe(404);
+    expect(JSON.parse(res404.body).error.code).toBe('COMMAND_BUS_DISABLED');
+
+    // 无令牌 → 401（先鉴权，不泄露 flag 状态）
+    const res401 = fakeResponse();
+    const req401 = fakeRequest('/v1/sessions/s-9/turns');
+    req401.headers = {};
+    let nexted401 = false;
+    middleware.use(req401, res401, () => {
+      nexted401 = true;
+    });
+    await settle();
+    expect(nexted401).toBe(false);
+    expect(res401.statusCode).toBe(401);
   });
 
   it('模块可加载：CommandsModule 是类，providers 含中间件，声明了 configure', () => {

@@ -118,11 +118,6 @@ describe('配置装配与回落链', () => {
     expect(cfg2.natsUrl).toBe('nats://butler:4222');
   });
 
-  it('apiKey 取自 DSH__FACADE__APIKEY，去空白', () => {
-    const cfg = parseCommandBusConfig({ DSH__FACADE__APIKEY: '  secret-key  ' });
-    expect(cfg.apiKey).toBe('secret-key');
-  });
-
   it('非法 flag 在装配期即抛错', () => {
     expect(() => parseCommandBusConfig({ DSH_COMMAND_BUS: 'maybe' })).toThrow(/DSH_COMMAND_BUS 非法值/);
   });

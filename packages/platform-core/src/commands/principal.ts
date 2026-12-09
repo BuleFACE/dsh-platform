@@ -3,7 +3,7 @@
  *
  * 组织要求（启动提示词 §二②）：
  * - 现状是静态 Bearer 令牌 → 固定形态 principal（`{ id, kind, scopes }`）；
- * - 将来换成 JWT 验签时只换本文件内部实现，handler 一行不改；
+ * - 将来换成 JWT 验签时只换本文件内的 token 提供者，handler 一行不改；
  * - **token 比对 / `authorization` 头处理只出现在本文件**；handler 里出现一次 token 比对即不合格。
  *
  * 主体不采信请求体里的 user 字段：id 由服务端从已校验的密钥派生（SHA-256 短标识，不落明文 key）。
@@ -24,6 +24,31 @@ export type PrincipalAuthResult =
 
 /** 命令面写 scope（8 词定稿之一；与既有 facade 写会话产物口径一致）。 */
 export const COMMAND_WRITE_SCOPE = 'session:write';
+
+/**
+ * 命令面静态密钥的环境变量名——**全仓唯一出现处：本提供者**。
+ * handler / controller / module 不得引用该字面量；换令牌来源只换下面的提供者接缝。
+ *
+ * 临时口径（契约 §7.1）：当前与门面共用 `DSH__FACADE__APIKEY`、吊销半径相同；
+ * **生产前必须拆独立令牌**；本单不新增配置键。
+ */
+const FACADE_APIKEY_ENV = 'DSH__FACADE__APIKEY';
+
+/**
+ * 令牌提供者接缝：产出本次比对所用的期望密钥。
+ * 现状读环境变量；将来接 JWT 验签 / 密钥服务时，只换实现，解析端口与 handler 不变。
+ */
+export interface PrincipalTokenProvider {
+  /** 当前配置的静态密钥；空串 = 未配置（fail-closed，一律 401）。 */
+  getApiKey(): string;
+}
+
+/** 默认提供者：读进程环境里与门面共用的临时密钥（见 `FACADE_APIKEY_ENV` 口径说明）。 */
+export function envPrincipalTokenProvider(): PrincipalTokenProvider {
+  return {
+    getApiKey: () => (process.env[FACADE_APIKEY_ENV] ?? '').trim(),
+  };
+}
 
 /**
  * 解析 `Authorization: Bearer <key>`：scheme 大小写不敏感、必须恰好两段、token 不二次 trim。
@@ -48,23 +73,20 @@ function safeKeyEqual(provided: string | undefined, expected: string): boolean {
   return timingSafeEqual(a, b);
 }
 
-export interface PrincipalResolverOptions {
-  /** 现状静态密钥（空串 = 未配置 → 一律 401）。 */
-  apiKey: string;
-}
-
 /**
  * 从请求头解析 principal。缺头 / 格式错 / 值错 / 密钥未配置统一 401，不区分原因（避免枚举凭据）。
+ * 期望密钥由注入的 `PrincipalTokenProvider` 提供；本函数不接触环境变量名。
  */
 export function resolveCommandPrincipal(
   headers: Record<string, string | undefined>,
-  options: PrincipalResolverOptions,
+  provider: PrincipalTokenProvider,
 ): PrincipalAuthResult {
+  const expected = provider.getApiKey();
   const provided = parseBearer(headers.authorization);
-  if (options.apiKey === '' || !safeKeyEqual(provided, options.apiKey)) {
+  if (expected === '' || !safeKeyEqual(provided, expected)) {
     return { ok: false, status: 401, code: 'UNAUTHORIZED', message: '缺少有效凭据' };
   }
-  const digest = createHash('sha256').update(options.apiKey).digest('hex').slice(0, 12);
+  const digest = createHash('sha256').update(expected).digest('hex').slice(0, 12);
   return {
     ok: true,
     principal: { id: `key:${digest}`, kind: 'service', scopes: [COMMAND_WRITE_SCOPE] },

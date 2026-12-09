@@ -7,11 +7,12 @@
  * **不做**：不直连 engine-bridge、不内嵌业务逻辑、不订阅结果主题、不判幂等、不维护状态机。
  *
  * 鉴权（§二②）：只调注入的 `resolvePrincipal`；本文件不出现 token 比对 / `authorization` 头解析。
+ * 鉴权顺序（2026-12-09 裁决）：**先鉴权、后判 flag**——未授权一律 401，不泄露任何 flag 状态；
+ * 已授权且 flag off、(orgId, sessionId) 未命中白名单 → 404 `COMMAND_BUS_DISABLED`。
  *
  * 路由现状锚点（G-3 F1/F3）：
  * - `POST /v1/sessions` 现状 404，本单**不造**该路由；真实建会话入口是 `POST /internal/sessions`；
- * - 查询数据源只能是 `dsh_command_state`，不读会话台账；
- * - flag off 且未命中白名单：本控制器 `handled:false`，请求交回既有通道（行为与今天逐字节一致）。
+ * - 查询数据源只能是 `dsh_command_state`，不读会话台账。
  */
 
 import { Buffer } from 'node:buffer';
@@ -27,6 +28,7 @@ import {
 import {
   resolveCommandPrincipal,
   type PrincipalAuthResult,
+  type PrincipalTokenProvider,
 } from './principal.js';
 import {
   toCommandView,
@@ -61,6 +63,14 @@ export type CommandsControllerResult =
   | { handled: true; response: CommandsHttpResponse }
   | { handled: false };
 
+/** orgId 头/体冲突审计条目（结构化日志，契约 §7.1；冲突以头为准）。 */
+export interface CommandsOrgIdConflictAudit {
+  event: 'commands.org_id_conflict';
+  headerOrgId: string;
+  bodyOrgId: string;
+  sessionId: string;
+}
+
 export interface CommandsControllerOptions {
   config: CommandBusConfig;
   /** principal 解析端口（生产包 `resolveCommandPrincipal`；测试注入替身）。 */
@@ -70,6 +80,8 @@ export interface CommandsControllerOptions {
   now?: () => Date;
   newCommandId?: () => string;
   maxBodyBytes?: number;
+  /** 审计落口（默认不记录；模块装配接结构化日志）。 */
+  audit?: (entry: CommandsOrgIdConflictAudit) => void;
 }
 
 function jsonResponse(status: number, payload: unknown): CommandsHttpResponse {
@@ -135,23 +147,28 @@ export class CommandsController {
     request: CommandsHttpRequest,
     sessionId: string,
   ): Promise<CommandsControllerResult> {
-    const { config, resolvePrincipal, publisher } = this.options;
+    const { config, resolvePrincipal, publisher, audit } = this.options;
 
-    // body 先解析出 orgId（白名单判定维度之一）；解析失败不影响"未命中白名单 → 放行回旧通道"。
+    // body 先解析出 orgId（白名单判定维度之一）；解析失败不影响后续判定。
     const parsedBody = this.parseBody(request.body);
     const bodyRecord = parsedBody.ok && isPlainRecord(parsedBody.value) ? parsedBody.value : {};
-    const headerOrgId = request.headers['x-org-id'];
-    const orgId =
-      (typeof headerOrgId === 'string' && headerOrgId !== '' ? headerOrgId : asString(bodyRecord.orgId)) ?? '';
-
-    if (!busActive(config, orgId, sessionId)) {
-      // off 且未命中白名单：门面不接管，交回既有通道（legacy 一行不动）。
-      return { handled: false };
+    const headerOrgId = asString(request.headers['x-org-id']) ?? '';
+    const bodyOrgId = asString(bodyRecord.orgId) ?? '';
+    // 头优先取值；头/体不一致时以头为准，并落一条结构化审计（契约 §7.1）。
+    const orgId = headerOrgId !== '' ? headerOrgId : bodyOrgId;
+    if (headerOrgId !== '' && bodyOrgId !== '' && headerOrgId !== bodyOrgId) {
+      audit?.({ event: 'commands.org_id_conflict', headerOrgId, bodyOrgId, sessionId });
     }
 
+    // 鉴权先于 flag 判定：未授权一律 401，不泄露任何 flag / 白名单状态。
     const auth: PrincipalAuthResult = resolvePrincipal(request.headers);
     if (!auth.ok) {
       return { handled: true, response: commandsError(auth.status, auth.code, auth.message) };
+    }
+
+    // 已授权但 off 且 (orgId, sessionId) 未命中白名单 → 404 DISABLED。
+    if (!busActive(config, orgId, sessionId)) {
+      return { handled: true, response: commandsError(404, 'COMMAND_BUS_DISABLED', '命令面未启用') };
     }
 
     if (!SESSION_ID_PATTERN.test(sessionId)) {
@@ -228,17 +245,18 @@ export class CommandsController {
   ): Promise<CommandsControllerResult> {
     const { config, resolvePrincipal, store } = this.options;
 
-    // 契约 §7.1：off 下查询端点 404（未启用）；白名单只灰度 turns 路由，查询不带 org/sid 维度。
+    // 鉴权先于 flag 判定：未授权一律 401，不泄露 flag 状态。
+    const auth: PrincipalAuthResult = resolvePrincipal(request.headers);
+    if (!auth.ok) {
+      return { handled: true, response: commandsError(auth.status, auth.code, auth.message) };
+    }
+
+    // 契约 §7.1：已授权但 off → 查询端点 404（未启用）；白名单只灰度 turns 路由，查询不带 org/sid 维度。
     if (config.flag !== 'on') {
       return {
         handled: true,
         response: commandsError(404, 'COMMAND_BUS_DISABLED', '命令面未启用'),
       };
-    }
-
-    const auth: PrincipalAuthResult = resolvePrincipal(request.headers);
-    if (!auth.ok) {
-      return { handled: true, response: commandsError(auth.status, auth.code, auth.message) };
     }
 
     if (!COMMAND_ID_PATTERN.test(commandId)) {
@@ -344,9 +362,9 @@ export function createCommandsNodeHandler(
   };
 }
 
-/** 生产装配用：把静态密钥 principal 解析包成控制器端口。 */
-export function commandPrincipalResolver(apiKey: string): (
+/** 生产装配用：把令牌提供者 principal 解析包成控制器端口。 */
+export function commandPrincipalResolver(provider: PrincipalTokenProvider): (
   headers: Record<string, string | undefined>,
 ) => PrincipalAuthResult {
-  return (headers) => resolveCommandPrincipal(headers, { apiKey });
+  return (headers) => resolveCommandPrincipal(headers, provider);
 }

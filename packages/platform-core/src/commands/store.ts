@@ -51,7 +51,11 @@ export interface CommandPublisher {
   ): Promise<{ seq: number; duplicate?: boolean }>;
 }
 
-/** `GET /v1/commands/{id}` 返回视图（只透出状态机字段，不回显信封原文）。 */
+/**
+ * `GET /v1/commands/{id}` 对外视图（只透出状态机字段，不回显信封原文）。
+ * `retryable` 是 KV 记录内部字段（软/硬失败区分），**不透出到对外视图**：
+ * 幂等已由 commandId 兜住，透出会诱导调用方拿同一 id 乱重投（契约 §6 / §7.1）。
+ */
 export interface CommandStateView {
   commandId: string;
   status: CommandStateStatus;
@@ -60,10 +64,9 @@ export interface CommandStateView {
   endedAt: string | null;
   resultRef: CommandResultRef | null;
   error: CommandError | null;
-  retryable: boolean;
 }
 
-/** KV 记录 → REST 视图；字段一一对应，不补造、不推断事件序号。 */
+/** KV 记录 → REST 视图；字段一一对应，不补造、不推断事件序号；内部 `retryable` 不外透。 */
 export function toCommandView(commandId: string, record: CommandStateRecord): CommandStateView {
   return {
     commandId,
@@ -73,7 +76,6 @@ export function toCommandView(commandId: string, record: CommandStateRecord): Co
     endedAt: record.endedAt,
     resultRef: record.resultRef,
     error: record.error,
-    retryable: record.retryable,
   };
 }
 

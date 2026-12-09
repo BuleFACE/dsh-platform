@@ -12,15 +12,32 @@
  * 不是 invalid——读侧按显式降级处理，不补造、不抛未捕获错误。
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 /** 冻结 schema 的仓内相对路径（唯一真相文件）。 */
 export const COMMAND_SCHEMA_PATH = 'docs/design/schemas/b33-command-envelope.v1.json';
 
-function repoRoot(): string {
-  // src: <root>/packages/platform-core/src/commands；dist: <root>/packages/platform-core/dist/commands；上溯四级即仓根。
+/** 旧口径：src/dist 源码树布局下，上溯四级即仓根。 */
+function legacyRepoRoot(): string {
   return resolve(dirname(__filename), '..', '..', '..', '..');
+}
+
+/**
+ * 定位 schema 文件：从产物所在目录逐级上溯，找首个含 `docs/design/schemas/` 标记的祖先目录。
+ * 同时覆盖源码树布局（`<root>/packages/platform-core/dist/commands`）与镜像扁平布局
+ * （`/app/dist/commands`，schema 由 Dockerfile 拷到 `/app/docs/design/schemas/`）；找不到再回退旧四级上溯。
+ */
+function resolveSchemaPath(): string {
+  let cursor = dirname(__filename);
+  for (;;) {
+    const candidate = resolve(cursor, COMMAND_SCHEMA_PATH);
+    if (existsSync(candidate)) return candidate;
+    const parent = resolve(cursor, '..');
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return resolve(legacyRepoRoot(), COMMAND_SCHEMA_PATH);
 }
 
 let cachedSchema: Record<string, unknown> | null = null;
@@ -28,7 +45,7 @@ let cachedSchema: Record<string, unknown> | null = null;
 /** 读取并缓存冻结 schema JSON（运行期读文件，不内联字段表）。 */
 export function loadCommandSchema(): Record<string, unknown> {
   if (cachedSchema === null) {
-    cachedSchema = JSON.parse(readFileSync(resolve(repoRoot(), COMMAND_SCHEMA_PATH), 'utf8')) as Record<string, unknown>;
+    cachedSchema = JSON.parse(readFileSync(resolveSchemaPath(), 'utf8')) as Record<string, unknown>;
   }
   return cachedSchema;
 }
