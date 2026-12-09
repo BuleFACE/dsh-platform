@@ -1,0 +1,15 @@
+{
+  "gate": "G-3",
+  "baseUrl": "http://10.43.16.68:3100",
+  "probeSessionId": "s-b33g3probe",
+  "capturedAt": "2026-12-09T17:13:46+08:00",
+  "codes": [
+    "01-POST-chat-completions=201",
+    "02-POST-v1-sessions=404",
+    "03-POST-internal-sessions=201",
+    "04-GET-agui-snapshot=200",
+    "05-GET-agui-events=200",
+    "06-GET-agui-stream=200(sse-hold)"
+  ],
+  "curlFailures": 0
+}

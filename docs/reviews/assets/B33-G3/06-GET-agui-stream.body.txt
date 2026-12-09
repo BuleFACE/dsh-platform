@@ -1,0 +1,3 @@
+id: 0
+data: {"type":"STATE_SNAPSHOT","timestamp":1796807611902,"snapshot":{"runStatus":"idle","pendingInterrupts":[],"subagents":[],"artifacts":[],"capabilities":{"agui":true,"streaming":true,"toolCalls":false,"thinkingEvents":false,"resume":false}}}
+
