@@ -14,7 +14,6 @@
 export const COMMAND_BUS_FLAG_ENV = 'DSH_COMMAND_BUS';
 export const COMMAND_BUS_ALLOWLIST_ENV = 'DSH_COMMAND_BUS_ALLOWLIST';
 export const COMMAND_BUS_NATS_URL_ENV = 'DSH__COMMANDS__NATS__URL';
-export const COMMAND_FACADE_APIKEY_ENV = 'DSH__FACADE__APIKEY';
 
 /** flag 闭集（契约 §7.1：仅 off|on）。 */
 export type CommandBusFlag = 'off' | 'on';
@@ -30,8 +29,6 @@ export interface CommandBusConfig {
   whitelist: readonly CommandBusWhitelistEntry[];
   /** NATS 连接串（回落链见 `COMMAND_BUS_NATS_FALLBACKS`）。 */
   natsUrl: string;
-  /** 静态 Bearer 令牌（现状门面密钥；空串 = 未配置，鉴权 fail-closed）。 */
-  apiKey: string;
   /** 结果状态桶名（契约 §2.1 `dsh_command_state`）。 */
   stateKvName: string;
   /** 命令流名（契约 §2.1 `DSH_COMMANDS`）；门面只 publish，不建流（建流归 I11）。 */
@@ -141,7 +138,6 @@ export function parseCommandBusConfig(
     flag,
     whitelist,
     natsUrl,
-    apiKey: (env[COMMAND_FACADE_APIKEY_ENV] ?? '').trim(),
     stateKvName: DEFAULT_STATE_KV_NAME,
     streamName: DEFAULT_STREAM_NAME,
     defaultDeadlineMs: DEFAULT_DEADLINE_MS,

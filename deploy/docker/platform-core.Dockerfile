@@ -20,6 +20,10 @@ ENV GIT_SHA=$GIT_SHA
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
 COPY --chown=node:node deploy/docker/ensure-nats-stream.mjs ./ensure-nats-stream.mjs
+# B33-I08-r2：运行期信封校验器需读冻结 schema（契约 §7.1.2 / I11 必过项）。
+# 镜像内路径与 schema-validator.ts 的逐级上溯查找对齐：/app/docs/design/schemas/；
+# 运行期读不到 schema 即线上 500，不许以「构建时应该带了」结案。
+COPY --chown=node:node docs/design/schemas ./docs/design/schemas
 # 配置目录＝仓库根 config/ 中**仅 yaml 骨架**（base+local overlay；loader 默认按仓库层级解析，容器内层级不同，故显式 DSH_CONFIG_DIR）
 # 安全修复(23批)：config/*.env 侧车文件含本地真实凭据（untracked），严禁进镜像 → 只拷 yaml，值全走 env/Secret
 COPY --chown=node:node config/base.yaml config/local.yaml /app-config/

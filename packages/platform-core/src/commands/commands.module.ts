@@ -33,7 +33,12 @@ import {
   CommandsController,
   commandPrincipalResolver,
   createCommandsNodeHandler,
+  type CommandsOrgIdConflictAudit,
 } from './commands.controller.js';
+import {
+  envPrincipalTokenProvider,
+  type PrincipalTokenProvider,
+} from './principal.js';
 import {
   JetStreamCommandPublisher,
   NatsCommandStateStore,
@@ -80,6 +85,10 @@ export interface CommandsRuntimeStatus {
 export interface CommandsRuntimeDeps {
   connectNats?: (url: string, timeoutMs: number) => Promise<CommandsConnection>;
   logger?: CommandsLogger;
+  /** 令牌提供者接缝（缺省读环境变量；测试注入静态替身）。 */
+  principalProvider?: PrincipalTokenProvider;
+  /** 审计落口（缺省丢弃；结构化条目由控制器构造）。 */
+  audit?: (entry: CommandsOrgIdConflictAudit) => void;
 }
 
 class CommandsNotReadyError extends Error {
@@ -108,6 +117,7 @@ export class CommandsRuntime implements OnModuleDestroy {
   constructor(config: CommandBusConfig, deps: CommandsRuntimeDeps = {}) {
     this.config = config;
     this.deps = deps;
+    const principalProvider = deps.principalProvider ?? envPrincipalTokenProvider();
     this.log = deps.logger ?? {
       log: (message) => void Logger.log(message, 'CommandsModule'),
       warn: (message) => void Logger.warn(message, 'CommandsModule'),
@@ -137,9 +147,10 @@ export class CommandsRuntime implements OnModuleDestroy {
 
     this.controller = new CommandsController({
       config,
-      resolvePrincipal: commandPrincipalResolver(config.apiKey),
+      resolvePrincipal: commandPrincipalResolver(principalProvider),
       publisher: lazyPublisher,
       store: lazyStore,
+      audit: deps.audit ?? ((entry) => this.log.warn(JSON.stringify(entry))),
     });
   }
 
