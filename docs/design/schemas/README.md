@@ -8,6 +8,7 @@
 | `samples/envelope-valid.json` | 合法：外层齐全且带 `payload.dsh`（可 seam 回放） |
 | `samples/envelope-degraded.json` | 合法但缺 `payload.dsh`：按 BD36 **显式降级**为「不可 seam 回放」 |
 | `samples/envelope-invalid.json` | 应拒：`verb` 不在闭集、缺 `issuedAt`、顶层多字段、`payload.dsh.seq` 为负、`type` 与 `verb` 不一致 |
+| `samples/command-turn.json` / `command-close.json` / `command-resume.json` | B33-I05 命令 verb 样例（turn / close / resume）：合法且带 `payload.dsh`；`cancel` 样例留待 I06 按需要补 |
 
 ## 一条命令跑完三条样例
 

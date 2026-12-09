@@ -1,0 +1,22 @@
+{
+  "commandId": "01JC4Z9K3M8Q2V7T5R1W6X0Y4D",
+  "sessionId": "s-8f2c1a",
+  "verb": "close",
+  "domain": "business",
+  "type": "command.close",
+  "issuedAt": "2026-12-09T12:02:00.000Z",
+  "deadlineMs": 30000,
+  "producer": "platform-core",
+  "caller": { "kind": "rest", "id": "token:c7", "scopes": ["session:write"] },
+  "traceId": "b7c1e0d4",
+  "schemaVersion": "1.0",
+  "payload": {
+    "dsh": {
+      "seq": 1,
+      "time": "2026-12-09T12:02:00.080Z",
+      "data": { "turnId": "t-1", "event": "session.close" },
+      "turn_end": true,
+      "turnId": "t-1"
+    }
+  }
+}
