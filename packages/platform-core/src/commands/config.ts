@@ -41,6 +41,11 @@ export const DEFAULT_STATE_KV_NAME = 'dsh_command_state';
 export const DEFAULT_STREAM_NAME = 'DSH_COMMANDS';
 export const DEFAULT_DEADLINE_MS = 120_000;
 
+/** 命令在途 TTL 的 header 名（契约 §2.3：per-msg TTL，发布侧携带，不散落字面量）。 */
+export const COMMAND_MSG_TTL_HEADER = 'Nats-TTL';
+/** 命令在途 TTL 取值：5 分钟未被消费即作废，防止堆积后的过期命令被补跑。 */
+export const COMMAND_MSG_TTL_VALUE = '300s';
+
 /** NATS 地址回落链（与 events/butler/c7 现役注入名对齐，避免只看一个新键悄悄回落本机）。 */
 export const COMMAND_BUS_NATS_FALLBACKS = [
   'DSH__COMMANDS__NATS__URL',

@@ -24,6 +24,7 @@ import {
   RequestMethod,
 } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { type MsgHdrs } from 'nats';
 
 import {
   parseCommandBusConfig,
@@ -59,7 +60,7 @@ export interface CommandsConnection {
     publish: (
       subject: string,
       payload: Uint8Array,
-      options?: { msgID?: string; timeout?: number },
+      options?: { msgID?: string; timeout?: number; headers?: MsgHdrs },
     ) => Promise<{ seq: number; duplicate?: boolean }>;
     views: { kv(name: string): Promise<{ get(key: string): Promise<{ value: Uint8Array } | null> }> };
   };
