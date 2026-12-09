@@ -1,0 +1,149 @@
+# ⚠ 仅测试脚手架，不用于生产（TEST SCAFFOLD ONLY — NOT FOR PRODUCTION）
+#
+# B33-W0-C · D4 的「容器化替身」：给 dsh23 提供一条**可达、容器化、可复现**的 git smart-HTTP，
+# 让 engine-bridge 的 `materializeProfile`（fail-closed：clone 失败就不拉起常驻进程）在
+# 没有现网 Gitea 的新机（尤其 ARM64 单机）上也能跑通。
+#
+# 为什么需要它（依据 docs/reviews/B32-ARM64-清障-回执-补.md D4）：
+#   - 清单原值 DSH_GITEA_BASE_URL=http://192.168.66.10:3300 是 B31 期 x86 测试机的地址，
+#     公网/内网新环境都不可达；clone 失败 → 常驻进程不拉起 → turn 报
+#     「SDK 常驻进程子进程句柄不可用」。
+#   - ARM64 回执的现场解法是 `nohup python3 gitserve.py`（172.21.27.167:3300）：无守护、
+#     无鉴权、无 TLS、重启即失效，属「能跑通但不可交付」，因此另立本清单把它变成集群内对象。
+#
+# 为什么选 gitea 而不是更轻的替身：
+#   1) 官方镜像多架构（amd64 + arm64），**不需要本地构建**——本批红线是不构建镜像；
+#      B32 离线包 v2 已收录 gitea arm64 镜像 tar（183M，SHA256 ce5f58fb…，见
+#      docs/reviews/B32-推进日志.md 2026-12-09 06:20 条），现场可直接 docker load。
+#   2) smart-HTTP v2 开箱即用，正是 `git clone http://…/owner/repo.git` 需要的协议；
+#      轻量替代（git daemon 只做 git://、纯静态文件服务不支持 push/upload-pack 正确协商）
+#      要么协议不符，要么得自己造镜像。
+#   3) 与本仓既有口径一致：deploy/gitea/ 已按「sqlite + INSTALL_LOCK + HTTP 3300→3000」定过
+#      测试机口径，替身沿用同一套 env，现场认知不用换脑子。
+#
+# 与真实 Gitea 的差别（替换步骤见 deploy/k8s/dsh23/README.md §5 与回执 D4）：
+#   数据在 emptyDir（Pod 重建即丢）、无 TLS、单副本 sqlite、无备份、无 SSO/审计。
+#   生产必须接真实 Gitea（外部托管或按 deploy/gitea/ 的正式形态），本文件只服务于测试验收。
+#
+# 落地顺序：先本文件（Deployment + Service），再改 engine-bridge 的 DSH_GITEA_BASE_URL
+#   指向 http://git-standin.dsh23.svc.cluster.local:3300，最后重建 engine-bridge Pod。
+# 注意：本文件不含任何 hostPath / PVC，符合「不新增 PVC/PV」红线。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: git-standin
+  namespace: dsh23
+  labels:
+    app: git-standin
+  annotations:
+    dsh/scaffold: "test-only"   # 机器可读标记：扫到它即知这不是生产依赖
+spec:
+  replicas: 1
+  # sqlite 单写者：滚动更新期间不允许新旧 Pod 同时开同一个库，用 Recreate。
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: git-standin
+  template:
+    metadata:
+      labels:
+        app: git-standin
+    spec:
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        # 官方镜像以 root 起 s6，再由 s6 降到 git(1000) 跑 gitea；emptyDir 首启需要 root 才能
+        # chown /data。B32 的一次隔离验证里 gitea 以非 root 起、/run 不可写 → s6 报
+        # `unable to open .s6-svscan/lock: Permission denied` 直接 CrashLoop（见推进日志
+        # 2026-12-09 06:20 条），所以这里显式给 root + 独立可写 /run。
+        runAsUser: 0
+      containers:
+        - name: gitea
+          # 与 deploy/gitea/docker-compose.yml 同 tag；arm64 子清单在 B32 离线包已实证可拉。
+          image: gitea/gitea:1.24.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            # 内嵌 sqlite，不接外部 PG（替身不需要库依赖，少一个失败面）
+            - name: GITEA__database__DB_TYPE
+              value: sqlite3
+            # 跳过 Web 安装向导；其余配置全部由本清单 env 注入
+            - name: GITEA__security__INSTALL_LOCK
+              value: "true"
+            # 对外地址：与 Service 名/端口逐字对应，否则 webhook/克隆 URL 会写错主机名
+            - name: GITEA__server__ROOT_URL
+              value: http://git-standin.dsh23.svc.cluster.local:3300/
+            - name: GITEA__server__DOMAIN
+              value: git-standin.dsh23.svc.cluster.local
+            - name: GITEA__server__HTTP_PORT
+              value: "3000"
+            # 只做 smart-HTTP：关掉 ssh 与 LFS，替身不承载这两条链路
+            - name: GITEA__server__DISABLE_SSH
+              value: "true"
+            - name: GITEA__server__LFS_START_SERVER
+              value: "false"
+            # 禁止自助注册：账号只由管理员用 `gitea admin user create` 显式建（步骤见 README §5）
+            - name: GITEA__service__DISABLE_REGISTRATION
+              value: "true"
+            - name: GITEA__service__REQUIRE_SIGNIN_VIEW
+              value: "true"
+          readinessProbe:
+            # /api/v1/version 免鉴权且能证明「HTTP 栈 + DB 迁移都完成」，比 tcpSocket 更能挡住
+            # 「端口起了但还在跑迁移」的假就绪（首启迁移可达数十秒）。
+            httpGet:
+              path: /api/v1/version
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 24
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 50m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: run
+              mountPath: /run
+      volumes:
+        # 替身用 emptyDir：Pod 重建即丢（真 Gitea 必须换成持久卷/外部服务）
+        - name: data
+          emptyDir:
+            sizeLimit: 2Gi
+        # s6 需要可写 /run（见上 securityContext 注释）
+        - name: run
+          emptyDir:
+            sizeLimit: 64Mi
+---
+# Service：端口 3300 → 3000，与 DSH_GITEA_BASE_URL 的 :3300 口径对齐（与 deploy/gitea 的
+# 3300:3000 映射同形），换真 Gitea 时 URL 形状不变，只换主机名。
+apiVersion: v1
+kind: Service
+metadata:
+  name: git-standin
+  namespace: dsh23
+  labels:
+    app: git-standin
+  annotations:
+    dsh/scaffold: "test-only"
+spec:
+  type: ClusterIP
+  selector:
+    app: git-standin
+  ports:
+    - name: http
+      port: 3300
+      targetPort: 3000
+      protocol: TCP

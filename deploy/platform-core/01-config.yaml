@@ -20,7 +20,11 @@ data:
   # adapter: mock（本地造假引擎）| dsh-bridge（引擎 Pod 内桥）
   DSH__ENGINE__ADAPTER: "dsh-bridge"
   # resolver: static（直接用 baseUrl）| scheduler（调度器 allocate/release）
-  DSH__ENGINE__RESOLVER: "scheduler"
+  # 占位说明（B33-W0-C / D2）：__DSH_ENGINE_RESOLVER__ 由 deploy/k8s/dsh23/render-hostpaths.sh 渲染，
+  #   默认 scheduler（= 改前值，有调度器的老环境字节不变）。没部署调度器的新机/ARM64 单机置
+  #   DSH_ENGINE_RESOLVER=static，此时必须同时给 DSH__ENGINE__BASEURL（下一行，渲染后为
+  #   http://<engine-bridge Service>:8100）。取舍与报错特征见 deploy/k8s/dsh23/README.md §4。
+  DSH__ENGINE__RESOLVER: "__DSH_ENGINE_RESOLVER__"
   # 调度器 Service 地址（集群内 DNS；命名空间/服务名按既有 deploy/scheduler 清单）。
   # 占位说明：__SCHEDULER_SERVICE__ 由部署 overlay 替换为 <service>.<namespace>，禁止写死测试/生产 IP。
   DSH__ENGINE__SCHEDULERURL: "http://__SCHEDULER_SERVICE__:8200"
