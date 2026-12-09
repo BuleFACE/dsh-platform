@@ -1,8 +1,9 @@
-# platform-core 常驻服务命名空间。
-# 与既有 dsh-scheduler / dsh-engine 命名空间平级；门户 portal 清单复用本命名空间。
+# namespace 对象：与既有 dsh23（nats / mongo / postgres / engine-bridge 所在）同一命名空间。
+# B32 ARM64 清障：原为 dsh-platform，与依赖所在 dsh23 分离，照抄部署必然解析不到 nats/mongo/postgres。
+# 与 deploy/k8s/23-available-set.yaml 内的 Namespace dsh23 同对象，重复 apply 幂等（labels 取并集）。
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: dsh-platform
+  name: dsh23
   labels:
     dsh/app: platform-core
