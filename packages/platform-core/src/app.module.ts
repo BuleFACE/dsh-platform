@@ -5,6 +5,7 @@ import { ArchiveModule } from './archive/archive.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { ButlerModule } from './butler/butler.module.js';
 import { C7Module } from './c7/c7.module.js';
+import { CommandsModule } from './commands/commands.module.js';
 import { ConfigModule } from './config/config.module.js';
 import { EngineModule } from './engine/engine.module.js';
 import { FacadeController } from './facade/facade.controller.js';
@@ -49,6 +50,8 @@ import { SessionModule } from './session/session.module.js';
     BootstrapModule,
     EventsModule,
     ButlerModule,
+    // B33-I08：命令化门面（turns 202 + commandId / commands 查询；flag 默认 off，legacy 通道不动）
+    CommandsModule,
     // B32-I12：插件登记（`/v1/plugins*` 由模块自己的中间件接，见 plugin.module.ts）
     PluginModule,
   ],

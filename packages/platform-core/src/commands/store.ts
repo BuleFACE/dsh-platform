@@ -1,0 +1,153 @@
+/**
+ * B33-I08 · 命令状态只读端口 + 命令发布端口。
+ *
+ * 口径（契约 §6 / §2.1）：
+ * - 查询数据源**只能是 `dsh_command_state` KV**（G-3 F3：会话台账与真相源不同步是既有现状，
+ *   不许把 `GET /v1/sessions` 台账当数据源）；
+ * - 门面只读 KV、只 publish 命令流；不写状态、不判幂等、不维护状态机（归 I07 worker 侧）；
+ * - `resultRef.lastSequence` 骨架阶段为 `null`（回填归 I11）；读侧必须容忍 `null`。
+ */
+
+import { TextDecoder, TextEncoder } from 'node:util';
+
+/** 命令状态机状态闭集（契约 §6：accepted → running → 终态）。 */
+export type CommandStateStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'timeout';
+
+export interface CommandResultRef {
+  sessionId: string;
+  /** 取自 `dsh_session_headers`；骨架阶段为 `null`，回填归 I11。 */
+  lastSequence: number | null;
+}
+
+export interface CommandError {
+  code: string;
+  message: string;
+}
+
+/** `dsh_command_state` KV 值形状（契约 §6 + 补充三条；与 agentd `CommandStateRecord` 同构）。 */
+export interface CommandStateRecord {
+  status: CommandStateStatus;
+  attempt: number;
+  startedAt: string | null;
+  endedAt: string | null;
+  resultRef: CommandResultRef | null;
+  error: CommandError | null;
+  /** 附加内部字段：软失败可重投续跑（`failed + retryable=true`）；不进命令信封。 */
+  retryable: boolean;
+}
+
+/** 结果状态只读端口（测试注入假实现；生产实现为 NATS KV 适配）。 */
+export interface CommandStateStore {
+  /** 按 `commandId` 读既有记录；未命中 / 脏数据返回 `null`。 */
+  get(commandId: string): Promise<CommandStateRecord | null>;
+}
+
+/** 命令发布端口（测试注入假实现；生产实现为 JetStream publish）。 */
+export interface CommandPublisher {
+  publish(
+    subject: string,
+    envelope: unknown,
+    msgId: string,
+  ): Promise<{ seq: number; duplicate?: boolean }>;
+}
+
+/** `GET /v1/commands/{id}` 返回视图（只透出状态机字段，不回显信封原文）。 */
+export interface CommandStateView {
+  commandId: string;
+  status: CommandStateStatus;
+  attempt: number;
+  startedAt: string | null;
+  endedAt: string | null;
+  resultRef: CommandResultRef | null;
+  error: CommandError | null;
+  retryable: boolean;
+}
+
+/** KV 记录 → REST 视图；字段一一对应，不补造、不推断事件序号。 */
+export function toCommandView(commandId: string, record: CommandStateRecord): CommandStateView {
+  return {
+    commandId,
+    status: record.status,
+    attempt: record.attempt,
+    startedAt: record.startedAt,
+    endedAt: record.endedAt,
+    resultRef: record.resultRef,
+    error: record.error,
+    retryable: record.retryable,
+  };
+}
+
+/** 脏数据容错：非对象 / 缺状态闭集值的记录按未命中返回 null（读侧不猜）。 */
+function normalizeRecord(raw: unknown): CommandStateRecord | null {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const value = raw as Record<string, unknown>;
+  const status = value.status;
+  const allowed: readonly unknown[] = ['accepted', 'running', 'succeeded', 'failed', 'timeout'];
+  if (typeof status !== 'string' || !allowed.includes(status)) return null;
+  const resultRef =
+    value.resultRef === null || value.resultRef === undefined
+      ? null
+      : (value.resultRef as CommandResultRef);
+  const error =
+    value.error === null || value.error === undefined ? null : (value.error as CommandError);
+  return {
+    status: status as CommandStateStatus,
+    attempt: typeof value.attempt === 'number' && Number.isInteger(value.attempt) ? value.attempt : 1,
+    startedAt: typeof value.startedAt === 'string' ? value.startedAt : null,
+    endedAt: typeof value.endedAt === 'string' ? value.endedAt : null,
+    resultRef,
+    error,
+    retryable: value.retryable === true,
+  };
+}
+
+/** nats.js KV 的最小结构类型（避免耦合 nats 导出的 KV 类型名，与 projector 同口径）。 */
+export interface CommandKvLike {
+  get(key: string): Promise<{ value: Uint8Array } | null>;
+}
+
+/** nats.js JetStream 最小面：publish + views.kv（≥2.29 KV 挂在 views 下）。 */
+export interface CommandJetStreamLike {
+  publish(
+    subject: string,
+    payload: Uint8Array,
+    options?: { msgID?: string; timeout?: number },
+  ): Promise<{ seq: number; duplicate?: boolean }>;
+  views: { kv(name: string): Promise<CommandKvLike> };
+}
+
+/** NATS KV 只读适配（桶由 I05 资源脚本 / I11 initContainer 确保；门面只打开既有桶）。 */
+export class NatsCommandStateStore implements CommandStateStore {
+  private constructor(private readonly kv: CommandKvLike) {}
+
+  static async open(js: Pick<CommandJetStreamLike, 'views'>, bucket: string): Promise<NatsCommandStateStore> {
+    const kv = await js.views.kv(bucket);
+    return new NatsCommandStateStore(kv);
+  }
+
+  async get(commandId: string): Promise<CommandStateRecord | null> {
+    const entry = await this.kv.get(commandId);
+    if (entry === null || entry.value.length === 0) return null;
+    try {
+      return normalizeRecord(JSON.parse(new TextDecoder().decode(entry.value)));
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** JetStream publish 适配（Msg-Id = commandId，服务端按 duplicate_window 去重）。 */
+export class JetStreamCommandPublisher implements CommandPublisher {
+  private readonly encoder = new TextEncoder();
+
+  constructor(private readonly js: Pick<CommandJetStreamLike, 'publish'>, private readonly timeoutMs = 5_000) {}
+
+  async publish(
+    subject: string,
+    envelope: unknown,
+    msgId: string,
+  ): Promise<{ seq: number; duplicate?: boolean }> {
+    const payload = this.encoder.encode(JSON.stringify(envelope));
+    return this.js.publish(subject, payload, { msgID: msgId, timeout: this.timeoutMs });
+  }
+}

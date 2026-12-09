@@ -1,0 +1,352 @@
+/**
+ * B33-I08 · REST 命令化门面控制器（框架无关，node 薄壳见 `createCommandsNodeHandler`）。
+ *
+ * 职责边界（启动提示词 §二①）：门面只做翻译——
+ *   解析 HTTP 入参 → 组命令信封 → 发布到 `DSH_COMMANDS`（`dsh.cmd.>`）→ 回 `202 + commandId`；
+ *   查询时只读 `dsh_command_state` KV → 按视图返回。
+ * **不做**：不直连 engine-bridge、不内嵌业务逻辑、不订阅结果主题、不判幂等、不维护状态机。
+ *
+ * 鉴权（§二②）：只调注入的 `resolvePrincipal`；本文件不出现 token 比对 / `authorization` 头解析。
+ *
+ * 路由现状锚点（G-3 F1/F3）：
+ * - `POST /v1/sessions` 现状 404，本单**不造**该路由；真实建会话入口是 `POST /internal/sessions`；
+ * - 查询数据源只能是 `dsh_command_state`，不读会话台账；
+ * - flag off 且未命中白名单：本控制器 `handled:false`，请求交回既有通道（行为与今天逐字节一致）。
+ */
+
+import { Buffer } from 'node:buffer';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+import { busActive, type CommandBusConfig } from './config.js';
+import {
+  buildTurnEnvelope,
+  commandSubject,
+  CommandEnvelopeError,
+  type CommandEnvelope,
+} from './envelope.js';
+import {
+  resolveCommandPrincipal,
+  type PrincipalAuthResult,
+} from './principal.js';
+import {
+  toCommandView,
+  type CommandPublisher,
+  type CommandStateStore,
+} from './store.js';
+
+export const COMMANDS_TURNS_PATH_RE = /^\/v1\/sessions\/([^/]+)\/turns$/;
+export const COMMANDS_QUERY_PATH_RE = /^\/v1\/commands\/([^/]+)$/;
+
+const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const COMMAND_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+/** 一条信封 / 命令体几百字节，16KB 已宽松。 */
+export const COMMANDS_MAX_BODY_BYTES = 16 * 1024;
+
+export interface CommandsHttpRequest {
+  method: string;
+  path: string;
+  headers: Record<string, string | undefined>;
+  body?: string;
+}
+
+export interface CommandsHttpResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
+
+/** `handled:false` = 本门面不接管该请求，交回既有通道（middleware `next()`）。 */
+export type CommandsControllerResult =
+  | { handled: true; response: CommandsHttpResponse }
+  | { handled: false };
+
+export interface CommandsControllerOptions {
+  config: CommandBusConfig;
+  /** principal 解析端口（生产包 `resolveCommandPrincipal`；测试注入替身）。 */
+  resolvePrincipal: (headers: Record<string, string | undefined>) => PrincipalAuthResult;
+  publisher: CommandPublisher;
+  store: CommandStateStore;
+  now?: () => Date;
+  newCommandId?: () => string;
+  maxBodyBytes?: number;
+}
+
+function jsonResponse(status: number, payload: unknown): CommandsHttpResponse {
+  return {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify(payload),
+  };
+}
+
+function commandsError(
+  status: number,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): CommandsHttpResponse {
+  return jsonResponse(status, { error: { code, message, ...(details === undefined ? {} : { details }) } });
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+export class CommandsController {
+  readonly maxBodyBytes: number;
+  private readonly now: () => Date;
+
+  constructor(private readonly options: CommandsControllerOptions) {
+    this.maxBodyBytes = options.maxBodyBytes ?? COMMANDS_MAX_BODY_BYTES;
+    this.now = options.now ?? (() => new Date());
+  }
+
+  async handleHttp(request: CommandsHttpRequest): Promise<CommandsControllerResult> {
+    const clean = (request.path.split('?')[0] ?? '').replace(/\/+$/, '');
+
+    const turnsMatch = COMMANDS_TURNS_PATH_RE.exec(clean);
+    if (turnsMatch !== null) {
+      if (request.method.toUpperCase() !== 'POST') {
+        return { handled: true, response: commandsError(404, 'NOT_FOUND', `仅支持 POST ${clean}`) };
+      }
+      return this.handleTurns(request, turnsMatch[1] ?? '');
+    }
+
+    const queryMatch = COMMANDS_QUERY_PATH_RE.exec(clean);
+    if (queryMatch !== null) {
+      if (request.method.toUpperCase() !== 'GET') {
+        return { handled: true, response: commandsError(404, 'NOT_FOUND', `仅支持 GET ${clean}`) };
+      }
+      return this.handleQuery(request, queryMatch[1] ?? '');
+    }
+
+    return { handled: false };
+  }
+
+  /** `POST /v1/sessions/{sid}/turns`：组信封 → publish → 202 + commandId。 */
+  private async handleTurns(
+    request: CommandsHttpRequest,
+    sessionId: string,
+  ): Promise<CommandsControllerResult> {
+    const { config, resolvePrincipal, publisher } = this.options;
+
+    // body 先解析出 orgId（白名单判定维度之一）；解析失败不影响"未命中白名单 → 放行回旧通道"。
+    const parsedBody = this.parseBody(request.body);
+    const bodyRecord = parsedBody.ok && isPlainRecord(parsedBody.value) ? parsedBody.value : {};
+    const headerOrgId = request.headers['x-org-id'];
+    const orgId =
+      (typeof headerOrgId === 'string' && headerOrgId !== '' ? headerOrgId : asString(bodyRecord.orgId)) ?? '';
+
+    if (!busActive(config, orgId, sessionId)) {
+      // off 且未命中白名单：门面不接管，交回既有通道（legacy 一行不动）。
+      return { handled: false };
+    }
+
+    const auth: PrincipalAuthResult = resolvePrincipal(request.headers);
+    if (!auth.ok) {
+      return { handled: true, response: commandsError(auth.status, auth.code, auth.message) };
+    }
+
+    if (!SESSION_ID_PATTERN.test(sessionId)) {
+      return {
+        handled: true,
+        response: commandsError(400, 'INVALID_ARGUMENT', 'sessionId 非法', { field: 'sessionId' }),
+      };
+    }
+
+    if (!parsedBody.ok) {
+      return { handled: true, response: commandsError(400, 'INVALID_ARGUMENT', 'body 不是合法 JSON', { field: 'body' }) };
+    }
+    if (!isPlainRecord(parsedBody.value)) {
+      return { handled: true, response: commandsError(400, 'INVALID_ARGUMENT', 'body 必须是对象', { field: 'body' }) };
+    }
+
+    const input = asString(bodyRecord.input);
+    const presetId = asString(bodyRecord.presetId);
+    const traceId =
+      asString(request.headers['x-request-id']) ?? asString(bodyRecord.traceId);
+    const deadlineMs = this.parseDeadlineMs(bodyRecord.deadlineMs);
+    if (deadlineMs === 'invalid') {
+      return {
+        handled: true,
+        response: commandsError(400, 'INVALID_ARGUMENT', 'deadlineMs 必须是正整数', { field: 'deadlineMs' }),
+      };
+    }
+
+    let envelope: CommandEnvelope;
+    try {
+      envelope = buildTurnEnvelope({
+        sessionId,
+        principal: auth.principal,
+        ...(input === undefined ? {} : { input }),
+        ...(presetId === undefined ? {} : { presetId }),
+        ...(deadlineMs === undefined ? {} : { deadlineMs }),
+        ...(traceId === undefined ? {} : { traceId }),
+        now: this.now(),
+        ...(this.options.newCommandId === undefined ? {} : { newCommandId: this.options.newCommandId }),
+      });
+    } catch (error) {
+      if (error instanceof CommandEnvelopeError) {
+        return {
+          handled: true,
+          response: commandsError(400, 'INVALID_ARGUMENT', '命令信封不合法', {
+            reason: error.issues,
+          }),
+        };
+      }
+      throw error;
+    }
+
+    const subject = commandSubject(sessionId, envelope.verb);
+    try {
+      await publisher.publish(subject, envelope, envelope.commandId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        handled: true,
+        response: commandsError(503, 'UPSTREAM_UNAVAILABLE', '命令发布失败，稍后重试', { detail: message }),
+      };
+    }
+
+    return {
+      handled: true,
+      response: jsonResponse(202, { commandId: envelope.commandId }),
+    };
+  }
+
+  /** `GET /v1/commands/{id}`：只读 `dsh_command_state` KV 返回状态视图。 */
+  private async handleQuery(
+    request: CommandsHttpRequest,
+    commandId: string,
+  ): Promise<CommandsControllerResult> {
+    const { config, resolvePrincipal, store } = this.options;
+
+    // 契约 §7.1：off 下查询端点 404（未启用）；白名单只灰度 turns 路由，查询不带 org/sid 维度。
+    if (config.flag !== 'on') {
+      return {
+        handled: true,
+        response: commandsError(404, 'COMMAND_BUS_DISABLED', '命令面未启用'),
+      };
+    }
+
+    const auth: PrincipalAuthResult = resolvePrincipal(request.headers);
+    if (!auth.ok) {
+      return { handled: true, response: commandsError(auth.status, auth.code, auth.message) };
+    }
+
+    if (!COMMAND_ID_PATTERN.test(commandId)) {
+      return {
+        handled: true,
+        response: commandsError(400, 'INVALID_ARGUMENT', 'commandId 非法', { field: 'commandId' }),
+      };
+    }
+
+    let record;
+    try {
+      record = await store.get(commandId);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        handled: true,
+        response: commandsError(503, 'UPSTREAM_UNAVAILABLE', '命令状态读取失败，稍后重试', { detail: message }),
+      };
+    }
+    if (record === null) {
+      return {
+        handled: true,
+        response: commandsError(404, 'COMMAND_NOT_FOUND', `命令不存在或已过期: ${commandId}`),
+      };
+    }
+
+    return { handled: true, response: jsonResponse(200, toCommandView(commandId, record)) };
+  }
+
+  private parseBody(raw: string | undefined): { ok: boolean; value: unknown } {
+    if (raw === undefined || raw.trim() === '') return { ok: true, value: {} };
+    try {
+      return { ok: true, value: JSON.parse(raw) };
+    } catch {
+      return { ok: false, value: null };
+    }
+  }
+
+  private parseDeadlineMs(value: unknown): number | undefined | 'invalid' {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) return 'invalid';
+    return value;
+  }
+}
+
+/* ───────────────────────────── node 薄壳 ───────────────────────────── */
+
+async function readBody(req: IncomingMessage, limit: number): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    size += buf.length;
+    if (size > limit) return null;
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * 取请求体（与 events 薄壳同一把尺子）：`req.body` 已被 express.json 解析就直接用
+ * （对象 `JSON.stringify`、字符串原样）；`undefined` 才读原始流。
+ */
+async function readCommandsBody(req: IncomingMessage, limit: number): Promise<string | null> {
+  const parsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (parsed === undefined) return readBody(req, limit);
+  const text = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+  return Buffer.byteLength(text, 'utf8') > limit ? null : text;
+}
+
+export function createCommandsNodeHandler(
+  controller: CommandsController,
+): (req: IncomingMessage, res: ServerResponse, next: (error?: unknown) => void) => void {
+  return (req, res, next) => {
+    void (async () => {
+      const body = await readCommandsBody(req, controller.maxBodyBytes);
+      if (body === null) {
+        const error = commandsError(400, 'INVALID_ARGUMENT', `body 超过上限 ${controller.maxBodyBytes} 字节`);
+        res.statusCode = error.status;
+        for (const [key, value] of Object.entries(error.headers)) res.setHeader(key, value);
+        res.end(error.body);
+        return;
+      }
+      const headers: Record<string, string | undefined> = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        headers[key] = Array.isArray(value) ? value.join(',') : value;
+      }
+      const result = await controller.handleHttp({
+        method: req.method ?? 'GET',
+        path: req.url ?? '/',
+        headers,
+        body,
+      });
+      if (!result.handled) {
+        next();
+        return;
+      }
+      res.statusCode = result.response.status;
+      for (const [key, value] of Object.entries(result.response.headers)) res.setHeader(key, value);
+      res.end(result.response.body);
+    })();
+  };
+}
+
+/** 生产装配用：把静态密钥 principal 解析包成控制器端口。 */
+export function commandPrincipalResolver(apiKey: string): (
+  headers: Record<string, string | undefined>,
+) => PrincipalAuthResult {
+  return (headers) => resolveCommandPrincipal(headers, { apiKey });
+}
