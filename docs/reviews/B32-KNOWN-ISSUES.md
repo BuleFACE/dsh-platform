@@ -70,3 +70,21 @@ bootstrap 201 → 发牌 200 → 建智能体 201 → 建预设 201 → 发布 p
 - `POST /v1/plugins` → `400 INVALID_ARGUMENT body 不能为空`（`-d` 与 `--data-binary @file` 均复现；`GET /v1/plugins` 200）。
 - `POST /v1/mcp/servers` → `404 Cannot POST /v1/mcp/servers`（该路径在 mount 面未注册）。
 `05-trial` 对这两步只 `warn` 并继续。
+
+---
+
+## 6. portal 定时任务引擎未装载（`/api/schedules` 写面全 503）
+
+- **现象**：portal 容器启动即打两条 error——
+  `[schedules] scheduler NOT started: this process cannot see other replicas' generations…` 与
+  `[schedules] write routes are PERMANENTLY unavailable in this process: the engine did not arm`。
+  伴随提示 `Enable a shared stream store (USE_REDIS_STREAMS), or set SCHEDULES_SINGLE_PROCESS=true`。
+- **现场事实**（2026-12-09 直查 ns dsh23）：portal `replicas=1`；容器 env 里既没有
+  `SCHEDULES_SINGLE_PROCESS` 也没有任何 `REDIS*`；`MONGO_URI=mongodb://mongo:27017/librechat`。
+- **根因**：LibreChat 的调度器不允许在「可能有多副本、但作业存储是进程内」的状态下装载——
+  它要一个共享流存储，或一句显式的单副本断言。两者都缺，于是自锁。
+- **影响面**：只有定时任务写面（503）。portal 前端 `/` 与 platform-core `/v1/sessions` 均 200，
+  其余功能不受影响；但任何依赖 schedules 的功能（含 B33 可能的群聊触发）在这套部署上必然失败。
+- **建议修法**：按现网单副本事实，在 portal Deployment 增加一行 `SCHEDULES_SINGLE_PROCESS=true`；
+  将来真要多副本，再切 `USE_REDIS_STREAMS`（需要引入 Redis）。代价＝portal 滚动重启一次（约 30s 中断）。
+- **状态**：仅登记，未改清单（不在 B32 验收面内，等用户拍板是否随下一批改）。
