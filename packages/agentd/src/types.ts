@@ -1,15 +1,16 @@
+import type { StorageType } from 'nats';
+
 /**
- * B33-I06 · agentd worker 骨架类型定义。
+ * B33-I06/I07 · agentd worker 类型定义。
  *
- * 口径对齐《B33-命令面契约》§5（消费语义）与 §8（失败面）：
+ * 口径对齐《B33-命令面契约》§5（消费语义）、§6（幂等状态机）与 §8（失败面）：
  * - 持久消费者 `agentd-worker`，过滤主题 `dsh.cmd.>`；
  * - 同一 `sessionId` 严格串行，不同 sid 可并行；
  * - 并发上限 `AGENTD_MAX_INFLIGHT`（默认 16）；
  * - 终态（succeeded / failed / timeout）后 ACK；可重试失败 NAK 退避，max_deliver 超限进 DLQ；
  * - SIGTERM 停止拉取、drain 在途、关闭连接。
  *
- * 边界：本骨架不写 `dsh_command_state` KV（归 I07），不写 REST 路由（归 I08），
- * 不含任何 IM / Matrix 交互代码。
+ * 边界：本 worker 不写 REST 路由（归 I08），不含任何 IM / Matrix 交互代码。
  */
 
 /** 命令动词闭集（取值与 schema `verb` enum 一致；字段真值在 schema JSON，此处仅作类型镜像）。 */
@@ -56,9 +57,33 @@ export interface ValidationResult {
 /** 命令终态闭集（契约 §6；worker 侧产出不含 accepted/running，那是 KV 状态机）。 */
 export type CommandOutcomeStatus = 'succeeded' | 'failed' | 'timeout';
 
+/** 命令状态机状态闭集（契约 §6：accepted → running → 终态）。 */
+export type CommandStateStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'timeout';
+
 export interface CommandError {
   code: string;
   message: string;
+}
+
+/**
+ * 结果引用（契约 §6 `resultRef`）。`lastSequence` 必须取自 `dsh_session_headers`，
+ * 不另造计数（对齐 BD35）；骨架阶段处理器未回填时为 `null`。
+ */
+export interface CommandResultRef {
+  sessionId: string;
+  lastSequence: number | null;
+}
+
+/** `dsh_command_state` KV 值形状（契约 §6；字段真值以契约为准）。 */
+export interface CommandStateRecord {
+  status: CommandStateStatus;
+  attempt: number;
+  startedAt: string | null;
+  endedAt: string | null;
+  resultRef: CommandResultRef | null;
+  error: CommandError | null;
+  /** 可重试失败的软终态标记：`true` 表示该 `failed` 记录重投后可续跑；永久失败为 `false`。 */
+  retryable: boolean;
 }
 
 /**
@@ -71,6 +96,8 @@ export interface CommandOutcome {
   status: CommandOutcomeStatus;
   error?: CommandError;
   retryable: boolean;
+  /** 结果引用（契约 §6）；处理器接桥后回填 `lastSequence`。 */
+  resultRef?: CommandResultRef;
 }
 
 /**
@@ -108,19 +135,40 @@ export interface WorkerConfig {
   maxInflight?: number;
   /** ack_wait 在 `deadlineMs` 之上的缓冲（默认 30_000ms，契约 §5）。 */
   ackWaitBufferMs?: number;
+  /** 结果状态桶名（默认 `dsh_command_state`，契约 §2.1）。 */
+  stateKvName?: string;
+  /** 桶 backing 存储（生产 File；测试可注入 Memory）。 */
+  stateStorage?: StorageType;
   /** 命令处理器 seam（I11 接桥）。 */
   handler: CommandHandler;
 }
 
 /**
- * 幂等接入点（**I07 落地**）。骨架只留接口签名与 TODO：
- * - 不写 `dsh_command_state` 的 create / 冲突覆盖；
- * - 不做二次投递去重判定。
- * I07 在本接口上接 KV create 语义（契约 §6：创建失败＝已存在，直接读既有状态返回，不覆盖）。
+ * 幂等处置判定（契约 §5 重复投递由 `commandId` 幂等表兜住；§6 状态机）：
+ * - `replay`：既有终态，直接回旧结果，**处理器不被再次调用**；
+ * - `attach`：同 `commandId` 在本进程已有在途执行，后到者等待同一在途结果；
+ * - `run`：新登记一条在途执行（或接管前一实例留下的中间态记录）。
+ */
+export type IdempotencyDecision =
+  | { kind: 'replay'; record: CommandStateRecord }
+  | { kind: 'attach'; wait: Promise<CommandOutcome>; record: CommandStateRecord }
+  | { kind: 'run'; record: CommandStateRecord };
+
+/**
+ * 幂等接入点（I07 落地）：`dsh_command_state` KV create 语义 + 进程内单飞。
+ * 创建失败＝已存在，直接读既有状态返回，**不覆盖**既有终态（契约 §6）。
  */
 export interface IdempotencyHook {
-  /** 按 `commandId` 查既有状态；未命中返回 `null`。TODO(I07): 接 `dsh_command_state` KV 读路径。 */
-  lookup(commandId: string): Promise<unknown | null>;
-  /** 登记 accepted/running。TODO(I07): KV create 语义，冲突不覆盖。 */
-  recordAccepted(envelope: CommandEnvelope): Promise<void>;
+  /** 投递前判定：终态回放 / 挂载在途 / 新跑一条。 */
+  preProcess(envelope: CommandEnvelope): Promise<IdempotencyDecision>;
+  /** accepted → running 迁移（接管既有中间态时刷新）。 */
+  markRunning(envelope: CommandEnvelope, record: CommandStateRecord): Promise<void>;
+  /** 写入终态记录并 resolve 在途条目；返回落盘记录。 */
+  settle(
+    envelope: CommandEnvelope,
+    outcome: CommandOutcome,
+    record: CommandStateRecord,
+  ): Promise<CommandStateRecord>;
+  /** 在途条目收尾后释放进程内单飞登记。 */
+  release(commandId: string): void;
 }

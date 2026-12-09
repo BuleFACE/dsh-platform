@@ -23,8 +23,9 @@ import {
   type NatsConnection,
 } from 'nats';
 import { AgentdWorker } from '../src/worker.js';
+import { DEFAULT_STATE_KV_NAME, STATE_KV_TTL_MS } from '../src/idempotency.js';
 import { hasLocalNatsServer, startLocalNatsServer, type LocalNatsServer } from './nats-helper.js';
-import type { CommandEnvelope, CommandHandler, CommandOutcome } from '../src/types.js';
+import type { CommandEnvelope, CommandHandler, CommandOutcome, CommandStateRecord } from '../src/types.js';
 
 const ACK_WAIT_MS = 300;
 
@@ -227,5 +228,152 @@ describeLocal('agentd worker 骨架（本地 nats-server）', () => {
     await waitFor(() => calls.get(env.commandId) === 2, 5_000);
     await worker.stop();
     expect(calls.get(env.commandId)).toBe(2);
+  });
+
+  it('判据1：重复投递 succeeded 终态回放，处理器只调一次，KV 终态可读', async () => {
+    const stream = await ensureStream('idem-replay');
+    let calls = 0;
+    const handler: CommandHandler = async () => {
+      calls += 1;
+      await sleep(20);
+      return { status: 'succeeded', retryable: false };
+    };
+    const worker = new AgentdWorker({
+      natsUrl: server.url,
+      streamName: stream.streamName,
+      durableName: 'd-idem-replay',
+      maxInflight: 2,
+      ackWaitBufferMs: ACK_WAIT_MS,
+      stateStorage: StorageType.Memory,
+      handler,
+    });
+    await worker.start();
+    const env = makeEnvelope({ sessionId: 's-idem-replay' });
+    await publish(stream, env);
+    await publish(stream, env);
+    await waitFor(() => calls === 1, 3_000);
+    await sleep(300);
+    await worker.stop();
+    expect(calls).toBe(1);
+
+    const kv = await js.views.kv(DEFAULT_STATE_KV_NAME);
+    const entry = await kv.get(env.commandId);
+    expect(entry).not.toBeNull();
+    const record = JSON.parse(entry!.string()) as CommandStateRecord;
+    expect(record.status).toBe('succeeded');
+    expect(record.endedAt).not.toBeNull();
+  });
+
+  it('判据2：并发两条同 commandId 单飞，处理器只调一次，后到者等同一在途结果', async () => {
+    const stream = await ensureStream('idem-flight');
+    let resolveOutcome!: (outcome: CommandOutcome) => void;
+    let calls = 0;
+    const handler: CommandHandler = async () =>
+      new Promise<CommandOutcome>((resolve) => {
+        calls += 1;
+        resolveOutcome = resolve;
+      });
+    const worker = new AgentdWorker({
+      natsUrl: server.url,
+      streamName: stream.streamName,
+      durableName: 'd-idem-flight',
+      maxInflight: 2,
+      ackWaitBufferMs: ACK_WAIT_MS,
+      stateStorage: StorageType.Memory,
+      handler,
+    });
+    await worker.start();
+    const env = makeEnvelope({ sessionId: 's-idem-flight' });
+    await publish(stream, env);
+    await publish(stream, env);
+    await waitFor(() => calls === 1, 2_000);
+    // 在途期间第二条已挂载：处理器仍只被调一次。
+    await sleep(200);
+    expect(calls).toBe(1);
+    resolveOutcome({ status: 'succeeded', retryable: false });
+    await waitFor(() => worker.activeCount === 0, 3_000);
+    await worker.stop();
+    expect(calls).toBe(1);
+  });
+
+  it('判据4：永久 failed 落盘带可读原因；重投回放不重跑', async () => {
+    const stream = await ensureStream('idem-failed');
+    const calls = new Map<string, number>();
+    const handler: CommandHandler = async (env) => {
+      const n = (calls.get(env.commandId) ?? 0) + 1;
+      calls.set(env.commandId, n);
+      return {
+        status: 'failed',
+        retryable: false,
+        error: { code: 'SESSION_EVENTS_TRIMMED', message: 'events trimmed' },
+      };
+    };
+    const worker = new AgentdWorker({
+      natsUrl: server.url,
+      streamName: stream.streamName,
+      durableName: 'd-idem-failed',
+      maxInflight: 2,
+      ackWaitBufferMs: ACK_WAIT_MS,
+      stateStorage: StorageType.Memory,
+      handler,
+    });
+    await worker.start();
+    const env = makeEnvelope({ sessionId: 's-idem-failed' });
+    await publish(stream, env);
+    await waitFor(() => calls.get(env.commandId) === 1, 3_000);
+    // 同 commandId 二次投递：终态回放，不进处理器。
+    await publish(stream, env);
+    await sleep(300);
+    await worker.stop();
+    expect(calls.get(env.commandId)).toBe(1);
+
+    const kv = await js.views.kv(DEFAULT_STATE_KV_NAME);
+    const entry = await kv.get(env.commandId);
+    const record = JSON.parse(entry!.string()) as CommandStateRecord;
+    expect(record.status).toBe('failed');
+    expect(record.retryable).toBe(false);
+    expect(record.error?.code).toBe('SESSION_EVENTS_TRIMMED');
+    expect(record.error?.message).toBe('events trimmed');
+  });
+
+  it('判据4：可重试失败重投后续到 succeeded，KV 终态可读、attempt 累加', async () => {
+    const stream = await ensureStream('idem-resume');
+    const calls = new Map<string, number>();
+    const handler: CommandHandler = async (env) => {
+      const n = (calls.get(env.commandId) ?? 0) + 1;
+      calls.set(env.commandId, n);
+      if (n === 1) {
+        return { status: 'failed', retryable: true, error: { code: 'ENGINE_5XX', message: 'boom' } };
+      }
+      return { status: 'succeeded', retryable: false };
+    };
+    const worker = new AgentdWorker({
+      natsUrl: server.url,
+      streamName: stream.streamName,
+      durableName: 'd-idem-resume',
+      maxInflight: 2,
+      ackWaitBufferMs: ACK_WAIT_MS,
+      stateStorage: StorageType.Memory,
+      handler,
+    });
+    await worker.start();
+    const env = makeEnvelope({ sessionId: 's-idem-resume' });
+    await publish(stream, env);
+    await waitFor(() => calls.get(env.commandId) === 2, 5_000);
+    await worker.stop();
+    expect(calls.get(env.commandId)).toBe(2);
+
+    const kv = await js.views.kv(DEFAULT_STATE_KV_NAME);
+    const entry = await kv.get(env.commandId);
+    const record = JSON.parse(entry!.string()) as CommandStateRecord;
+    expect(record.status).toBe('succeeded');
+    expect(record.attempt).toBe(2);
+  });
+
+  it('判据3：结果桶桶级 ttl=24h、history=1（无逐消息 TTL 开关）', async () => {
+    const kv = await js.views.kv(DEFAULT_STATE_KV_NAME);
+    const status = await kv.status();
+    expect(status.ttl).toBe(STATE_KV_TTL_MS);
+    expect(status.history).toBe(1);
   });
 });

@@ -1,15 +1,17 @@
 /**
- * B33-I06 · agentd worker 进程入口。
+ * B33-I07 · agentd worker 进程入口。
  *
  * env：
  * - `NATS_URL`               NATS 地址（默认 `nats://127.0.0.1:4222`）
  * - `AGENTD_MAX_INFLIGHT`     并发上限（默认 16）
  * - `AGENTD_STREAM`           命令流名（默认 `DSH_COMMANDS`；worker 不建流）
  * - `AGENTD_DURABLE`         持久消费者名（默认 `agentd-worker`）
+ * - `AGENTD_STATE_KV`        结果状态桶名（默认 `dsh_command_state`）
  *
- * 边界：本入口不写 REST 路由（归 I08）、不写幂等 KV（归 I07）、不含 IM 代码。
+ * 边界：本入口不写 REST 路由（归 I08）、不含 IM 代码。幂等 KV 由 worker 默认接线。
  */
 import { AgentdWorker } from './worker.js';
+import { DEFAULT_STATE_KV_NAME } from './idempotency.js';
 import type { CommandEnvelope, CommandHandler, CommandOutcome } from './types.js';
 
 /**
@@ -52,16 +54,14 @@ async function bootstrap(): Promise<void> {
   });
 
   const config = readConfigEnv(process.env);
-  const worker = new AgentdWorker(
-    {
-      natsUrl: config.natsUrl,
-      streamName: config.streamName,
-      durableName: config.durableName,
-      maxInflight: config.maxInflight,
-      handler: createPlaceholderHandler(),
-    },
-    // TODO(I07): 注入幂等 KV 接入点（dsh_command_state create 语义）。
-  );
+  const worker = new AgentdWorker({
+    natsUrl: config.natsUrl,
+    streamName: config.streamName,
+    durableName: config.durableName,
+    maxInflight: config.maxInflight,
+    stateKvName: process.env.AGENTD_STATE_KV || DEFAULT_STATE_KV_NAME,
+    handler: createPlaceholderHandler(),
+  });
 
   const shutdown = (signal: string): void => {
     console.log(`[agentd] 收到 ${signal}，停止拉取并 drain 在途命令…`);

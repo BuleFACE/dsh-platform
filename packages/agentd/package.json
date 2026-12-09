@@ -2,7 +2,7 @@
   "name": "@deepseek-ai/dsh-agentd",
   "version": "0.1.0",
   "private": true,
-  "description": "DSH agentd worker（B33-I06 骨架）：JetStream 消费 dsh.cmd.>、按 sessionId 串行、inflight 上限 16、终态 ACK / 失败 NAK、SIGTERM drain；幂等 KV 归 I07，REST 门面归 I08",
+  "description": "DSH agentd worker（B33-I07）：JetStream 消费 dsh.cmd.>、按 sessionId 串行、inflight 上限 16、终态 ACK / 失败 NAK、SIGTERM drain；commandId 幂等 + 结果落盘 dsh_command_state KV；REST 门面归 I08",
   "type": "commonjs",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
