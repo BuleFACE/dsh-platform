@@ -85,6 +85,10 @@ bootstrap 201 → 发牌 200 → 建智能体 201 → 建预设 201 → 发布 p
   它要一个共享流存储，或一句显式的单副本断言。两者都缺，于是自锁。
 - **影响面**：只有定时任务写面（503）。portal 前端 `/` 与 platform-core `/v1/sessions` 均 200，
   其余功能不受影响；但任何依赖 schedules 的功能（含 B33 可能的群聊触发）在这套部署上必然失败。
-- **建议修法**：按现网单副本事实，在 portal Deployment 增加一行 `SCHEDULES_SINGLE_PROCESS=true`；
-  将来真要多副本，再切 `USE_REDIS_STREAMS`（需要引入 Redis）。代价＝portal 滚动重启一次（约 30s 中断）。
-- **状态**：仅登记，未改清单（不在 B32 验收面内，等用户拍板是否随下一批改）。
+- **修法落点**（B33-I04，仓内清单已落）：非敏感 env 只写 `deploy/portal/01-config.yaml`（`portal-config` ConfigMap，Deployment 经 `envFrom: configMapRef: portal-config` 注入），增
+  `SCHEDULES_SINGLE_PROCESS: "true"`；`deploy/portal/check-portal-single.sh` 断言 `replicas=1`、该键只在 ConfigMap 一处定义、不在 Deployment `env:` 重复。
+  将来真要多副本，再切 `USE_REDIS_STREAMS`（需要引入 Redis）。
+- **验证方法**（真机，待跑）：改完清单后 rollout 重启 portal → 启动日志不再出现
+  `scheduler NOT started` 与 `PERMANENTLY unavailable` → `POST /api/schedules` 不再 503、`GET /` 仍 200。
+- **口径**：当前镜像来自 ACR 的 LibreChat 二开；本次只改部署清单、不改镜像，也不新增 PVC/PV。
+- **状态**：已修待真机验（仓内清单与断言已落；真机未跑，上述判据均为「待验证」）。
