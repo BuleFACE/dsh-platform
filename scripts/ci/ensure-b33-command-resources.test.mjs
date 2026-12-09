@@ -45,7 +45,8 @@ test('readConfig：默认值与期望资源形状（2 流 + 1 KV + 1 声明主�
   assert.equal(cmd.discard, 'old');
   assert.equal(cmd.max_msgs, COMMAND_MAX_MSGS);
   assert.equal(cmd.max_age, COMMANDS_MAX_AGE_NS);
-  assert.equal(COMMANDS_MAX_AGE_NS, 24 * DAY_NS);
+  assert.equal(COMMANDS_MAX_AGE_NS, DAY_NS);
+  assert.equal(COMMANDS_MAX_AGE_NS, 24 * 60 * 60 * 1_000_000_000);
   assert.equal(cmd.num_replicas, 1);
 
   const dlq = resources.streams[1];
@@ -207,16 +208,24 @@ test('ensureKV：不存在 → created；一致 → unchanged；漂移 → updat
   const desired = desiredResources(readConfig({})).kvs[0];
   const existing = {};
   const jsm = fakeJsm({ existing });
+  let ttlMs;
   const js = {
     views: {
       kv: async (name, opts) => {
-        existing[`KV_${name}`] = { config: { max_age: opts.ttl, max_msgs_per_subject: opts.history } };
+        ttlMs = opts.ttl;
+        // 模拟库内 nanos(ms) 换算：backing 流 max_age 以纳秒存储。
+        existing[`KV_${name}`] = {
+          config: { max_age: opts.ttl * 1_000_000, max_msgs_per_subject: opts.history },
+        };
       },
     },
   };
 
   const first = await ensureKV(js, jsm, desired, silent);
   assert.equal(first.action, 'created');
+  // views.kv 的 ttl 选项单位为毫秒；换算回纳秒应等于声明的 24h。
+  assert.equal(ttlMs, Math.round(KV_TTL_NS / 1_000_000));
+  assert.equal(ttlMs * 1_000_000, KV_TTL_NS);
 
   const second = await ensureKV(js, jsm, desired, silent);
   assert.equal(second.action, 'unchanged');

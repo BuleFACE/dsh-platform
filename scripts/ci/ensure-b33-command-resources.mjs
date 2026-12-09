@@ -29,13 +29,15 @@
  */
 import { pathToFileURL } from 'node:url';
 
-/** 1 天，单位纳秒（NATS 时间字段是纳秒）。 */
-export const DAY_NS = 24 * 60 * 60 * 1_000_000_000;
+/** 1 小时，单位纳秒（NATS 时间字段是纳秒）。 */
+export const HOUR_NS = 60 * 60 * 1_000_000_000;
+/** 1 天 = 24h，单位纳秒。 */
+export const DAY_NS = 24 * HOUR_NS;
 /** DSH_COMMANDS 流保留 24h；DSH_COMMANDS_DLQ 流保留 7d。 */
-export const COMMANDS_MAX_AGE_NS = 24 * DAY_NS;
+export const COMMANDS_MAX_AGE_NS = DAY_NS;
 export const DLQ_MAX_AGE_NS = 7 * DAY_NS;
 /** KV `dsh_command_state` 桶级 ttl 24h；history=1。 */
-export const KV_TTL_NS = 24 * DAY_NS;
+export const KV_TTL_NS = DAY_NS;
 export const KV_HISTORY = 1;
 /** DSH_COMMANDS 流 max_msgs=1000000（立项书 §4.2）。 */
 export const COMMAND_MAX_MSGS = 1_000_000;
@@ -188,7 +190,8 @@ export async function ensureKV(js, jsm, desired, log = console.log) {
     info = await jsm.streams.info(backingName);
   } catch (error) {
     if (!isNotFound(error)) throw error;
-    await js.views.kv(desired.name, { ttl: desired.ttlNs, history: desired.history });
+    // views.kv 的 ttl 选项单位为毫秒（库内 nanos(ms) 转纳秒）；此处由 ns 换算。
+    await js.views.kv(desired.name, { ttl: Math.round(desired.ttlNs / 1_000_000), history: desired.history });
     log(`[ensure-b33] KV ${desired.name} created ttl=${desired.ttlNs}ns history=${desired.history}`);
     return { name: desired.name, kind: 'kv', action: 'created', drifted: [] };
   }

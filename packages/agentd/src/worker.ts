@@ -1,21 +1,23 @@
 /**
- * B33-I06 · agentd worker 骨架：JetStream 消费编排。
+ * B33-I07 · agentd worker：JetStream 消费编排 + 命令幂等 / 结果 KV。
  *
- * 职责（契约 §5 / §8）：
+ * 职责（契约 §5 / §6 / §8）：
  * 1. 持久消费者 `agentd-worker` 过滤 `dsh.cmd.>`，显式 ACK；
  * 2. 按 `sessionId` 串行链分片，同 sid 严格串行，跨 sid 并行；
  * 3. 信封校验复用冻结 schema（`envelope.ts`）；非法信封 TERM 终止投递，不重投；
  * 4. 并发上限 `AGENTD_MAX_INFLIGHT`（默认 16）：在飞数达上限不再抢新消息；
- * 5. 优雅停机：SIGTERM → 停止拉取 → drain 在途 → 关闭连接。
+ * 5. 幂等：`commandId` 命中既有终态直接回旧结果（处理器不重调）；同 commandId 进程内单飞；
+ *    状态落盘 `dsh_command_state` KV（桶级 ttl=24h，history=1）；
+ * 6. 优雅停机：SIGTERM → 停止拉取 → drain 在途 → 关闭连接。
  *
- * 边界：不建流（流归 I05 资源脚本 / I11 initContainer）；不写 `dsh_command_state`
- * KV（归 I07，仅留 `IdempotencyHook` 接入点）；不写 REST 路由（归 I08）；
+ * 边界：不建流（流归 I05 资源脚本 / I11 initContainer）；不写 REST 路由（归 I08）；
  * 不含任何 IM / Matrix 交互代码。
  */
 import {
   AckPolicy,
   DeliverPolicy,
   ReplayPolicy,
+  StorageType,
   connect,
   nanos,
   type Consumer,
@@ -24,7 +26,13 @@ import {
 } from 'nats';
 import { validateEnvelope } from './envelope.js';
 import { SessionChains } from './session-chain.js';
-import type { CommandEnvelope, WorkerConfig } from './types.js';
+import {
+  DEFAULT_STATE_KV_NAME,
+  IdempotencyService,
+  NatsCommandStateStore,
+  type CommandStateStore,
+} from './idempotency.js';
+import type { CommandEnvelope, CommandOutcome, IdempotencyHook, WorkerConfig } from './types.js';
 
 /** 命令流默认名（worker 不建流，仅消费）。 */
 export const DEFAULT_STREAM_NAME = 'DSH_COMMANDS';
@@ -58,8 +66,10 @@ function readPositiveInt(raw: string | undefined, fallback: number): number {
 }
 
 export interface AgentdWorkerOptions {
-  /** 幂等接入点（I07 落地；骨架默认空实现，不写 KV）。 */
-  idempotency?: import('./types.js').IdempotencyHook;
+  /** 幂等接入点（默认由 worker 按连接构造 `IdempotencyService`；测试可注入假实现）。 */
+  idempotency?: IdempotencyHook;
+  /** 测试注入状态存储；生产由 worker 按连接打开 `dsh_command_state` 桶。 */
+  stateStore?: CommandStateStore;
 }
 
 /**
@@ -73,7 +83,8 @@ export class AgentdWorker {
     ackWaitMs: number;
   };
   private readonly chains = new SessionChains();
-  private readonly idempotency: import('./types.js').IdempotencyHook | undefined;
+  private idempotency: IdempotencyHook | null = null;
+  private readonly injectedStore: CommandStateStore | null;
   private nc: NatsConnection | null = null;
   private consumer: Consumer | null = null;
   private stopping = false;
@@ -90,9 +101,12 @@ export class AgentdWorker {
       durableName: config.durableName ?? DEFAULT_DURABLE_NAME,
       maxInflight,
       ackWaitMs: config.ackWaitBufferMs ?? DEFAULT_ACK_WAIT_MS,
+      stateKvName: config.stateKvName ?? DEFAULT_STATE_KV_NAME,
+      stateStorage: config.stateStorage ?? StorageType.File,
       handler: config.handler,
     };
-    this.idempotency = options.idempotency;
+    this.idempotency = options.idempotency ?? null;
+    this.injectedStore = options.stateStore ?? null;
   }
 
   get activeCount(): number {
@@ -117,6 +131,16 @@ export class AgentdWorker {
       waitOnFirstConnect: true,
       name: this.config.durableName,
     });
+    if (this.idempotency === null) {
+      const store =
+        this.injectedStore ??
+        (await NatsCommandStateStore.open(
+          this.requireConnection().jetstream(),
+          this.config.stateKvName,
+          this.config.stateStorage,
+        ));
+      this.idempotency = new IdempotencyService(store);
+    }
     this.consumer = await this.ensureConsumer();
     this.loopDone = this.loop();
   }
@@ -212,40 +236,59 @@ export class AgentdWorker {
       return;
     }
 
-    // TODO(I07): 幂等接入点——先 lookup(commandId)；命中既有终态则直接 ACK 返回，不重复执行。
-    // 当前骨架不做二次投递去重，不写 dsh_command_state KV。
-    void this.idempotency;
+    void this.runWithIdempotency(envelope, msg).catch((error) => {
+      // 链上未预期的兜底：尽量 NAK 让服务端重投；ACK/NAK 已发过的消息重复调用是 no-op。
+      console.error(`[agentd] 命令处置异常: ${error instanceof Error ? error.message : String(error)}`);
+      try {
+        msg.nak();
+      } catch {
+        // 连接已关闭等情形不再二次动作。
+      }
+    });
+  }
 
-    void this.chains
-      .enqueue(envelope.sessionId, async () => {
-        let outcome;
-        try {
-          outcome = await this.config.handler(envelope);
-        } catch (error) {
-          // 处理器抛错按可重试失败（引擎 5xx / 崩溃口径）NAK；
-          // 不可重试错误（如 SESSION_EVENTS_TRIMMED）应由 handler 以 outcome.retryable=false 透出。
-          outcome = {
-            status: 'failed' as const,
-            retryable: true,
-            error: { code: 'HANDLER_EXCEPTION', message: error instanceof Error ? error.message : String(error) },
-          };
-        }
-        if (outcome.retryable) {
-          msg.nak();
-        } else {
-          // succeeded / failed（不可重试）/ timeout：终态 ACK，不重试（契约 §8）。
-          msg.ack();
-        }
-      })
-      .catch((error) => {
-        // 链上未预期的兜底：尽量 NAK 让服务端重投；ACK/NAK 已发过的消息重复调用是 no-op。
-        console.error(`[agentd] 命令处置异常: ${error instanceof Error ? error.message : String(error)}`);
-        try {
-          msg.nak();
-        } catch {
-          // 连接已关闭等情形不再二次动作。
-        }
-      });
+  private async runWithIdempotency(envelope: CommandEnvelope, msg: JsMsg): Promise<void> {
+    const idem = this.requireIdempotency();
+    const decision = await idem.preProcess(envelope);
+    if (decision.kind === 'replay') {
+      // 既有终态：直接回旧结果，处理器不被再次调用（判据 1）。
+      msg.ack();
+      return;
+    }
+    await this.chains.enqueue(envelope.sessionId, async () => {
+      if (decision.kind === 'attach') {
+        // 后到者挂载同一在途结果；在途收尾后 ACK（判据 2 单飞）。
+        await decision.wait;
+        msg.ack();
+        return;
+      }
+      await idem.markRunning(envelope, decision.record);
+      let outcome: CommandOutcome;
+      try {
+        outcome = await this.config.handler(envelope);
+      } catch (error) {
+        // 处理器抛错按可重试失败（引擎 5xx / 崩溃口径）NAK；
+        // 不可重试错误（如 SESSION_EVENTS_TRIMMED）应由 handler 以 outcome.retryable=false 透出。
+        outcome = {
+          status: 'failed',
+          retryable: true,
+          error: { code: 'HANDLER_EXCEPTION', message: error instanceof Error ? error.message : String(error) },
+        };
+      }
+      await idem.settle(envelope, outcome, decision.record);
+      idem.release(envelope.commandId);
+      if (outcome.retryable) {
+        msg.nak();
+      } else {
+        // succeeded / failed（不可重试）/ timeout：终态 ACK，不重试（契约 §8）。
+        msg.ack();
+      }
+    });
+  }
+
+  private requireIdempotency(): IdempotencyHook {
+    if (this.idempotency === null) throw new Error('幂等服务尚未初始化');
+    return this.idempotency;
   }
 
   private requireConnection(): NatsConnection {
