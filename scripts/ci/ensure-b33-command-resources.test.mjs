@@ -25,6 +25,21 @@ import {
 
 const silent = () => {};
 
+/** 去掉尾部 `>` 通配段，得到主题前缀（如 `dsh.cmd.>` → `dsh.cmd.`）。 */
+function subjectPrefix(subject) {
+  return subject.endsWith('>') ? subject.slice(0, -1) : subject;
+}
+
+/**
+ * 两条流主题是否构成包含 / 重叠：任一前缀以另一个前缀为头即判 overlap。
+ * C09 防回退用：命令流 `dsh.cmd.>` 与死信流 `dsh.dlq.cmd.>` 必须互不包住。
+ */
+function subjectsOverlap(a, b) {
+  const pa = subjectPrefix(a);
+  const pb = subjectPrefix(b);
+  return pb.startsWith(pa) || pa.startsWith(pb);
+}
+
 test('readConfig：默认值与期望资源形状（2 流 + 1 KV + 1 声明主题）', () => {
   const config = readConfig({});
   assert.equal(config.url, 'nats://127.0.0.1:4222');
@@ -50,18 +65,34 @@ test('readConfig：默认值与期望资源形状（2 流 + 1 KV + 1 声明主�
   assert.equal(cmd.num_replicas, 1);
 
   const dlq = resources.streams[1];
-  assert.deepEqual(dlq.subjects, ['dsh.cmd.dlq.>']);
+  assert.deepEqual(dlq.subjects, ['dsh.dlq.cmd.>']);
   assert.equal(dlq.max_age, DLQ_MAX_AGE_NS);
   assert.equal(DLQ_MAX_AGE_NS, 7 * DAY_NS);
   assert.equal(dlq.num_replicas, 1);
   // DLQ 不声明 max_msgs（立项书 §4.2 DLQ 行无该参数）
   assert.equal(dlq.max_msgs, undefined);
 
+  // C09 结构性约束：死信主题必须在命令前缀之外，且与命令流主题互不包含
+  // （NATS 同一账号内流主题不得重叠；命令流尾部通配会吃掉其前缀之下的死信主题）。
+  assert.ok(!config.dlq.subject.startsWith('dsh.cmd.'));
+  assert.equal(subjectsOverlap(config.commands.subject, config.dlq.subject), false);
+
   const kv = resources.kvs[0];
   assert.equal(kv.ttlNs, KV_TTL_NS);
   assert.equal(kv.history, KV_HISTORY);
 
   assert.equal(resources.subjects[0].name, 'dsh.cmdresult.<commandId>');
+});
+
+test('C09 防回退：死信主题不在命令前缀内，与命令流主题互不包含', () => {
+  const config = readConfig({});
+  assert.equal(config.commands.subject, 'dsh.cmd.>');
+  assert.equal(config.dlq.subject, 'dsh.dlq.cmd.>');
+  // 死信不得回到 `dsh.cmd.` 前缀之下（否则被命令流 tail wildcard 吃掉、建流 overlap）。
+  assert.ok(!config.dlq.subject.startsWith('dsh.cmd.'));
+  // 两条流主题互不构成包含关系。
+  assert.equal(subjectsOverlap(config.commands.subject, config.dlq.subject), false);
+  assert.equal(subjectsOverlap(config.dlq.subject, config.commands.subject), false);
 });
 
 test('readConfig：env 覆盖生效；非法 max_msgs / 空 URL 报错', () => {
