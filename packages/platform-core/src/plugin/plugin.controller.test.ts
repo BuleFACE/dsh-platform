@@ -10,11 +10,13 @@
  *   ⑥ 鉴权 fail-closed、scope 闸门、404/400 形状。
  */
 
+import type { IncomingMessage } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import {
   PluginController,
   matchPluginRoute,
   staticPluginTokenAuth,
+  readPluginBody,
   type PluginControllerOptions,
   type PluginHttpRequest,
   type PluginHttpResponse,
@@ -283,5 +285,37 @@ describe('verify：版本与校验值逐字段比对（B32-I12 · 判据 B 档�
     const res = await verify(controller, 'plg_nope');
     expect(res.status).toBe(404);
     expect(errorCode(res)).toBe('PLUGIN_NOT_FOUND');
+  });
+});
+
+/* ───────────────────────────── B33-I03 · body 读取优先级 ───────────────────────────── */
+
+function fakePluginReq(init: { body?: unknown; chunks?: string[] }): IncomingMessage {
+  const req: Record<string | symbol, unknown> = {};
+  if ('body' in init) req.body = init.body;
+  req[Symbol.asyncIterator] = async function* iterate() {
+    for (const chunk of init.chunks ?? []) yield Buffer.from(chunk, 'utf8');
+  };
+  return req as unknown as IncomingMessage;
+}
+
+describe('B33-I03 · readPluginBody：已解析过就直接用，没解析才读流', () => {
+  it('express.json 已解析成对象 → 重新序列化，不再读空流（流是空的）', async () => {
+    const text = await readPluginBody(fakePluginReq({ body: { name: 'task-helper' } }), 1024);
+    expect(JSON.parse(text as string)).toEqual({ name: 'task-helper' });
+  });
+
+  it('已解析成字符串（text/plain）→ 原样回，不二次 JSON 编码', async () => {
+    expect(await readPluginBody(fakePluginReq({ body: 'a=1' }), 1024)).toBe('a=1');
+  });
+
+  it('未解析（无 body）→ 读流拼起来', async () => {
+    const text = await readPluginBody(fakePluginReq({ chunks: ['{"name":', '"x"}'] }), 1024);
+    expect(text).toBe('{"name":"x"}');
+  });
+
+  it('已解析但序列化后超限 → null（调用方回 400）', async () => {
+    const body = { blob: 'y'.repeat(1025) };
+    expect(await readPluginBody(fakePluginReq({ body }), 1024)).toBeNull();
   });
 });

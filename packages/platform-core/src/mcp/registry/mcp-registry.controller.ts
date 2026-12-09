@@ -689,21 +689,45 @@ async function readBody(req: IncomingMessage, limit: number): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+/**
+ * 取请求体（B33-I03 真机修复，口径同 B30-I17 `readMountBody` / plugin `readPluginBody`）。
+ *
+ * Nest 的 Express 适配器在模块中间件之前就装了 `express.json()`；对 `application/json`
+ * 请求，原始流已被它消费完，这里再读流只能读到空串。已经解析过就把解析结果重新序列化成
+ * 字符串（控制器仍只认 `string`），没解析过才读流；超限回 `null`（调用方回 400）。
+ */
+export async function readMcpRegistryBody(req: IncomingMessage, limit: number): Promise<string | null> {
+  const parsed = (req as IncomingMessage & { body?: unknown }).body;
+  if (parsed !== undefined && parsed !== null && !Buffer.isBuffer(parsed)) {
+    const text = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+    return Buffer.byteLength(text, 'utf8') > limit ? null : text;
+  }
+  return readBody(req, limit);
+}
+
 export function createMcpRegistryNodeHandler(
   controller: McpRegistryController,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
     void (async () => {
-      let body = '';
+      let body: string | null = '';
       try {
         const shellMethod = (req.method ?? 'GET').toUpperCase();
         if (shellMethod === 'POST' || shellMethod === 'PATCH') {
-          body = await readBody(req, controller.maxBodyBytes);
+          body = await readMcpRegistryBody(req, controller.maxBodyBytes);
         }
       } catch {
         res.statusCode = 400;
         res.setHeader('content-type', 'application/json; charset=utf-8');
         res.end(JSON.stringify({ error: { code: 'INVALID_ARGUMENT', message: 'body 读取失败或超限' } }));
+        return;
+      }
+      if (body === null) {
+        res.statusCode = 400;
+        res.setHeader('content-type', 'application/json; charset=utf-8');
+        res.end(
+          JSON.stringify({ error: { code: 'INVALID_ARGUMENT', message: `body 超过上限 ${controller.maxBodyBytes} 字节` } }),
+        );
         return;
       }
       const headers: Record<string, string | undefined> = {};
