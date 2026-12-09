@@ -1,0 +1,231 @@
+/**
+ * B33-I06 · worker 骨架集成单测（本地内存 nats-server，不连测试机、不建现场流）。
+ *
+ * 覆盖判据：
+ * - inflight 上限：在飞数达 `AGENTD_MAX_INFLIGHT` 不再抢新消息；
+ * - 同 sid 串行：同一 sessionId 严格串行，前一条终态后下一条才开始；
+ * - 跨 sid 并行：不同 sessionId 区间可重叠；
+ * - 非法信封：TERM 终止投递，不进处理器；
+ * - 优雅停机：停止拉取 → drain 在途 → 退出；
+ * - 可重试失败：NAK 重投后成功 ACK（max_deliver=3 口径）。
+ *
+ * 每个用例独立建一条测试流，避免持久消费者跨用例全量重放造成串扰。
+ */
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  RetentionPolicy,
+  StorageType,
+  StringCodec,
+  connect,
+  nanos,
+  type JetStreamClient,
+  type JetStreamManager,
+  type NatsConnection,
+} from 'nats';
+import { AgentdWorker } from '../src/worker.js';
+import { hasLocalNatsServer, startLocalNatsServer, type LocalNatsServer } from './nats-helper.js';
+import type { CommandEnvelope, CommandHandler, CommandOutcome } from '../src/types.js';
+
+const ACK_WAIT_MS = 300;
+
+const describeLocal = hasLocalNatsServer ? describe : describe.skip;
+
+let server: LocalNatsServer;
+let nc: NatsConnection;
+let js: JetStreamClient;
+let jsm: JetStreamManager;
+let seq = 0;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(cond: () => boolean, timeoutMs = 3_000, intervalMs = 20): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error('waitFor 超时');
+    await sleep(intervalMs);
+  }
+}
+
+/** 测试流句柄：流名 + 该用例独占的主题前缀（避免多条流主题重叠）。 */
+interface TestStream {
+  streamName: string;
+  subjectPrefix: string;
+}
+
+/** 为单个用例建一条独立测试流（本地内存，非现场流；主题前缀按用例隔离）。 */
+async function ensureStream(tag: string): Promise<TestStream> {
+  const streamName = `DSH_TEST_${tag}`;
+  await jsm.streams.add({
+    name: streamName,
+    subjects: [`dsh.cmd.${tag}.>`],
+    retention: RetentionPolicy.Limits,
+    storage: StorageType.Memory,
+    max_msgs: 10_000,
+    max_age: nanos(3_600_000),
+    num_replicas: 1,
+  });
+  return { streamName, subjectPrefix: `dsh.cmd.${tag}` };
+}
+
+function makeEnvelope(over: Partial<CommandEnvelope> = {}): CommandEnvelope {
+  seq += 1;
+  return {
+    commandId: `cmd-i06-${Date.now().toString(36)}-${seq}`,
+    sessionId: 's-default',
+    verb: 'turn',
+    domain: 'business',
+    type: 'command.turn',
+    issuedAt: '2026-12-09T12:00:00.000Z',
+    deadlineMs: 120_000,
+    producer: 'platform-core',
+    caller: { kind: 'rest', id: 'token:c7', scopes: ['session:write'] },
+    traceId: `trace-${seq}`,
+    schemaVersion: '1.0',
+    payload: {
+      input: 'ping',
+      presetId: 'dsh-default',
+      dsh: { seq: 0, time: '2026-12-09T12:00:00.120Z', data: { turnId: 't-1', text: 'ping' } },
+    },
+    ...over,
+  };
+}
+
+async function publish(stream: TestStream, env: CommandEnvelope): Promise<void> {
+  const codec = StringCodec();
+  await js.publish(`${stream.subjectPrefix}.${env.sessionId}.${env.verb}`, codec.encode(JSON.stringify(env)), {
+    expect: { streamName: stream.streamName },
+  });
+}
+
+beforeAll(async () => {
+  if (!hasLocalNatsServer) return;
+  server = await startLocalNatsServer();
+  nc = await connect({ servers: server.url, waitOnFirstConnect: true, maxReconnectAttempts: 3 });
+  js = nc.jetstream();
+  jsm = await nc.jetstreamManager();
+});
+
+afterAll(async () => {
+  if (nc && !nc.isClosed()) await nc.close();
+  if (server) await server.stop();
+});
+
+describeLocal('agentd worker 骨架（本地 nats-server）', () => {
+  it('inflight 上限：在飞数达 maxInflight 不再抢新消息', async () => {
+    const stream = await ensureStream('inflight');
+    let calls = 0;
+    let maxActive = 0;
+    const handler: CommandHandler = async () => {
+      calls += 1;
+      await sleep(120);
+      return { status: 'succeeded', retryable: false };
+    };
+    const worker = new AgentdWorker(
+      { natsUrl: server.url, streamName: stream.streamName, durableName: 'd-inflight', maxInflight: 2, ackWaitBufferMs: ACK_WAIT_MS, handler },
+    );
+    await worker.start();
+    // 不同 sid 才能并行，以此压测 inflight 上限；同 sid 串行口径见下一条用例。
+    for (let i = 0; i < 6; i += 1) {
+      await publish(stream, makeEnvelope({ sessionId: `s-inflight-${i}` }));
+    }
+    // 采样在飞峰值，直到 6 条全部进入终态。
+    const sample = setInterval(() => {
+      maxActive = Math.max(maxActive, worker.activeCount);
+    }, 10);
+    await waitFor(() => calls === 6, 3_000);
+    clearInterval(sample);
+    await worker.stop();
+    expect(calls).toBe(6);
+    expect(maxActive).toBeLessThanOrEqual(2);
+  });
+
+  it('同 sid 严格串行，跨 sid 可并行', async () => {
+    const stream = await ensureStream('serial');
+    const events: Array<{ sid: string; start: number; end: number }> = [];
+    const handler: CommandHandler = async (env) => {
+      const start = Date.now();
+      await sleep(50);
+      events.push({ sid: env.sessionId, start, end: Date.now() });
+      return { status: 'succeeded', retryable: false };
+    };
+    const worker = new AgentdWorker(
+      { natsUrl: server.url, streamName: stream.streamName, durableName: 'd-serial', maxInflight: 4, ackWaitBufferMs: ACK_WAIT_MS, handler },
+    );
+    await worker.start();
+    for (let i = 0; i < 3; i += 1) {
+      await publish(stream, makeEnvelope({ sessionId: 's-alpha' }));
+    }
+    for (let i = 0; i < 2; i += 1) {
+      await publish(stream, makeEnvelope({ sessionId: 's-beta' }));
+    }
+    await waitFor(() => events.length === 5, 3_000);
+    await worker.stop();
+
+    const alpha = events.filter((e) => e.sid === 's-alpha').sort((a, b) => a.start - b.start);
+    // 同 sid：前一条 end ≤ 后一条 start（留 1ms 时钟抖动余量）。
+    for (let i = 1; i < alpha.length; i += 1) {
+      expect(alpha[i - 1]!.end).toBeLessThanOrEqual(alpha[i]!.start + 1);
+    }
+    // 跨 sid：alpha 与 beta 区间至少有一次重叠。
+    const beta = events.filter((e) => e.sid === 's-beta');
+    const overlap = alpha.some((a) => beta.some((b) => a.start < b.end && b.start < a.end));
+    expect(overlap).toBe(true);
+  });
+
+  it('非法信封 TERM 终止投递，不进处理器', async () => {
+    const stream = await ensureStream('invalid');
+    const spy = vi.fn<CommandHandler>(async () => ({ status: 'succeeded', retryable: false }));
+    const worker = new AgentdWorker(
+      { natsUrl: server.url, streamName: stream.streamName, durableName: 'd-invalid', maxInflight: 2, ackWaitBufferMs: ACK_WAIT_MS, handler: spy },
+    );
+    await worker.start();
+    await publish(stream, makeEnvelope({ verb: 'bogus', type: 'command.bogus' }));
+    await sleep(500);
+    expect(spy).not.toHaveBeenCalled();
+    await worker.stop();
+  });
+
+  it('优雅停机：停止拉取 → drain 在途 → 退出', async () => {
+    const stream = await ensureStream('shutdown');
+    let resolveOutcome!: (outcome: CommandOutcome) => void;
+    const handler: CommandHandler = async () =>
+      new Promise<CommandOutcome>((resolve) => {
+        resolveOutcome = resolve;
+      });
+    const worker = new AgentdWorker(
+      { natsUrl: server.url, streamName: stream.streamName, durableName: 'd-shutdown', maxInflight: 2, ackWaitBufferMs: ACK_WAIT_MS, handler },
+    );
+    await worker.start();
+    await publish(stream, makeEnvelope({ sessionId: 's-shutdown' }));
+    await waitFor(() => worker.activeCount === 1, 2_000);
+    const stopPromise = worker.stop();
+    resolveOutcome({ status: 'succeeded', retryable: false });
+    await stopPromise;
+    expect(worker.activeCount).toBe(0);
+    expect(worker.pendingCount).toBe(0);
+  });
+
+  it('可重试失败 NAK 重投后成功 ACK', async () => {
+    const stream = await ensureStream('retry');
+    const calls = new Map<string, number>();
+    const handler: CommandHandler = async (env) => {
+      const n = (calls.get(env.commandId) ?? 0) + 1;
+      calls.set(env.commandId, n);
+      if (n === 1) {
+        return { status: 'failed', retryable: true, error: { code: 'ENGINE_5XX', message: 'boom' } };
+      }
+      return { status: 'succeeded', retryable: false };
+    };
+    const worker = new AgentdWorker(
+      { natsUrl: server.url, streamName: stream.streamName, durableName: 'd-retry', maxInflight: 2, ackWaitBufferMs: ACK_WAIT_MS, handler },
+    );
+    await worker.start();
+    const env = makeEnvelope({ sessionId: 's-retry' });
+    await publish(stream, env);
+    await waitFor(() => calls.get(env.commandId) === 2, 5_000);
+    await worker.stop();
+    expect(calls.get(env.commandId)).toBe(2);
+  });
+});
