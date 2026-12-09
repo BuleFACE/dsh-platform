@@ -63,6 +63,8 @@ test('readConfig：默认值与期望资源形状（2 流 + 1 KV + 1 声明主�
   assert.equal(COMMANDS_MAX_AGE_NS, DAY_NS);
   assert.equal(COMMANDS_MAX_AGE_NS, 24 * 60 * 60 * 1_000_000_000);
   assert.equal(cmd.num_replicas, 1);
+  // C10：per-msg TTL 开关只在命令流开启（2.15 基线）；DLQ / KV 不声明该字段。
+  assert.equal(cmd.allow_msg_ttl, true);
 
   const dlq = resources.streams[1];
   assert.deepEqual(dlq.subjects, ['dsh.dlq.cmd.>']);
@@ -71,6 +73,8 @@ test('readConfig：默认值与期望资源形状（2 流 + 1 KV + 1 声明主�
   assert.equal(dlq.num_replicas, 1);
   // DLQ 不声明 max_msgs（立项书 §4.2 DLQ 行无该参数）
   assert.equal(dlq.max_msgs, undefined);
+  // DLQ 期望对象里不含 per-msg TTL 开关字段（硬判据）
+  assert.equal('allow_msg_ttl' in dlq, false);
 
   // C09 结构性约束：死信主题必须在命令前缀之外，且与命令流主题互不包含
   // （NATS 同一账号内流主题不得重叠；命令流尾部通配会吃掉其前缀之下的死信主题）。
@@ -80,8 +84,22 @@ test('readConfig：默认值与期望资源形状（2 流 + 1 KV + 1 声明主�
   const kv = resources.kvs[0];
   assert.equal(kv.ttlNs, KV_TTL_NS);
   assert.equal(kv.history, KV_HISTORY);
+  // KV 期望对象里不含 per-msg TTL 开关字段（硬判据）
+  assert.equal('allow_msg_ttl' in kv, false);
 
   assert.equal(resources.subjects[0].name, 'dsh.cmdresult.<commandId>');
+});
+
+test('C10 防回退：allow_msg_ttl 只在 DSH_COMMANDS 期望对象里，DLQ/KV 不携带该字段', () => {
+  const resources = desiredResources(readConfig({}));
+  const [cmd, dlq] = resources.streams;
+  assert.equal(cmd.allow_msg_ttl, true);
+  assert.equal('allow_msg_ttl' in dlq, false);
+  for (const kv of resources.kvs) {
+    assert.equal('allow_msg_ttl' in kv, false);
+  }
+  // 同一开关不得在第二条流 / 任何 KV 桶上重复声明。
+  assert.deepEqual(resources.streams.map((s) => s.allow_msg_ttl), [true, undefined]);
 });
 
 test('C09 防回退：死信主题不在命令前缀内，与命令流主题互不包含', () => {
@@ -126,6 +144,7 @@ test('diffStream：一致返回空数组（实际多出的字段不算漂移）'
       max_msgs: desired.max_msgs,
       max_age: desired.max_age,
       num_replicas: 1,
+      allow_msg_ttl: true,
       // 服务端自己补的字段
       max_consumers: -1,
       sealed: false,
@@ -145,6 +164,7 @@ test('diffStream：逐项抓漂移（只报声明字段；subjects 顺序无关�
       max_msgs: desired.max_msgs,
       max_age: desired.max_age,
       num_replicas: 1,
+      allow_msg_ttl: true,
     },
   };
   assert.deepEqual(diffStream({ config: { ...base.config, subjects: ['dsh.cmd.>', 'dsh.x.>'] } }, desired), ['subjects']);

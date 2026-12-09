@@ -9,6 +9,9 @@
  */
 
 import { TextDecoder, TextEncoder } from 'node:util';
+import { headers as natsHeaders, type MsgHdrs } from 'nats';
+
+import { COMMAND_MSG_TTL_HEADER, COMMAND_MSG_TTL_VALUE } from './config.js';
 
 /** 命令状态机状态闭集（契约 §6：accepted → running → 终态）。 */
 export type CommandStateStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'timeout';
@@ -113,7 +116,7 @@ export interface CommandJetStreamLike {
   publish(
     subject: string,
     payload: Uint8Array,
-    options?: { msgID?: string; timeout?: number },
+    options?: { msgID?: string; timeout?: number; headers?: MsgHdrs },
   ): Promise<{ seq: number; duplicate?: boolean }>;
   views: { kv(name: string): Promise<CommandKvLike> };
 }
@@ -138,7 +141,12 @@ export class NatsCommandStateStore implements CommandStateStore {
   }
 }
 
-/** JetStream publish 适配（Msg-Id = commandId，服务端按 duplicate_window 去重）。 */
+/**
+ * JetStream publish 适配（Msg-Id = commandId，服务端按 duplicate_window 去重）。
+ *
+ * C10：每条命令带在途 TTL header `Nats-TTL=300s`（常量出，不散落字面量）；
+ * 服务端不支持 per-msg TTL 时由发布报错暴露，**不做静默降级**——门面不在此判断能力位。
+ */
 export class JetStreamCommandPublisher implements CommandPublisher {
   private readonly encoder = new TextEncoder();
 
@@ -150,6 +158,8 @@ export class JetStreamCommandPublisher implements CommandPublisher {
     msgId: string,
   ): Promise<{ seq: number; duplicate?: boolean }> {
     const payload = this.encoder.encode(JSON.stringify(envelope));
-    return this.js.publish(subject, payload, { msgID: msgId, timeout: this.timeoutMs });
+    const headers: MsgHdrs = natsHeaders();
+    headers.set(COMMAND_MSG_TTL_HEADER, COMMAND_MSG_TTL_VALUE);
+    return this.js.publish(subject, payload, { msgID: msgId, timeout: this.timeoutMs, headers });
   }
 }

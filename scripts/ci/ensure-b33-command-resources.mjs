@@ -9,10 +9,13 @@
  *   1. **幂等三态**：`created`（不存在→建）/ `unchanged`（一致→跳过）/ `updated`（漂移→对齐）；
  *      update 是「先合并再整体替换」，不丢既有未声明字段。
  *   2. **只对齐声明字段**：subjects / retention / storage / discard / max_msgs /
- *      max_age / num_replicas；KV 对齐 ttl（max_age）与 history（max_msgs_per_subject）。
+ *      max_age / num_replicas / allow_msg_ttl；KV 对齐 ttl（max_age）与 history（max_msgs_per_subject）。
  *      其余字段一律不动。
- *   3. **禁止逐消息 TTL**：现场 server 2.10.29 拒流级逐消息 TTL 开关（400，G-1 L1）；
- *      本脚本不写该开关字段，命令状态过期只靠 KV 桶级 ttl。
+ *   3. **per-msg TTL 只在命令流开启**（2026-12-10 口径，NATS 2.15 基线）：
+ *      `DSH_COMMANDS` 声明 `allow_msg_ttl=true`，发布侧以 `Nats-TTL=300s` 携带在途 TTL
+ *      （命令 5 分钟未被消费即作废，防止堆积后的过期命令被补跑）；
+ *      **`DSH_COMMANDS_DLQ` 与 KV 一律不声明该字段**——DLQ 不吃 per-msg TTL
+ *      （否则死信会自己消失、无法复盘），其过期只靠流 `max_age=7d`；KV 过期只靠桶级 ttl=24h。
  *   4. `replicas=1` 是单节点硬约束（G-1 §二/§五），不得写 3。
  *
  * 用法：
@@ -92,6 +95,8 @@ export function desiredResources(config) {
       max_msgs: config.maxMsgs,
       max_age: COMMANDS_MAX_AGE_NS,
       num_replicas: 1,
+      // per-msg TTL 只在命令流开启：发布侧带 `Nats-TTL=300s`；DLQ / KV 不声明该字段。
+      allow_msg_ttl: true,
     },
     {
       name: config.dlq.name,
@@ -130,7 +135,7 @@ function sameSubjects(actual, desired) {
 export function diffStream(actual, desired) {
   const drifted = [];
   if (!sameSubjects(actual?.config?.subjects, desired.subjects)) drifted.push('subjects');
-  for (const field of ['retention', 'storage', 'discard', 'max_msgs', 'max_age', 'num_replicas']) {
+  for (const field of ['retention', 'storage', 'discard', 'max_msgs', 'max_age', 'num_replicas', 'allow_msg_ttl']) {
     if (desired[field] === undefined) continue;
     if (actual?.config?.[field] !== desired[field]) drifted.push(field);
   }
@@ -226,7 +231,7 @@ function printDryRun(config) {
   process.stdout.write(`[dry-run] 命令面目标资源清单（NATS 未连接）\n`);
   for (const s of streams) {
     process.stdout.write(
-      `  stream  ${s.name}  subjects=${s.subjects.join(',')} retention=${s.retention} storage=${s.storage} discard=${s.discard} max_msgs=${s.max_msgs} max_age=${s.max_age}ns replicas=${s.num_replicas}\n`,
+      `  stream  ${s.name}  subjects=${s.subjects.join(',')} retention=${s.retention} storage=${s.storage} discard=${s.discard} max_msgs=${s.max_msgs} max_age=${s.max_age}ns replicas=${s.num_replicas} allow_msg_ttl=${s.allow_msg_ttl ?? 'false'}\n`,
     );
   }
   for (const k of kvs) {
