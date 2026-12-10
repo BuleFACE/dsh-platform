@@ -18,8 +18,10 @@ export type CommandStateStatus = 'accepted' | 'running' | 'succeeded' | 'failed'
 
 export interface CommandResultRef {
   sessionId: string;
-  /** 取自 `dsh_session_headers`；骨架阶段为 `null`，回填归 I11。 */
+  /** 取自 `dsh_session_headers`；读不到为 `null`（不估算、不偏移）。 */
   lastSequence: number | null;
+  /** 头部序号可读状态：`ok` 取到合法序号；`unavailable` 读不到（`lastSequence=null`）。缺省按 ok 兼容旧记录。 */
+  state?: 'ok' | 'unavailable';
 }
 
 export interface CommandError {
@@ -82,6 +84,24 @@ export function toCommandView(commandId: string, record: CommandStateRecord): Co
   };
 }
 
+/** 结果引用容错：非对象 / 缺 sessionId 按未命中返回 null；`state` 仅在闭集内透出，其余原样保留 `lastSequence`。 */
+function normalizeResultRef(raw: unknown): CommandResultRef | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.sessionId !== 'string' || record.sessionId === '') return null;
+  const lastSequence =
+    typeof record.lastSequence === 'number' && Number.isSafeInteger(record.lastSequence)
+      ? record.lastSequence
+      : null;
+  const state = record.state === 'ok' || record.state === 'unavailable' ? record.state : undefined;
+  return {
+    sessionId: record.sessionId,
+    lastSequence,
+    ...(state === undefined ? {} : { state }),
+  };
+}
+
 /** 脏数据容错：非对象 / 缺状态闭集值的记录按未命中返回 null（读侧不猜）。 */
 function normalizeRecord(raw: unknown): CommandStateRecord | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -89,10 +109,7 @@ function normalizeRecord(raw: unknown): CommandStateRecord | null {
   const status = value.status;
   const allowed: readonly unknown[] = ['accepted', 'running', 'succeeded', 'failed', 'timeout'];
   if (typeof status !== 'string' || !allowed.includes(status)) return null;
-  const resultRef =
-    value.resultRef === null || value.resultRef === undefined
-      ? null
-      : (value.resultRef as CommandResultRef);
+  const resultRef = normalizeResultRef(value.resultRef);
   const error =
     value.error === null || value.error === undefined ? null : (value.error as CommandError);
   return {

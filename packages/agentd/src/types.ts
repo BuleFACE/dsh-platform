@@ -67,11 +67,17 @@ export interface CommandError {
 
 /**
  * 结果引用（契约 §6 `resultRef`）。`lastSequence` 必须取自 `dsh_session_headers`，
- * 不另造计数（对齐 BD35）；骨架阶段处理器未回填时为 `null`。
+ * 不另造计数（对齐 BD35）；读不到（键不存在 / 值不合法 / KV 报错）时保持 `null`。
+ *
+ * `state`：`ok` = 头部可读并取到合法序号；`unavailable` = 头部不可读（`lastSequence`
+ * 保持 `null`，不估算、不偏移、不沿用上一条命令序号）。读侧（platform-core 门面）容忍
+ * 本字段缺省与 `null` 序号。
  */
 export interface CommandResultRef {
   sessionId: string;
   lastSequence: number | null;
+  /** 头部序号可读状态；缺省按 `ok` 兼容旧记录。 */
+  state?: 'ok' | 'unavailable';
 }
 
 /** `dsh_command_state` KV 值形状（契约 §6；字段真值以契约为准）。 */
@@ -137,6 +143,8 @@ export interface WorkerConfig {
   ackWaitBufferMs?: number;
   /** 结果状态桶名（默认 `dsh_command_state`，契约 §2.1）。 */
   stateKvName?: string;
+  /** 会话头部桶名（默认 `dsh_session_headers`；结果回填 `lastSequence` 的只读来源）。 */
+  headerKvName?: string;
   /** 桶 backing 存储（生产 File；测试可注入 Memory）。 */
   stateStorage?: StorageType;
   /** 命令处理器 seam（I11 接桥）。 */

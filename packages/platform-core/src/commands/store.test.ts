@@ -100,4 +100,44 @@ describe('NatsCommandStateStore · 只读适配', () => {
     const storeDirty = await NatsCommandStateStore.open(fakeJs(dirty, { status: 'weird' }), 'dsh_command_state');
     await expect(storeDirty.get('cmd-2')).resolves.toBeNull();
   });
+
+  it('resultRef.state=unavailable 随记录读出（lastSequence=null 容错，不丢记录）', async () => {
+    const record = {
+      status: 'succeeded',
+      attempt: 1,
+      startedAt: null,
+      endedAt: '2026-12-10T00:01:00.000Z',
+      resultRef: { sessionId: 's-1', lastSequence: null, state: 'unavailable' },
+      error: null,
+      retryable: false,
+    };
+    const hit: CapturedPublish[] = [];
+    const store = await NatsCommandStateStore.open(fakeJs(hit, record), 'dsh_command_state');
+    const got = await store.get('cmd-1');
+    expect(got).not.toBeNull();
+    expect(got!.resultRef).toEqual({ sessionId: 's-1', lastSequence: null, state: 'unavailable' });
+  });
+
+  it('resultRef.state 非法值被丢弃；合法 lastSequence 仍保留；非对象 resultRef 按 null', async () => {
+    const record = {
+      status: 'succeeded',
+      attempt: 1,
+      startedAt: null,
+      endedAt: null,
+      resultRef: { sessionId: 's-1', lastSequence: 3, state: 'bogus' },
+      error: null,
+      retryable: false,
+    };
+    const hit: CapturedPublish[] = [];
+    const store = await NatsCommandStateStore.open(fakeJs(hit, record), 'dsh_command_state');
+    const got = await store.get('cmd-1');
+    expect(got!.resultRef).toEqual({ sessionId: 's-1', lastSequence: 3 });
+
+    const noRef: CapturedPublish[] = [];
+    const storeNoRef = await NatsCommandStateStore.open(
+      fakeJs(noRef, { ...record, resultRef: 'nope' }),
+      'dsh_command_state',
+    );
+    expect((await storeNoRef.get('cmd-2'))!.resultRef).toBeNull();
+  });
 });

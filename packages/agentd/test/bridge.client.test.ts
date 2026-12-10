@@ -1,0 +1,138 @@
+/**
+ * B33-I11-r2 · engine-bridge 客户端单测：端点 / 鉴权头 / NDJSON 停流 / 4xx 与 5xx 与网络错误分类。
+ */
+import { describe, expect, it, vi } from 'vitest';
+import {
+  BridgeUpstreamError,
+  EngineBridgeClient,
+} from '../src/bridge/engine-bridge-client.js';
+
+const TOKEN = 'internal-token-secret';
+
+function ndjsonBody(lines: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const line of lines) controller.enqueue(encoder.encode(`${line}\n`));
+      controller.close();
+    },
+  });
+}
+
+function makeClient(fetchImpl: typeof fetch): EngineBridgeClient {
+  return new EngineBridgeClient({
+    baseUrl: 'http://engine-bridge:8100/',
+    internalToken: TOKEN,
+    timeoutMs: 5_000,
+    fetchImpl,
+  });
+}
+
+describe('EngineBridgeClient.turn', () => {
+  it('POST 到 internal turns 端点，透传 payload，带 X-Internal-Token，不发 Bearer', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return new Response(
+        ndjsonBody([JSON.stringify({ type: 'run.started' }), JSON.stringify({ type: 'stream.done' })]),
+        { status: 200, headers: { 'content-type': 'application/x-ndjson' } },
+      );
+    });
+
+    const client = makeClient(fetchImpl);
+    const payload = { input: '你好', presetId: 'p1' };
+    const result = await client.turn('sid-1', payload);
+
+    expect(calls).toHaveLength(1);
+    const [url, init] = calls[0];
+    expect(String(url)).toBe('http://engine-bridge:8100/internal/sessions/sid-1/turns');
+    expect(init?.method).toBe('POST');
+    expect(init?.headers).toMatchObject({ 'x-internal-token': TOKEN });
+    // 鉴权头是 X-Internal-Token，不是 Authorization: Bearer。
+    expect((init?.headers as Record<string, string>).authorization).toBeUndefined();
+    // 请求体原样是信封 payload，不补造 payload.dsh。
+    expect(JSON.parse(String(init?.body))).toEqual(payload);
+    expect((result.lastEvent as { type: string }).type).toBe('stream.done');
+  });
+
+  it('读到 error 事件即停流，不无限挂住', async () => {
+    const fetchImpl = vi.fn(async () =>
+      new Response(
+        ndjsonBody([JSON.stringify({ type: 'error', code: 'E_EXEC' })]),
+        { status: 200 },
+      ),
+    );
+    const client = makeClient(fetchImpl);
+    const result = await client.turn('sid-2', { input: 'x' });
+    expect((result.lastEvent as { code: string }).code).toBe('E_EXEC');
+  });
+
+  it('4xx → 不可重试失败，错误码透出桥侧值', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({ error: { code: 'E_POLICY', message: '拒绝' } }, { status: 422 }),
+    );
+    const client = makeClient(fetchImpl);
+    const error = await client.turn('sid-3', {}).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BridgeUpstreamError);
+    expect((error as BridgeUpstreamError).status).toBe(422);
+    expect((error as BridgeUpstreamError).bridgeCode).toBe('E_POLICY');
+    expect((error as BridgeUpstreamError).retryable).toBe(false);
+  });
+
+  it('5xx → 可重试失败', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ message: '桥炸了' }, { status: 503 }));
+    const client = makeClient(fetchImpl);
+    const error = await client.turn('sid-4', {}).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BridgeUpstreamError);
+    expect((error as BridgeUpstreamError).status).toBe(503);
+    expect((error as BridgeUpstreamError).retryable).toBe(true);
+  });
+
+  it('网络层异常（无 HTTP 响应）→ 可重试失败', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error('connect ECONNREFUSED');
+    });
+    const client = makeClient(fetchImpl);
+    const error = await client.turn('sid-5', {}).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BridgeUpstreamError);
+    expect((error as BridgeUpstreamError).status).toBe(0);
+    expect((error as BridgeUpstreamError).retryable).toBe(true);
+  });
+});
+
+describe('EngineBridgeClient.close', () => {
+  it('DELETE 到 internal session 端点，reason 有则带上 query', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return new Response(null, { status: 204 });
+    });
+    const client = makeClient(fetchImpl);
+    await client.close('sid-6', 'user canceled');
+
+    expect(calls).toHaveLength(1);
+    const [url, init] = calls[0];
+    expect(String(url)).toBe('http://engine-bridge:8100/internal/sessions/sid-6?reason=user%20canceled');
+    expect(init?.method).toBe('DELETE');
+    expect((init?.headers as Record<string, string>)['x-internal-token']).toBe(TOKEN);
+  });
+
+  it('无 reason 不带 query', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return new Response(null, { status: 204 });
+    });
+    const client = makeClient(fetchImpl);
+    await client.close('sid-7');
+    expect(String(calls[0][0])).toBe('http://engine-bridge:8100/internal/sessions/sid-7');
+  });
+
+  it('close 4xx → 不可重试', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ code: 'E_NO_SESSION' }, { status: 404 }));
+    const client = makeClient(fetchImpl);
+    const error = await client.close('sid-8').catch((e: unknown) => e);
+    expect((error as BridgeUpstreamError).retryable).toBe(false);
+    expect((error as BridgeUpstreamError).bridgeCode).toBe('E_NO_SESSION');
+  });
+});
