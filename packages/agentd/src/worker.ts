@@ -291,9 +291,21 @@ export class AgentdWorker {
     // L06 组织子上限：本组织在飞达上限时留流不 ACK / 不 NAK / 不 TERM，等服务端按 ack_wait 重投；
     // 其他组织的命令不受本组织占用影响；全局 AGENTD_MAX_INFLIGHT 兜底口径不变。
     if (!this.orgLimiter.tryAcquire(subject.orgId)) {
+      // B33-I22 兜底：此处不是新机制，只是补齐 catch / retryable 路径已有的 max_deliver 用尽兜底——
+      // 留流消息被反复重投，若投递次数已达 MAX_DELIVER，与既有两条路径同一 reason、同一 sendToDlq、
+      // 同一 TERM 语义：先入死信留痕再 TERM 终止投递；未用尽则维持留流 return。
+      if (msg.info.deliveryCount >= MAX_DELIVER) {
+        console.warn(
+          `[agentd] 组织子上限留流已到 max_deliver，转死信: orgId=${subject.orgId} ` +
+            `commandId=${envelope.commandId} deliveryCount=${msg.info.deliveryCount}`,
+        );
+        this.sendToDlq(msg, 'max-deliver-exceeded');
+        msg.term();
+        return;
+      }
       console.warn(
         `[agentd] 组织子上限留流: orgId=${subject.orgId} commandId=${envelope.commandId} ` +
-          `limit=${this.orgLimiter.maxPerOrg}`,
+          `limit=${this.orgLimiter.maxPerOrg} deliveryCount=${msg.info.deliveryCount}`,
       );
       return;
     }
