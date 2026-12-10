@@ -14,6 +14,12 @@
  *
  * 纪律：死信流不声明 `allow_msg_ttl`（防死信自过期）；本模块发布时也不携带
  * `Nats-TTL` 逐消息 TTL 头，payload 原样落盘，不重新序列化、不改写。
+ *
+ * B33-F3（契约 v2 §十三 C4）：死信消息除四旧排障头外，另带原始消息编号三对头
+ * （`Nats-Dlq-Origin-Sequence` / `Nats-Dlq-Origin-Subject` / `Nats-Dlq-Origin-Msg-Id`），
+ * 便于回溯"这条死信对应来源流里哪条原消息"；取不到的值写空串，不生成新 id 冒充。
+ * 不采用"原 Msg-Id 作为发布 msgID"方案（同一原消息两种死信原因会被 JetStream 去重吃掉一条），
+ * 编号只走消息头；payload 仍逐字节原样，不重新序列化（C4 附加义务）。
  */
 import { headers, type NatsConnection } from 'nats';
 
@@ -55,6 +61,12 @@ export interface DlqRecord {
   consumer?: string;
   /** 投递次数（1 起；max_deliver 用尽路径为最后一次投递）。 */
   deliveryCount?: number;
+  /** 原消息在来源流里的流序号（`msg.info.streamSequence`；取不到时留空串）。 */
+  originSequence?: number;
+  /** 原消息主题（`msg.subject`；取不到时留空串）。 */
+  originSubject?: string;
+  /** 原消息 `Nats-Msg-Id` 头（没有则空串；不用新生成的 id 冒充）。 */
+  originMsgId?: string;
 }
 
 /** 死信生产者端口（测试可注入假实现）。 */
@@ -67,6 +79,10 @@ const HDR_REASON = 'Nats-Dlq-Reason';
 const HDR_STREAM = 'Nats-Dlq-Stream';
 const HDR_CONSUMER = 'Nats-Dlq-Consumer';
 const HDR_DELIVERY = 'Nats-Dlq-Delivery-Count';
+/** 原始消息编号三对头（B33-F3 / 契约 C4：让死信可回溯到来源流里的原消息）。 */
+const HDR_ORIGIN_SEQ = 'Nats-Dlq-Origin-Sequence';
+const HDR_ORIGIN_SUBJECT = 'Nats-Dlq-Origin-Subject';
+const HDR_ORIGIN_MSG_ID = 'Nats-Dlq-Origin-Msg-Id';
 
 /** NATS 连接实现：核心发布到死信主题（死信流按 subjects 自动捕获）。 */
 export class NatsDlqProducer implements DlqProducer {
@@ -78,6 +94,10 @@ export class NatsDlqProducer implements DlqProducer {
     hdrs.set(HDR_STREAM, record.stream ?? '');
     hdrs.set(HDR_CONSUMER, record.consumer ?? '');
     hdrs.set(HDR_DELIVERY, record.deliveryCount === undefined ? '' : String(record.deliveryCount));
+    // B33-F3（契约 C4）：原始消息编号（流序号 / 主题 / Msg-Id）随死信带上，取不到写空串，不抛错、不跳过入死信。
+    hdrs.set(HDR_ORIGIN_SEQ, record.originSequence === undefined ? '' : String(record.originSequence));
+    hdrs.set(HDR_ORIGIN_SUBJECT, record.originSubject ?? '');
+    hdrs.set(HDR_ORIGIN_MSG_ID, record.originMsgId ?? '');
     // 不设 Nats-TTL：死信不吃逐消息 TTL（契约 §4.1），过期只靠流 max_age=7d。
     await this.nc.publish(record.subject, record.data, { headers: hdrs });
   }
