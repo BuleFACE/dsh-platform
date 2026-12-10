@@ -32,7 +32,6 @@ facade:
   apiKey: "test-facade-key"
   models:
     - { id: dsh-default, displayName: DSH 默认, contextLength: 32768 }
-scheduler: { warmPool: { min: 0, max: 8 }, sessionPod: { idleTtlSeconds: 900 } }
 storage: { mongo: { uri: "mongodb://127.0.0.1:27017/dsh", dbName: dsh } }
 fourlib:
   pg: { enabled: false, url: "postgres://127.0.0.1:5432/dsh_fourlib", poolMax: 5 }
