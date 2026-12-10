@@ -181,6 +181,11 @@ jobs:
           - image: engine-bridge
             dockerfile: deploy/docker/engine-bridge.Dockerfile
             platforms: linux/amd64,linux/arm64
+          # B33-I11-r2：agentd 命令消费者（部署件 deploy/k8s/dsh23/agentd.yaml）。
+          # 同 base / Node 24；构建期 pnpm 装包 + tsc 出 dist，运行期只带 dist + docs/design/schemas。
+          - image: agentd
+            dockerfile: deploy/docker/agentd.Dockerfile
+            platforms: linux/amd64,linux/arm64
     steps:
       - name: Checkout
         uses: actions/checkout@v5
