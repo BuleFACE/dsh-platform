@@ -1,6 +1,8 @@
 /**
  * B33-I11-r2 · 真实处理器单测：三分支失败映射 + lastSequence 读到 / 读不到两条路径 + verb 路由。
  * 失败映射只做代码与单测；真机演练归 I12，本文件不连真机、不起 NATS。
+ * B33-F2：空闲取消（cancel + 桥 `NO_ACTIVE_RUN` 409）落 `cancelled`；其余 cancel 失败与其他 verb 的
+ * 4xx/5xx/网络错误口径守住不变。
  */
 import { describe, expect, it, vi } from 'vitest';
 import { EngineBridgeClient } from '../src/bridge/engine-bridge-client.js';
@@ -132,6 +134,128 @@ describe('createEngineBridgeHandler · 失败映射三分支', () => {
     expect(outcome.status).toBe('timeout');
     expect(outcome.retryable).toBe(false);
     expect(outcome.error?.code).toBe('DEADLINE_EXCEEDED');
+  });
+});
+
+describe('createEngineBridgeHandler · B33-F2 空闲取消终态', () => {
+  it('cancel + 409 NO_ACTIVE_RUN（会话空闲）→ cancelled / retryable=false，透出桥侧 code/message', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'NO_ACTIVE_RUN', message: '会话没有在途 run' } },
+        { status: 409 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'cancel' }));
+    expect(outcome.status).toBe('cancelled');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('NO_ACTIVE_RUN');
+    expect(outcome.error?.message).toBeTruthy();
+    expect(outcome.resultRef).toBeUndefined();
+  });
+
+  it('cancel + 5xx（503）→ failed / retryable=true，口径不变', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({}, { status: 503 }));
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'cancel' }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(true);
+    expect(outcome.error?.code).toBe('ENGINE_UNAVAILABLE');
+  });
+
+  it('cancel + 网络错误（无 HTTP 响应）→ failed / retryable=true，口径不变', async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new Error('connect ECONNREFUSED');
+    });
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'cancel' }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(true);
+    expect(outcome.error?.code).toBe('ENGINE_UNAVAILABLE');
+  });
+
+  it('cancel + 其他 4xx（404 SESSION_NOT_FOUND）→ failed / retryable=false，不误判为空闲', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'SESSION_NOT_FOUND', message: '会话不存在' } },
+        { status: 404 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'cancel' }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('SESSION_NOT_FOUND');
+  });
+
+  it('turn + 409 SESSION_BUSY（忙锁）→ failed / retryable=false，不属空闲取消', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'SESSION_BUSY', message: '已有在途 turn' } },
+        { status: 409 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'turn' }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('SESSION_BUSY');
+  });
+
+  it('close + 4xx（404 SESSION_NOT_FOUND）→ failed / retryable=false，口径不变', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'SESSION_NOT_FOUND', message: '会话不存在' } },
+        { status: 404 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'close' }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('SESSION_NOT_FOUND');
+  });
+
+  it('resume + 4xx（404 SESSION_NOT_FOUND）→ failed / retryable=false，口径不变', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'SESSION_NOT_FOUND', message: '会话不存在' } },
+        { status: 404 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'resume' }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('SESSION_NOT_FOUND');
   });
 });
 
