@@ -25,6 +25,7 @@ import {
 import { AgentdWorker } from '../src/worker.js';
 import { DEFAULT_STATE_KV_NAME, STATE_KV_TTL_MS } from '../src/idempotency.js';
 import { OrgLimiter } from '../src/org-limiter.js';
+import type { DlqProducer, DlqRecord } from '../src/dlq.js';
 import { hasLocalNatsServer, startLocalNatsServer, type LocalNatsServer } from './nats-helper.js';
 import type { CommandEnvelope, CommandHandler, CommandOutcome, CommandStateRecord } from '../src/types.js';
 
@@ -97,6 +98,24 @@ function makeEnvelope(over: Partial<CommandEnvelope> = {}): CommandEnvelope {
       dsh: { seq: 0, time: '2026-12-09T12:00:00.120Z', data: { turnId: 't-1', text: 'ping' } },
     },
     ...over,
+  };
+}
+
+/**
+ * 构造一个最小可用的 JsMsg 替身，用于直接驱动 `dispatch()` 单测：
+ * 只覆盖留流兜底分支读到的字段（主题 / 原文 / 投递次数 / 原消息编号头 / 三个终态动作）。
+ */
+function fakeUnitMsg(env: CommandEnvelope, deliveryCount: number) {
+  const subject = `dsh.cmd.org-a.${env.sessionId}.${env.verb}`;
+  return {
+    subject,
+    string: () => JSON.stringify(env),
+    data: new TextEncoder().encode(JSON.stringify(env)),
+    info: { deliveryCount, streamSequence: 9 },
+    headers: { get: (key: string) => (key === 'Nats-Msg-Id' ? 'msg-id-unit' : '') },
+    ack: vi.fn(),
+    nak: vi.fn(),
+    term: vi.fn(),
   };
 }
 
@@ -641,5 +660,135 @@ describeLocal('agentd worker 骨架（本地 nats-server）', () => {
     await worker.stop();
     await orgNc.close();
     await orgServer.stop();
+  });
+
+  it('I22 留流未到 max_deliver（deliveryCount 1/2 < D=3）：继续留流，不 ACK/NAK/TERM、不入死信', () => {
+    const records: DlqRecord[] = [];
+    const fakeDlq: DlqProducer = { publish: async (record) => { records.push(record); } };
+    const fakeLimiter = { tryAcquire: () => false, release: () => undefined, maxPerOrg: 1 } as unknown as OrgLimiter;
+    const worker = new AgentdWorker(
+      {
+        natsUrl: 'local',
+        streamName: 'DSH_TEST_I22',
+        durableName: 'd-i22-unit-flow',
+        maxInflight: 4,
+        ackWaitBufferMs: ACK_WAIT_MS,
+        handler: async () => ({ status: 'succeeded', retryable: false }),
+      },
+      { orgLimiter: fakeLimiter, dlq: fakeDlq },
+    );
+    const dispatch = (msg: unknown): void => {
+      (worker as unknown as { dispatch: (m: unknown) => void }).dispatch(msg);
+    };
+
+    for (const deliveryCount of [1, 2]) {
+      const env = makeEnvelope({ sessionId: `s-i22-flow-${deliveryCount}` });
+      const msg = fakeUnitMsg(env, deliveryCount);
+      dispatch(msg);
+      // 未用尽：维持留流 return，不碰终态动作，也不产生死信。
+      expect(records).toHaveLength(0);
+      expect(msg.ack).not.toHaveBeenCalled();
+      expect(msg.nak).not.toHaveBeenCalled();
+      expect(msg.term).not.toHaveBeenCalled();
+    }
+  });
+
+  it('I22 留流至 max_deliver 用尽（deliveryCount=3 ≥ D=3）：入死信（reason=max-deliver-exceeded + 三对头）后 TERM', () => {
+    const records: DlqRecord[] = [];
+    const fakeDlq: DlqProducer = { publish: async (record) => { records.push(record); } };
+    const fakeLimiter = { tryAcquire: () => false, release: () => undefined, maxPerOrg: 1 } as unknown as OrgLimiter;
+    const worker = new AgentdWorker(
+      {
+        natsUrl: 'local',
+        streamName: 'DSH_TEST_I22',
+        durableName: 'd-i22-unit-dlq',
+        maxInflight: 4,
+        ackWaitBufferMs: ACK_WAIT_MS,
+        handler: async () => ({ status: 'succeeded', retryable: false }),
+      },
+      { orgLimiter: fakeLimiter, dlq: fakeDlq },
+    );
+    const dispatch = (msg: unknown): void => {
+      (worker as unknown as { dispatch: (m: unknown) => void }).dispatch(msg);
+    };
+
+    const env = makeEnvelope({ sessionId: 's-i22-dlq' });
+    const subject = `dsh.cmd.org-a.${env.sessionId}.${env.verb}`;
+    const msg = fakeUnitMsg(env, 3);
+    dispatch(msg);
+
+    expect(records).toHaveLength(1);
+    const record = records[0]!;
+    // 与既有 catch / retryable 路径同一 reason、同一 sendToDlq、同一 TERM 语义。
+    expect(record.reason).toBe('max-deliver-exceeded');
+    expect(record.deliveryCount).toBe(3);
+    expect(record.originSequence).toBe(9);
+    expect(record.originSubject).toBe(subject);
+    expect(record.originMsgId).toBe('msg-id-unit');
+    expect(msg.term).toHaveBeenCalledTimes(1);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.nak).not.toHaveBeenCalled();
+  });
+
+  it('I22 回归：org-a 释放后 org-b 照常消费、org-a 新命令补位进入', async () => {
+    const tServer = await startLocalNatsServer();
+    const tNc = await connect({ servers: tServer.url, waitOnFirstConnect: true, maxReconnectAttempts: 3 });
+    const tJs = tNc.jetstream();
+    const tJsm = await tNc.jetstreamManager();
+    const cmdStream = 'DSH_TEST_I22_REG';
+    await tJsm.streams.add({
+      name: cmdStream,
+      subjects: ['dsh.cmd.>'],
+      retention: RetentionPolicy.Limits,
+      storage: StorageType.Memory,
+      max_msgs: 10_000,
+      max_age: nanos(3_600_000),
+      num_replicas: 1,
+    });
+
+    const events: Array<{ org: string; sid: string }> = [];
+    let resolveBlocked!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      resolveBlocked = resolve;
+    });
+    const limiter = new OrgLimiter(1);
+    const handler: CommandHandler = async (env) => {
+      events.push({ org: env.orgId ?? '', sid: env.sessionId });
+      if (env.sessionId === 's-i22-r1') await blocked;
+      return { status: 'succeeded', retryable: false };
+    };
+    const worker = new AgentdWorker(
+      { natsUrl: tServer.url, streamName: cmdStream, durableName: 'd-i22-reg', maxInflight: 4, ackWaitBufferMs: ACK_WAIT_MS, handler },
+      { orgLimiter: limiter },
+    );
+    await worker.start();
+
+    const codec = StringCodec();
+    const publishOrg = async (org: string, env: CommandEnvelope): Promise<void> => {
+      await tJs.publish(`dsh.cmd.${org}.${env.sessionId}.${env.verb}`, codec.encode(JSON.stringify(env)), {
+        expect: { streamName: cmdStream },
+      });
+    };
+
+    await publishOrg('org-a', makeEnvelope({ sessionId: 's-i22-r1' }));
+    await waitFor(() => events.length === 1, 2_000);
+
+    // org-b 不受 org-a 占用影响，照常消费。
+    await publishOrg('org-b', makeEnvelope({ sessionId: 's-i22-r2' }));
+    await waitFor(() => events.length === 2, 2_000);
+    expect(events[1]?.org).toBe('org-b');
+
+    // 放行在途 org-a；名额释放后新的 org-a 命令补位进入。
+    resolveBlocked();
+    await waitFor(() => worker.activeCount === 0, 3_000);
+    await publishOrg('org-a', makeEnvelope({ sessionId: 's-i22-r3' }));
+    await waitFor(() => events.length === 3, 3_000);
+    expect(events[2]?.org).toBe('org-a');
+    await waitFor(() => worker.activeCount === 0, 3_000);
+    expect(limiter.count('org-a')).toBe(0);
+
+    await worker.stop();
+    await tNc.close();
+    await tServer.stop();
   });
 });

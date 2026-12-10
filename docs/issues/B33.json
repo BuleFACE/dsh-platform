@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-11T04:11+08:00",
+  "updated_at": "2026-12-11T05:42+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "70238e07",
+  "base_sha_now": "5ebffea8",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -56,7 +56,8 @@
       "members": [
         "I11",
         "I12",
-        "I13"
+        "I13",
+        "I22"
       ],
       "status": "pending",
       "note": "I11 首跳全链，I12/I13 依赖 I11"
@@ -502,6 +503,26 @@
         "L06 AGENTD_MAX_INFLIGHT_PER_ORG 组织子上限护栏先合入：契约 §五有该 env，现代码无（全仓无 PER_ORG 常量）；含\"全员等审批\"场景的容量实测归 I13，护栏与单测归 L06。"
       ],
       "status_note": "AGENTD_MAX_INFLIGHT_PER_ORG 契约有、代码无；I13 开工前 L06 必须就位，容量实测必须带着组织护栏跑（含全员等审批占用）。 2026-12-10 21:58 波次收口：前置 L06 合入（per-org 护栏 + env 接线，b30-9b1c127 真机在跑），I13 可开单。 2026-12-11 04:11 I13 模型计算回填：dsh23 现值 G=4 / P=4 / K=1 / A=150s / D=3 代入 → 单实例在飞 C=min(G,K×P)=4；被挤窗口 A=150s；最坏 (D−1)×A=300s；跨组织公平性最坏 0。结论：单持久消费者跨 dsh.cmd.> 全部组织，未 ACK 为消费者级计数，某组织满额留流不 ACK 会挤占其他组织名额；dsh23 现网 K=1 且 P=G=4，留流路径不可达，K≥2 或 P<G 才进入窗口。调参优先 P<G 且 G≥P×K_expected+1，其次 max_ack_pending 与 G 解耦为 G+R（R≥P）。缺陷线索（留流分支不查 deliveryCount，D 用尽后疑静默消失、KV 停 accepted）已登记建议另开 issue，推断待真机。回执 docs/reviews/B33-I13-容量核算.md；状态=待真机压测验证，不记已完成。"
+    },
+    {
+      "id": "B33-I22",
+      "title": "命令静默消失兜底（留流至 max_deliver 转死信）",
+      "wave": 2,
+      "depends_on": [
+        "B33-I13"
+      ],
+      "files": [
+        "packages/agentd/src/worker.ts",
+        "packages/agentd/test/worker.test.ts",
+        "docs/reviews/B33-I22-回执.md"
+      ],
+      "criteria": "留流分支 deliveryCount >= MAX_DELIVER 时走与既有 catch / retryable 路径同套 sendToDlq('max-deliver-exceeded') + term()；未用尽维持留流 return；两态日志可区分；补三条单测（<D 留流不入死信 / ≥D 入死信带三对头后 TERM / 释放后跨组织与同组织回归）；台账回执随 PR 入仓",
+      "verify_cmd": "本地 vitest worker.test.ts 三新用例通过；eslint src 零告警；tsc build 零错；真机复验由批次头出镜像后用户执行",
+      "evidence_tier": "B",
+      "on_fail": "兜底若影响在途命令正常收尾或误杀正常留流消息，则退回重评",
+      "status": "verify",
+      "notes": "用户口头叫 I14；台账 I14 已被『反向请求应答器』占用，故顺延为 I22。代码面仅 packages/agentd/**；F7 冻结 commands.controller.ts 未碰；docs/design、deploy、.github 零改动；PR 阶段零构建。",
+      "status_note": "2026-12-11 代码兜底 + 三条单测就位；本地 114 用例全绿、lint/typecheck 过。真机复现证据（dsh23：max_deliver 3→2、PER_ORG 4→1，实验后已还原）与两条机制更正（TTL 逐条删除而非 max_deliver 删消息；KV NOT_FOUND 而非 accepted）见 docs/reviews/B33-I22-回执.md §一/§二。参数约束：默认 D=3、ack_wait=150s、TTL=300s 不满足 TTL ≥ D×ack_wait+处理余量（300<450），修复在默认参数下可能触达不到；需 TTL 提额 ≥460s 或压 max_deliver/ack_wait 二选一（均需报批）。状态=待真机复验，不记已完成。"
     },
     {
       "id": "B33-I14",
