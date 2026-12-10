@@ -1,12 +1,17 @@
 /**
  * B33-I11-r2 · engine-bridge 内部端点 HTTP 客户端（纯 HTTP，无新依赖，`node:fetch`）。
  *
- * 接线口径（契约 §1 / 真机 legacy 端点）：
- * - `turn`  → `POST   {AGENTD_ENGINE_BASEURL}/v1/sessions/{sid}/turns`，
+ * 接线口径（契约 §1 / v2 §五 cancel 特判 / 真机 legacy 端点）：
+ * - `turn`   → `POST   {BASE}/v1/sessions/{sid}/turns`，
  *   响应为 NDJSON 流（每行一个 EngineEvent）；请求体为命令信封的 `payload` 原样透传，
  *   **不自行补造 `payload.dsh`**。
- * - `close` / `cancel` → `DELETE {AGENTD_ENGINE_BASEURL}/v1/sessions/{id}`，
- *   `reason` 有则带上（query）。
+ * - `close`  → `DELETE {BASE}/v1/sessions/{id}`，`reason` 有则带上（query）。
+ * - `cancel` → `POST   {BASE}/v1/sessions/{sid}/cancel`，中断在跑 turn、不关会话；
+ *   不复用 DELETE（v2 §五 cancel 特判）。
+ * - `resume` → `POST   {BASE}/v1/sessions`，请求体 `{ sessionId, resume: true }`，
+ *   续接既有会话；桥侧 `parseResumeFlag` 只收布尔或 `"true"/"false"`。
+ *
+ * 组织归属：调用方传入主题 orgId 时透传 `X-Org-Id` 头（桥侧 L07 校验用）；缺省不带头。
  *
  * 鉴权：legacy 内部端点只认 `X-Internal-Token` 头（**不是** `Authorization: Bearer`）；
  * 令牌从环境变量注入，不在日志回显、不写死。令牌缺失由启动装配层 fail-closed 报错。
@@ -78,8 +83,19 @@ export class EngineBridgeClient {
     this.fetch = config.fetchImpl ?? fetch;
   }
 
+  /** 鉴权 + 组织归属头；`orgId` 缺省不发 `X-Org-Id`。 */
+  private bridgeHeaders(orgId?: string): Record<string, string> {
+    const headers: Record<string, string> = { 'x-internal-token': this.config.internalToken };
+    if (orgId !== undefined && orgId !== '') headers['x-org-id'] = orgId;
+    return headers;
+  }
+
   /** `POST /v1/sessions/{sid}/turns`：逐行读 NDJSON，到 `stream.done` / 错误事件即结束。 */
-  async turn(sessionId: string, payload: Record<string, unknown> | undefined): Promise<BridgeTurnResult> {
+  async turn(
+    sessionId: string,
+    payload: Record<string, unknown> | undefined,
+    orgId?: string,
+  ): Promise<BridgeTurnResult> {
     const url = `${this.config.baseUrl.replace(/\/+$/, '')}/v1/sessions/${encodeURIComponent(sessionId)}/turns`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
@@ -89,7 +105,7 @@ export class EngineBridgeClient {
         headers: {
           'content-type': 'application/json',
           accept: 'application/x-ndjson',
-          'x-internal-token': this.config.internalToken,
+          ...this.bridgeHeaders(orgId),
         },
         body: JSON.stringify(payload ?? {}),
         signal: controller.signal,
@@ -103,8 +119,8 @@ export class EngineBridgeClient {
     }
   }
 
-  /** `DELETE /v1/sessions/{id}`：close / cancel 复用同一端点，`reason` 有则带上。 */
-  async close(sessionId: string, reason?: string): Promise<void> {
+  /** `DELETE /v1/sessions/{id}`：close 端点，`reason` 有则带上 query。 */
+  async close(sessionId: string, reason?: string, orgId?: string): Promise<void> {
     const base = `${this.config.baseUrl.replace(/\/+$/, '')}/v1/sessions/${encodeURIComponent(sessionId)}`;
     const url = reason !== undefined && reason !== '' ? `${base}?reason=${encodeURIComponent(reason)}` : base;
     const controller = new AbortController();
@@ -112,12 +128,57 @@ export class EngineBridgeClient {
     try {
       const response = await this.fetch(url, {
         method: 'DELETE',
-        headers: { 'x-internal-token': this.config.internalToken },
+        headers: this.bridgeHeaders(orgId),
         signal: controller.signal,
       });
       await this.raiseIfNotOk(response);
     } catch (error) {
       throw this.normalizeError(error, 'close');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** `POST /v1/sessions/{sid}/cancel`：中断在跑 turn、不关会话；不复用 DELETE（v2 §五）。 */
+  async cancel(sessionId: string, orgId?: string): Promise<void> {
+    const url = `${this.config.baseUrl.replace(/\/+$/, '')}/v1/sessions/${encodeURIComponent(sessionId)}/cancel`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+    try {
+      const response = await this.fetch(url, {
+        method: 'POST',
+        headers: this.bridgeHeaders(orgId),
+        signal: controller.signal,
+      });
+      await this.raiseIfNotOk(response);
+    } catch (error) {
+      throw this.normalizeError(error, 'cancel');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** `POST /v1/sessions`：续接既有会话，体 `{ sessionId, resume: true }`；`payload` 预留透传位。 */
+  async resume(
+    sessionId: string,
+    _payload: Record<string, unknown> | undefined,
+    orgId?: string,
+  ): Promise<BridgeTurnResult> {
+    const url = `${this.config.baseUrl.replace(/\/+$/, '')}/v1/sessions`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+    try {
+      const response = await this.fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...this.bridgeHeaders(orgId) },
+        body: JSON.stringify({ sessionId, resume: true }),
+        signal: controller.signal,
+      });
+      await this.raiseIfNotOk(response);
+      // 续接端点返回 JSON（非 NDJSON）；仅需状态码与错误分类，不解析事件体。
+      return { lastEvent: null };
+    } catch (error) {
+      throw this.normalizeError(error, 'resume');
     } finally {
       clearTimeout(timer);
     }

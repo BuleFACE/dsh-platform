@@ -479,6 +479,73 @@ describeLocal('agentd worker 骨架（本地 nats-server）', () => {
     await worker.stop();
   });
 
+  it('cancel 旁路串行链：在途 turn 未收尾时 cancel 立即被处理，不排队等待', async () => {
+    const stream = await ensureStream('cancelbypass');
+    const events: Array<{ verb: string; start: number }> = [];
+    let resolveTurn!: (outcome: CommandOutcome) => void;
+    const turnOutcome = new Promise<CommandOutcome>((resolve) => {
+      resolveTurn = resolve;
+    });
+    const handler: CommandHandler = async (env) => {
+      events.push({ verb: env.verb, start: Date.now() });
+      if (env.verb === 'cancel') return { status: 'cancelled', retryable: false };
+      return turnOutcome;
+    };
+    const worker = new AgentdWorker(
+      { natsUrl: server.url, streamName: stream.streamName, durableName: 'd-cancelbypass', maxInflight: 2, ackWaitBufferMs: ACK_WAIT_MS, handler },
+    );
+    await worker.start();
+
+    await publish(stream, makeEnvelope({ sessionId: 's-cancel-bypass', verb: 'turn', type: 'command.turn' }));
+    await waitFor(() => worker.activeCount === 1, 2_000);
+
+    await publish(stream, makeEnvelope({ sessionId: 's-cancel-bypass', verb: 'cancel', type: 'command.cancel' }));
+    // cancel 在在途 turn 仍 pending 时即进入处理器：若仍排串行链，第二条会被 turn 挡住。
+    await waitFor(() => events.length === 2, 2_000);
+    const [turnEvent, cancelEvent] = events;
+    expect(turnEvent?.verb).toBe('turn');
+    expect(cancelEvent?.verb).toBe('cancel');
+    expect(cancelEvent!.start).toBeGreaterThanOrEqual(turnEvent!.start);
+    expect(worker.activeCount).toBe(1);
+
+    resolveTurn({ status: 'succeeded', retryable: false });
+    await waitFor(() => worker.activeCount === 0, 3_000);
+    await worker.stop();
+  });
+
+  it('重复 cancel 按 commandId 幂等：处理器只调一次，KV 落 cancelled 终态', async () => {
+    const stream = await ensureStream('cancelidem');
+    let calls = 0;
+    const handler: CommandHandler = async (env) => {
+      calls += 1;
+      if (env.verb === 'cancel') return { status: 'cancelled', retryable: false };
+      return { status: 'succeeded', retryable: false };
+    };
+    const worker = new AgentdWorker({
+      natsUrl: server.url,
+      streamName: stream.streamName,
+      durableName: 'd-cancelidem',
+      maxInflight: 2,
+      ackWaitBufferMs: ACK_WAIT_MS,
+      stateStorage: StorageType.Memory,
+      handler,
+    });
+    await worker.start();
+    const env = makeEnvelope({ sessionId: 's-cancelidem', verb: 'cancel', type: 'command.cancel' });
+    await publish(stream, env);
+    await publish(stream, env);
+    await waitFor(() => calls === 1, 3_000);
+    await sleep(300);
+    await worker.stop();
+    expect(calls).toBe(1);
+
+    const kv = await js.views.kv(DEFAULT_STATE_KV_NAME);
+    const entry = await kv.get(env.commandId);
+    const record = JSON.parse(entry!.string()) as CommandStateRecord;
+    expect(record.status).toBe('cancelled');
+    expect(record.retryable).toBe(false);
+  });
+
   it('消费者 filter_subject 保持 dsh.cmd.> 不变（四段仍在该前缀之下）', async () => {
     const stream = await ensureStream('filter');
     const worker = new AgentdWorker(
