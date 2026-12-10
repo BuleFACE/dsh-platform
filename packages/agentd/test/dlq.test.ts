@@ -5,6 +5,7 @@
  * - 主题映射：四段 / 三段旧主题 / 非命令前缀；
  * - 非法信封路径：TERM 之前原报文入死信，主题映射正确、payload 未被改写；
  * - 重投用尽路径：max_deliver=3 最后一次投递 NAK 之前原报文入死信；
+ * - B33-F3（契约 C4）：两条路径死信均带 `Nats-Dlq-Origin-*` 原始编号三对头，四旧头不变；
  * - DLQ 本地流不声明 `allow_msg_ttl`；
  * - 生产者不设 `Nats-TTL` 逐消息 TTL 头。
  *
@@ -16,6 +17,7 @@ import {
   StorageType,
   StringCodec,
   connect,
+  headers,
   nanos,
   type JetStreamClient,
   type JetStreamManager,
@@ -157,15 +159,20 @@ describeLocal('L04 死信生产者（本地 nats-server）', () => {
     const env = makeEnvelope({ verb: 'bogus', type: 'command.bogus' });
     const codec = StringCodec();
     const raw = JSON.stringify(env);
-    await js.publish(`${stream.subjectPrefix}.${env.sessionId}.${env.verb}`, codec.encode(raw), {
+    const originalSubject = `dsh.cmd.${tag}.${env.sessionId}.${env.verb}`;
+    const msgId = `msg-id-invalid-${seq}`;
+    const pubHdrs = headers();
+    pubHdrs.set('Nats-Msg-Id', msgId);
+    const ack = await js.publish(originalSubject, codec.encode(raw), {
       expect: { streamName: stream.streamName },
+      headers: pubHdrs,
     });
 
     await waitFor(() => dlqMessages.some((m) => m.subject.includes(env.sessionId)), 3_000);
     const dlq = dlqMessages.find((m) => m.subject.includes(env.sessionId))!;
 
     // 主题映射：原命令主题剥 `dsh.cmd.` 换 `dsh.cmddlq.`。
-    expect(dlq.subject).toBe(mapCommandSubjectToDlq(`dsh.cmd.${tag}.${env.sessionId}.${env.verb}`));
+    expect(dlq.subject).toBe(mapCommandSubjectToDlq(originalSubject));
     // payload 未被改写：原始字节逐字节相等，反序列化后字段一致。
     expect(Buffer.from(dlq.data).toString()).toBe(raw);
     const parsed = JSON.parse(Buffer.from(dlq.data).toString()) as CommandEnvelope;
@@ -173,6 +180,13 @@ describeLocal('L04 死信生产者（本地 nats-server）', () => {
     expect(parsed.payload?.input).toBe('ping');
     // 排障头：原因 = invalid-envelope；不设 Nats-TTL。
     expect(dlq.headers?.get('Nats-Dlq-Reason')).toBe('invalid-envelope');
+    expect(dlq.headers?.get('Nats-Dlq-Stream')).toBe(stream.streamName);
+    expect(dlq.headers?.get('Nats-Dlq-Consumer')).toBe('d-l04-invalid');
+    expect(dlq.headers?.get('Nats-Dlq-Delivery-Count')).toBe('1');
+    // B33-F3：原始消息编号三对头（流序号 / 主题 / Msg-Id）随死信带上。
+    expect(dlq.headers?.get('Nats-Dlq-Origin-Sequence')).toBe(String(ack.seq));
+    expect(dlq.headers?.get('Nats-Dlq-Origin-Subject')).toBe(originalSubject);
+    expect(dlq.headers?.get('Nats-Dlq-Origin-Msg-Id')).toBe(msgId);
     expect(dlq.headers?.has('Nats-TTL')).toBe(false);
     expect(spy).not.toHaveBeenCalled();
 
@@ -195,8 +209,13 @@ describeLocal('L04 死信生产者（本地 nats-server）', () => {
 
     const env = makeEnvelope({ sessionId: 's-dlq-exhausted' });
     const codec = StringCodec();
-    await js.publish(`${stream.subjectPrefix}.${env.sessionId}.${env.verb}`, codec.encode(JSON.stringify(env)), {
+    const originalSubject = `dsh.cmd.${tag}.${env.sessionId}.${env.verb}`;
+    const msgId = `msg-id-exhausted-${seq}`;
+    const pubHdrs = headers();
+    pubHdrs.set('Nats-Msg-Id', msgId);
+    const ack = await js.publish(originalSubject, codec.encode(JSON.stringify(env)), {
       expect: { streamName: stream.streamName },
+      headers: pubHdrs,
     });
 
     // 消费者 max_deliver=3：投递 1/2/3，第三次 NAK 后服务端不再重投。
@@ -204,12 +223,18 @@ describeLocal('L04 死信生产者（本地 nats-server）', () => {
     await waitFor(() => dlqMessages.some((m) => m.subject.includes(env.sessionId)), 3_000);
     const dlq = dlqMessages.find((m) => m.subject.includes(env.sessionId))!;
 
-    expect(dlq.subject).toBe(mapCommandSubjectToDlq(`dsh.cmd.${tag}.${env.sessionId}.${env.verb}`));
+    expect(dlq.subject).toBe(mapCommandSubjectToDlq(originalSubject));
     expect(Buffer.from(dlq.data).toString()).toBe(JSON.stringify(env));
     const parsed = JSON.parse(Buffer.from(dlq.data).toString()) as CommandEnvelope;
     expect(parsed.commandId).toBe(env.commandId);
     expect(dlq.headers?.get('Nats-Dlq-Reason')).toBe('max-deliver-exceeded');
+    expect(dlq.headers?.get('Nats-Dlq-Stream')).toBe(stream.streamName);
+    expect(dlq.headers?.get('Nats-Dlq-Consumer')).toBe('d-l04-exhausted');
     expect(dlq.headers?.get('Nats-Dlq-Delivery-Count')).toBe('3');
+    // B33-F3：max_deliver 用尽路径同样带原始消息编号三对头（流序号不随重投变化）。
+    expect(dlq.headers?.get('Nats-Dlq-Origin-Sequence')).toBe(String(ack.seq));
+    expect(dlq.headers?.get('Nats-Dlq-Origin-Subject')).toBe(originalSubject);
+    expect(dlq.headers?.get('Nats-Dlq-Origin-Msg-Id')).toBe(msgId);
 
     await worker.stop();
   });
@@ -240,6 +265,46 @@ describeLocal('L04 死信生产者（本地 nats-server）', () => {
     expect(hdrs.get('Nats-Dlq-Stream')).toBe('DSH_COMMANDS');
     expect(hdrs.get('Nats-Dlq-Consumer')).toBe('agentd-worker');
     expect(hdrs.get('Nats-Dlq-Delivery-Count')).toBe('1');
+    // 向后兼容：record 不传原始编号三字段时，三新头写空串，不报错、不生成新 id。
+    expect(hdrs.get('Nats-Dlq-Origin-Sequence')).toBe('');
+    expect(hdrs.get('Nats-Dlq-Origin-Subject')).toBe('');
+    expect(hdrs.get('Nats-Dlq-Origin-Msg-Id')).toBe('');
+    expect(hdrs.has('Nats-TTL')).toBe(false);
+  });
+
+  it('NatsDlqProducer：原始消息编号三对头按取值透传', async () => {
+    const published: Array<{ subject: string; data: Uint8Array; headers: MsgHdrs | undefined }> = [];
+    const fakeNc = {
+      async publish(subject: string, data: Uint8Array, opts?: { headers: MsgHdrs }) {
+        published.push({ subject, data, headers: opts?.headers });
+      },
+    };
+    const producer = new NatsDlqProducer(fakeNc as unknown as NatsConnection);
+    const data = new TextEncoder().encode('{"commandId":"c2"}');
+    await producer.publish({
+      subject: 'dsh.cmddlq.s2.turn',
+      data,
+      reason: 'max-deliver-exceeded' satisfies DlqReason,
+      stream: 'DSH_COMMANDS',
+      consumer: 'agentd-worker',
+      deliveryCount: 3,
+      originSequence: 42,
+      originSubject: 'dsh.cmd.org-a.s-2.turn',
+      originMsgId: 'msg-id-c2',
+    });
+
+    expect(published).toHaveLength(1);
+    // payload 逐字节原样。
+    expect(Buffer.from(published[0].data).toString()).toBe('{"commandId":"c2"}');
+    const hdrs = published[0].headers as MsgHdrs;
+    expect(hdrs.get('Nats-Dlq-Origin-Sequence')).toBe('42');
+    expect(hdrs.get('Nats-Dlq-Origin-Subject')).toBe('dsh.cmd.org-a.s-2.turn');
+    expect(hdrs.get('Nats-Dlq-Origin-Msg-Id')).toBe('msg-id-c2');
+    // 四旧头行为不变。
+    expect(hdrs.get('Nats-Dlq-Reason')).toBe('max-deliver-exceeded');
+    expect(hdrs.get('Nats-Dlq-Stream')).toBe('DSH_COMMANDS');
+    expect(hdrs.get('Nats-Dlq-Consumer')).toBe('agentd-worker');
+    expect(hdrs.get('Nats-Dlq-Delivery-Count')).toBe('3');
     expect(hdrs.has('Nats-TTL')).toBe(false);
   });
 });

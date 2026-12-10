@@ -386,6 +386,7 @@ export class AgentdWorker {
   /**
    * 死信发布：原报文字节按映射主题入死信流；发布失败不改变终态处置（仅留痕告警）。
    * 不携带 Nats-TTL：死信不吃逐消息 TTL，过期只靠流 max_age=7d。
+   * B33-F3：同时带上原始消息编号（流序号 / 主题 / Msg-Id）；取不到写空串，不抛错、不跳过入死信。
    */
   private sendToDlq(msg: JsMsg, reason: DlqReason): void {
     const producer = this.dlq;
@@ -398,6 +399,9 @@ export class AgentdWorker {
         stream: this.config.streamName,
         consumer: this.config.durableName,
         deliveryCount: msg.info.deliveryCount,
+        originSequence: msg.info.streamSequence,
+        originSubject: msg.subject,
+        originMsgId: msg.headers?.get('Nats-Msg-Id') ?? '',
       })
       .catch((error) => {
         console.error(`[agentd] 死信发布失败: ${error instanceof Error ? error.message : String(error)}`);
