@@ -136,4 +136,68 @@ describe('EngineBridgeClient.close', () => {
     expect((error as BridgeUpstreamError).retryable).toBe(false);
     expect((error as BridgeUpstreamError).bridgeCode).toBe('E_NO_SESSION');
   });
+
+  it('close 携带 orgId 时透传 X-Org-Id 头', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return new Response(null, { status: 204 });
+    });
+    const client = makeClient(fetchImpl);
+    await client.close('sid-9', undefined, 'org-a');
+    expect((calls[0][1]?.headers as Record<string, string>)['x-org-id']).toBe('org-a');
+  });
+});
+
+describe('EngineBridgeClient.cancel', () => {
+  it('POST 到 /v1/sessions/{sid}/cancel，带内部令牌与 X-Org-Id；不复用 DELETE', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return new Response(null, { status: 202 });
+    });
+    const client = makeClient(fetchImpl);
+    await client.cancel('sid-10', 'org-a');
+
+    expect(calls).toHaveLength(1);
+    const [url, init] = calls[0];
+    expect(String(url)).toBe('http://engine-bridge:8100/v1/sessions/sid-10/cancel');
+    expect(init?.method).toBe('POST');
+    expect((init?.headers as Record<string, string>)['x-internal-token']).toBe(TOKEN);
+    expect((init?.headers as Record<string, string>)['x-org-id']).toBe('org-a');
+  });
+
+  it('cancel 4xx → 不可重试', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ code: 'NO_ACTIVE_RUN' }, { status: 409 }));
+    const client = makeClient(fetchImpl);
+    const error = await client.cancel('sid-11').catch((e: unknown) => e);
+    expect((error as BridgeUpstreamError).retryable).toBe(false);
+    expect((error as BridgeUpstreamError).bridgeCode).toBe('NO_ACTIVE_RUN');
+  });
+});
+
+describe('EngineBridgeClient.resume', () => {
+  it('POST 到 /v1/sessions，体 { sessionId, resume: true }，透传 X-Org-Id', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return Response.json({ sessionId: 'sid-12', resumed: true, eventCount: 7 }, { status: 200 });
+    });
+    const client = makeClient(fetchImpl);
+    await client.resume('sid-12', undefined, 'org-a');
+
+    expect(calls).toHaveLength(1);
+    const [url, init] = calls[0];
+    expect(String(url)).toBe('http://engine-bridge:8100/v1/sessions');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ sessionId: 'sid-12', resume: true });
+    expect((init?.headers as Record<string, string>)['x-org-id']).toBe('org-a');
+  });
+
+  it('resume 5xx → 可重试', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({}, { status: 503 }));
+    const client = makeClient(fetchImpl);
+    const error = await client.resume('sid-13').catch((e: unknown) => e);
+    expect((error as BridgeUpstreamError).retryable).toBe(true);
+  });
 });

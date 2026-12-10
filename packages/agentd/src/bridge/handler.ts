@@ -53,21 +53,26 @@ function reasonOf(envelope: CommandEnvelope): string | undefined {
   return typeof reason === 'string' && reason !== '' ? reason : undefined;
 }
 
-/** 桥侧调用路由：`turn` 走 turns 流；`close` / `cancel` 走 DELETE；其余 verb 不可重试失败。 */
+/** 桥侧调用路由：`turn` 走 turns 流；`close` 走 DELETE；`cancel` 走 POST /cancel；`resume` 走 POST /v1/sessions。 */
 async function callBridge(
   client: EngineBridgeClient,
   envelope: CommandEnvelope,
 ): Promise<BridgeTurnResult | undefined> {
+  const orgId = envelope.orgId;
   switch (envelope.verb) {
     case 'turn':
-      return client.turn(envelope.sessionId, envelope.payload);
+      return client.turn(envelope.sessionId, envelope.payload, orgId);
     case 'close':
-    case 'cancel':
-      await client.close(envelope.sessionId, reasonOf(envelope));
+      await client.close(envelope.sessionId, reasonOf(envelope), orgId);
       return undefined;
-    default:
-      // `resume` 复用既有 `/v1/sessions/{id}/resume` 链路，不经本总线；闭集外 verb 不重试。
-      throw new BridgeUpstreamError(0, 'UNSUPPORTED_VERB', `verb 不经命令面总线: ${envelope.verb}`, false);
+    case 'cancel':
+      // v2 §五 cancel 特判：中断在跑 turn、不关会话；不复用 close 同款 DELETE。
+      await client.cancel(envelope.sessionId, orgId);
+      return undefined;
+    case 'resume':
+      // 续接既有会话：POST /v1/sessions 带 { sessionId, resume: true }。
+      await client.resume(envelope.sessionId, envelope.payload, orgId);
+      return undefined;
   }
 }
 
@@ -119,6 +124,8 @@ export function createEngineBridgeHandler(deps: EngineBridgeHandlerDeps): Comman
       lastSequence,
       state: lastSequence === null ? 'unavailable' : 'ok',
     };
-    return { status: 'succeeded', retryable: false, resultRef };
+    // cancel 成功 → `cancelled` 终态（v2 §六口径）；turn / close / resume 成功 → `succeeded`。
+    const status: CommandOutcome['status'] = envelope.verb === 'cancel' ? 'cancelled' : 'succeeded';
+    return { status, retryable: false, resultRef };
   };
 }

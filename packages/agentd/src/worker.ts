@@ -4,6 +4,7 @@
  * 职责（契约 §5 / §6 / §8）：
  * 1. 持久消费者 `agentd-worker` 过滤 `dsh.cmd.>`，显式 ACK；
  * 2. 按 `sessionId` 串行链分片，同 sid 严格串行，跨 sid 并行；
+ *    L05：`cancel` 旁路串行链直接处理，不排在在途 turn 之后（v2 §五 cancel 特判）；
  * 3. 信封校验复用冻结 schema（`envelope.ts`）；非法信封 TERM 终止投递，不重投；
  *    L04：TERM 路径与 max_deliver 用尽路径先把原报文入死信流（`dlq.ts`）；
  * 4. 并发上限 `AGENTD_MAX_INFLIGHT`（默认 16）：在飞数达上限不再抢新消息；
@@ -277,6 +278,8 @@ export class AgentdWorker {
     const envelope = result.envelope;
     // 兼容窗口标记：v1 补全（result.upgraded）或三段旧主题接入（subject.legacy）任一成立。
     envelope.upgraded = result.upgraded || subject.legacy;
+    // 主题 orgId 回填到信封内部字段，供处理器调桥透传 X-Org-Id 头（v2 §九（二））。
+    envelope.orgId = subject.orgId;
 
     void this.runWithIdempotency(envelope, msg, subject.orgId).catch((error) => {
       // 链上未预期的兜底：尽量 NAK 让服务端重投；ACK/NAK 已发过的消息重复调用是 no-op。
@@ -314,7 +317,8 @@ export class AgentdWorker {
       msg.ack();
       return;
     }
-    await this.chains.enqueue(envelope.sessionId, async () => {
+
+    const execute = async (): Promise<void> => {
       if (decision.kind === 'attach') {
         // 后到者挂载同一在途结果；在途收尾后 ACK（判据 2 单飞）。
         await decision.wait;
@@ -343,10 +347,18 @@ export class AgentdWorker {
         }
         msg.nak();
       } else {
-        // succeeded / failed（不可重试）/ timeout：终态 ACK，不重试（契约 §8）。
+        // succeeded / failed（不可重试）/ timeout / cancelled：终态 ACK，不重试（契约 §8 / v2 §六）。
         msg.ack();
       }
-    });
+    };
+
+    // L05 cancel 特判：cancel 不排进会话串行链，旁路在途 turn 的串行分片直接处理；
+    // 其余 verb 照旧进同 sid 串行链（同 sid 严格串行）。
+    if (envelope.verb === 'cancel') {
+      await execute();
+    } else {
+      await this.chains.enqueue(envelope.sessionId, execute);
+    }
   }
 
   /**

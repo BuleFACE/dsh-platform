@@ -43,11 +43,12 @@ export interface CommandStateStore {
   put(commandId: string, record: CommandStateRecord): Promise<void>;
 }
 
-/** 终态判定：`succeeded / timeout` 为终态；`failed` 仅永久失败（`retryable=false`）为终态。 */
+/** 终态判定：`succeeded / timeout / cancelled` 为终态；`failed` 仅永久失败（`retryable=false`）为终态。 */
 export function isTerminal(record: CommandStateRecord): boolean {
   return (
     record.status === 'succeeded' ||
     record.status === 'timeout' ||
+    record.status === 'cancelled' ||
     (record.status === 'failed' && !record.retryable)
   );
 }
@@ -102,7 +103,13 @@ export function toTerminalRecord(
 ): CommandStateRecord {
   const now = new Date().toISOString();
   const status: CommandStateStatus =
-    outcome.status === 'succeeded' ? 'succeeded' : outcome.status === 'timeout' ? 'timeout' : 'failed';
+    outcome.status === 'succeeded'
+      ? 'succeeded'
+      : outcome.status === 'timeout'
+        ? 'timeout'
+        : outcome.status === 'cancelled'
+          ? 'cancelled'
+          : 'failed';
   const resultRef: CommandResultRef = outcome.resultRef ?? {
     sessionId: envelope.sessionId,
     lastSequence: null,

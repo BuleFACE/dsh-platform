@@ -45,6 +45,11 @@ export interface CommandEnvelope {
    * `true` 表示该消息经 v1 补全分支或三段旧主题接入（契约 §三（三））。
    */
   upgraded?: boolean;
+  /**
+   * 内部字段（不进信封 schema）：命令主题切分出的 orgId，由 worker 在派发前回填，
+   * 供处理器调桥时透传 `X-Org-Id` 头（契约 v2 §九（二）；L07 桥侧校验）。
+   */
+  orgId?: string;
 }
 
 /** 信封分类（与 I02 校验器同口径）：`valid` 带 `payload.dsh`；`degraded` 合法但无 `payload.dsh`；`invalid` 校验不过。 */
@@ -64,11 +69,11 @@ export interface ValidationResult {
   envelope: CommandEnvelope | null;
 }
 
-/** 命令终态闭集（契约 §6；worker 侧产出不含 accepted/running，那是 KV 状态机）。 */
-export type CommandOutcomeStatus = 'succeeded' | 'failed' | 'timeout';
+/** 命令终态闭集（契约 §6 / v2 §六；worker 侧产出不含 accepted/running，那是 KV 状态机）。 */
+export type CommandOutcomeStatus = 'succeeded' | 'failed' | 'timeout' | 'cancelled';
 
-/** 命令状态机状态闭集（契约 §6：accepted → running → 终态）。 */
-export type CommandStateStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'timeout';
+/** 命令状态机状态闭集（契约 §6 / v2 §六：accepted → running → 终态）。 */
+export type CommandStateStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'timeout' | 'cancelled';
 
 export interface CommandError {
   code: string;

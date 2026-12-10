@@ -136,11 +136,11 @@ describe('createEngineBridgeHandler · 失败映射三分支', () => {
 });
 
 describe('createEngineBridgeHandler · verb 路由', () => {
-  it('cancel → DELETE /v1 session，带 reason；成功回填 resultRef', async () => {
+  it('cancel → POST /v1 sessions/{sid}/cancel，成功写 cancelled 终态并回填 resultRef', async () => {
     const calls: Parameters<typeof fetch>[] = [];
     const fetchImpl = vi.fn(async (url, init) => {
       calls.push([url, init]);
-      return new Response(null, { status: 204 });
+      return new Response(null, { status: 202 });
     });
     const handler = createEngineBridgeHandler({
       client: makeClient(fetchImpl),
@@ -148,12 +148,14 @@ describe('createEngineBridgeHandler · verb 路由', () => {
     });
 
     const outcome = await handler(
-      makeEnvelope({ verb: 'cancel', payload: { reason: '用户取消' } }),
+      makeEnvelope({ verb: 'cancel', payload: { reason: '用户取消' }, orgId: 'org-a' }),
     );
-    expect(outcome.status).toBe('succeeded');
-    expect(String(calls[0][0])).toContain('/v1/sessions/sid-1');
-    expect(String(calls[0][0])).toContain('reason=');
-    expect(calls[0][1]?.method).toBe('DELETE');
+    expect(outcome.status).toBe('cancelled');
+    expect(outcome.retryable).toBe(false);
+    expect(String(calls[0][0])).toBe('http://engine-bridge:8100/v1/sessions/sid-1/cancel');
+    expect(calls[0][1]?.method).toBe('POST');
+    expect((calls[0][1]?.headers as Record<string, string>)['x-org-id']).toBe('org-a');
+    expect(outcome.resultRef).toEqual({ sessionId: 'sid-1', lastSequence: 4, state: 'ok' });
   });
 
   it('close → DELETE /v1 session', async () => {
@@ -167,22 +169,28 @@ describe('createEngineBridgeHandler · verb 路由', () => {
       headerQuery: makeHeaderQuery(null),
     });
 
-    const outcome = await handler(makeEnvelope({ verb: 'close' }));
+    const outcome = await handler(makeEnvelope({ verb: 'close', orgId: 'org-a' }));
     expect(outcome.status).toBe('succeeded');
     expect(calls[0][1]?.method).toBe('DELETE');
+    expect((calls[0][1]?.headers as Record<string, string>)['x-org-id']).toBe('org-a');
   });
 
-  it('resume 不经命令面总线 → failed / retryable=false（UNSUPPORTED_VERB）', async () => {
-    const fetchImpl = vi.fn(async () => okNdjson());
+  it('resume → POST /v1/sessions，体 { sessionId, resume: true }，成功回填 resultRef', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return Response.json({ sessionId: 'sid-1', resumed: true, eventCount: 7 }, { status: 200 });
+    });
     const handler = createEngineBridgeHandler({
       client: makeClient(fetchImpl),
       headerQuery: makeHeaderQuery(null),
     });
 
     const outcome = await handler(makeEnvelope({ verb: 'resume' }));
-    expect(outcome.status).toBe('failed');
+    expect(outcome.status).toBe('succeeded');
     expect(outcome.retryable).toBe(false);
-    expect(outcome.error?.code).toBe('UNSUPPORTED_VERB');
-    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(calls[0][1]?.method).toBe('POST');
+    expect(String(calls[0][0])).toBe('http://engine-bridge:8100/v1/sessions');
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ sessionId: 'sid-1', resume: true });
   });
 });
