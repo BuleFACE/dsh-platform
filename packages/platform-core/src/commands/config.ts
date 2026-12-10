@@ -5,7 +5,8 @@
  * - flag 名 `DSH_COMMAND_BUS`，取值仅 `off | on`，**默认 `off`**；非法值**拒绝启动**
  *   （fail-closed，不静默降级成 off/on；配置错必须启动即炸）；
  * - 灰度按 `orgId` + `sessionId` **白名单**（环境变量列表，不引入配置中心）：
- *   `off` 下仅白名单内的 (orgId, sessionId) 走新路由；`on` 下全部走新路由；
+ *   名单为空时 `on` 全开、`off` 全拒；名单非空时无论 flag 取值，仅名单内的
+ *   (orgId, sessionId) 走新路由（名单即边界，B33-F5 收紧口径）；
  * - legacy 只新增、不替换：`POST /internal/sessions` 等既有通道一行不动，下线/守卫归 I10。
  *
  * 本模块只做 env → 配置的纯函数解析，不碰 NATS、不碰仓储；运行时装配见 `commands.module.ts`。
@@ -115,12 +116,15 @@ export function isWhitelisted(
 }
 
 /**
- * 该 (orgId, sessionId) 请求是否走命令面新路由：
- * - `on`：全开；
- * - `off`：仅白名单命中；未命中 → 交回既有通道（本门面不拦截）。
+ * 该 (orgId, sessionId) 请求是否走命令面新路由（B33-F5 收紧口径）：
+ * - 名单为空：`on` 全开；`off` 全拒（缺省 off 既有语义不变）；
+ * - 名单非空：无论 flag 是 `on` 还是 `off`，仅白名单命中放行——名单即边界，
+ *   `on` 不再短路全开；未命中 → 交回既有通道（本门面不拦截）。
  */
 export function busActive(config: Pick<CommandBusConfig, 'flag' | 'whitelist'>, orgId: string, sessionId: string): boolean {
-  if (config.flag === 'on') return true;
+  if (config.whitelist.length === 0) {
+    return config.flag === 'on';
+  }
   return isWhitelisted(config.whitelist, orgId, sessionId);
 }
 
