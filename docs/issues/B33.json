@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-10T13:20+08:00",
+  "updated_at": "2026-12-10T20:10+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "e980358",
+  "base_sha_now": "ef92c2bd",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -48,7 +48,7 @@
         "I10"
       ],
       "status": "in_progress",
-      "note": "I05 待验证（契约+脚本+单测+命令样例入仓）；I06→I07→I08 串行；I09→I10 串行且都在 engine-bridge"
+      "note": "I05 待验证（契约+脚本+单测+命令样例入仓）；I06→I07→I08 串行；I09→I10 串行且都在 engine-bridge；I09 待验证（#317，files 字段已纠错，暖池真实归属 packages/scheduler + deploy/scheduler）；I10 待验证（#320，按 on_fail 降级 warn 模式并登记）"
     },
     "2": {
       "id": "W2",
@@ -334,14 +334,24 @@
       "wave": 1,
       "depends_on": [],
       "files": [
-        "packages/engine-bridge/src/"
+        "packages/scheduler/",
+        "deploy/scheduler/",
+        "packages/platform-core/src/config/config.loader.ts",
+        "packages/platform-core/src/config/config.loader.test.ts",
+        "packages/platform-core/src/config/deploy-keys.test.ts",
+        "packages/platform-core/src/facade/facade.controller.test.ts",
+        "packages/platform-core/src/facade/facade-auth.guard.test.ts",
+        "deploy/README.md",
+        "deploy/compose/README.md",
+        "deploy/engine/01-secret.yaml",
+        "pnpm-lock.yaml"
       ],
       "criteria": "删除 warm-pool 死代码与失效配置；构建与单测绿；diff 只删不增（注释除外）",
       "verify_cmd": "git diff --numstat 新增行仅注释；pnpm build/test 绿",
       "evidence_tier": "C",
       "on_fail": "若残留仍被引用则保留并登记理由，不强删",
-      "status": "pending",
-      "notes": "dsh23 无 scheduler/暖池，纯代码清理"
+      "status": "verify",
+      "notes": "原 files 字段（engine-bridge/src）经实测纠错：warm 在 engine-bridge 零命中，真实归属＝整包删 packages/scheduler/（26 文件）＋整目录删 deploy/scheduler/（10 文件）＋platform-core 死配置投影 5 文件＋pnpm-lock 去 importer。PR #317 已合（merge 98aff87f），全 PR +214/−4546，代码侧新增仅 7 行 markdown/YAML 注释，CI 五 job 全绿。按 on_fail 保留仍被引用项：SchedulerResolver/createResolver 客户端链路（engine.module.ts 装配）、engine.schedulerUrl/schedulerToken、admin /v1/status /v1/release、resolver.test.ts 夹具；历史脚本残留（check-runtime-deps.mjs:43 惰性登记、scripts/k8s/warmpool_*.py、scripts/sim/*、prod kustomization 注释）待禁区释放后处理。deploy/k8s/dsh23/engine-bridge.yaml:187 的 schedulerName: default-scheduler 是 K8s 原生调度器，非暖池残留，勿删。回执 docs/reviews/B33-I09-回执.md。真机复验归波次收口。"
     },
     {
       "id": "B33-I10",
@@ -358,8 +368,8 @@
       "verify_cmd": "设 flag 启动退出码非 0 且日志含指引；不设启动正常",
       "evidence_tier": "B",
       "on_fail": "若现网仍有调用方使用则改 warn 模式并登记",
-      "status": "pending",
-      "notes": "选择守卫而非下线：可逆、风险低"
+      "status": "verify",
+      "notes": "选择守卫而非下线：可逆、风险低。PR #320 已合（merge ef92c2bd），CI 五 job 全绿，engine-bridge 36 文件/409 passed（新增守卫 17 例）。按 on_fail 降级为 warn 模式：仓内 deploy/compose/scripts 全量检索无一处设置 DSH_LEGACY_HEADLESS，两套在跑桥（dsh23 v31、dsh-b31 b30-975a2dc）env 均不含该键，但无法全量枚举外部调用方启动 env，证据不足以判无人使用；fail-fast 抛出分支保留为收口翻转接缝（确认无调用方后只翻 level）。两条路径编译产物探针实证：flag=1 打告警+四条迁移指引后继续 listen；未设置与基线逐字一致。回执 docs/reviews/B33-I10-回执.md。legacy one-shot 代码路径本单未删，下线归后续批次。"
     },
     {
       "id": "B33-I11",
@@ -803,5 +813,72 @@
     "runtime_dockerfile_untouched": true,
     "pr_builds_image": false,
     "unverified_not_marked_done": true
+  },
+  "landing_orders": {
+    "source": "docs/reviews/总线契约-落地改动单.md",
+    "note": "命令面 v2 落地改动单 L01–L07 推进台账（不占 issue 编号）。worker.ts 串行链 L03→L04→L05→L06，每棒单独 PR、合入后下一棒开工；可并行对 (L02∥L03)、(L07∥一切)。上线顺序消费者先行：L03 先部署、L02 后部署。兼容窗口关闭归 B34。",
+    "orders": {
+      "L01": {
+        "title": "schema v2 转正 + CI 双版本",
+        "status": "merged",
+        "pr": 315,
+        "merge_sha": "aaa033055f3a4d5b278d5d2d2a465e13f8226528",
+        "receipt": "docs/reviews/B33-L01-回执.md",
+        "note": "v1 schema 一字未动；ci.yml 加 step 不替换；v1 6/6、v2 3/3 全绿"
+      },
+      "L02": {
+        "title": "门面 v2 装配 + 四段主题 + sid 守卫 + accepted 视图",
+        "status": "merged",
+        "pr": 319,
+        "merge_sha": "7a54410882a41c43f5f35a53a8cb5a318fda5ba3",
+        "receipt": "docs/reviews/B33-L02-回执.md",
+        "note": "accepted 视图并入 L02 为用户批准的加法；新授 store.ts。accepted＝门面进程内台账（窗口对齐 300s TTL）兜底，KV 真相源不变，不造 lastSequence；单副本口径，多副本 GET 仍可能 404（遗留）。整包 1766 passed"
+      },
+      "L03": {
+        "title": "消费侧双版本/四段解析 + orgId 交叉核对",
+        "status": "merged",
+        "pr": 318,
+        "merge_sha": "bd1992e9d9fd81c1c3bcb6307e7e617b6f299b85",
+        "receipt": "docs/reviews/B33-L03-回执.md",
+        "note": "filter_subject 保持 dsh.cmd.>；三段旧主题 orgId 取 WorkerConfig.defaultOrgId（部署注入）；所有权扩展 idempotency.ts（+6/−4，orgId 落盘命令状态记录）已声明。遗留：defaultOrgId 无 env 接线（main.ts 归 L06），真机验 v1 兼容窗口前必须补"
+      },
+      "L04": {
+        "title": "死信名收编 dsh.cmddlq.> + DLQ 生产者",
+        "status": "in_progress",
+        "pr": null,
+        "merge_sha": null,
+        "receipt": null,
+        "note": "新增 agentd/src/dlq.ts（非法信封 TERM 前 + max_deliver 用尽两路径）+ worker.ts 接线 + ensure-b33-command-resources.mjs。不在真机改流 subjects；update 路径留批负责人收口手工实证，退路建 DSH_COMMANDS_DLQ_V2 + 旧流 7d 自然清空"
+      },
+      "L05": {
+        "title": "cancel 与 close 分离 + resume 路由加法",
+        "status": "pending",
+        "pr": null,
+        "merge_sha": null,
+        "receipt": null,
+        "note": "等 L04 合入接 worker.ts。cancel→POST /v1/sessions/{sid}/cancel（桥已存在，零改动）。resume 按用户裁决修路由不摘闭集：resume verb→POST /v1/sessions {sessionId,resume:true}，真机整链已手工实证通过（含跨 close），挂 L05 同棒"
+      },
+      "L06": {
+        "title": "per-org 并发护栏 + main.ts env 接线",
+        "status": "pending",
+        "pr": null,
+        "merge_sha": null,
+        "receipt": null,
+        "note": "等 L05。新 org-limiter.ts，默认上限 4，达上限留流不 ACK，env 非法值拒启动；同棒补 defaultOrgId env 接线（L03 遗留）"
+      },
+      "L07": {
+        "title": "桥侧 ORG_MISMATCH 组织一致性校验",
+        "status": "merged",
+        "pr": 316,
+        "merge_sha": "468e8f96a9590b59a20eeaa771168f5468e1852d",
+        "receipt": "docs/reviews/B33-L07-回执.md",
+        "note": "turns/cancel/DELETE 三路由执行前 403，不起子进程不占在途锁；缺 X-Org-Id 或未登记归属放行+warn。所有权扩展 engine-bridge/src/types.ts（+7 两个可选字段）已声明。遗留：归属只存桥内会话记录，桥重启后按兼容窗口放行，跨重启持久归属核对归后续"
+      }
+    },
+    "resume_ruling": {
+      "decision": "修路由，不摘 verb 闭集（用户裁决 2026-12-10）",
+      "evidence": "真机手工实证：桥无 /v1/sessions/{sid}/resume 路由，真实入口 POST /v1/sessions {sessionId,resume:true}（http-server.ts:182-209）。同进程续聊 sid s-resume-proof-185150：resume 200 {resumed:true,eventCount:7}→turn2 答 4271（RESUME_CONTINUITY_OK）；DELETE 204 后跨 close resume 200 {resumed:true,eventCount:14}→turnNo:3 答 4271（CROSS_CLOSE_RESUME_OK）。总线现状：v1 resume 信封命令 01M9RESUME07HFITU7V8GS→failed UNSUPPORTED_VERB。结论：agentd 补路由加法，桥侧零改动"
+    },
+    "wave_close_gate": "L06 合完＝命令面 v2 全链就位→出一版 test 镜像上测试机→真机复验三条（v2 四段信封走通全链 / v1 兼容读窗口不拒旧消息 / 跨组织 orgId 交叉核对拒绝），三条全过才开 I12/I13"
   }
 }
