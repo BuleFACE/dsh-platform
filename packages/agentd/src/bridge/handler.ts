@@ -8,6 +8,9 @@
  * - B33-F2：`cancel` 且桥明确报 `NO_ACTIVE_RUN`（409，会话空闲、本就没有在途 run）→
  *   用户取消意图已达成，按语义成功落 `status=cancelled`，`retryable=false`；判定以错误码为准，
  *   同是 409 的 `SESSION_BUSY` 以及其他 4xx（如 `SESSION_NOT_FOUND`）仍维持 `failed`。
+ * - B33-F4：桥侧预设类 4xx（`INVALID_PRESET_ID` / `PRESET_NOT_FOUND` / `PRESET_NOT_BOUND`）
+ *   归一为 `status=failed`、`retryable=false`、`error.code=UNKNOWN_PRESET`（契约 C5：未知预设
+ *   必须显式报错，不得静默降级为默认预设）；原桥码与桥侧 message 写进 `error.message` 排障。
  *
  * 结果回填（严禁编数）：结束后读 `dsh_session_headers` 头部 `lastSequence`；
  * 读不到（键不存在 / 值不合法 / KV 报错）→ `lastSequence=null`、`state=unavailable`，
@@ -56,7 +59,11 @@ function reasonOf(envelope: CommandEnvelope): string | undefined {
   return typeof reason === 'string' && reason !== '' ? reason : undefined;
 }
 
-/** 桥侧调用路由：`turn` 走 turns 流；`close` 走 DELETE；`cancel` 走 POST /cancel；`resume` 走 POST /v1/sessions。 */
+/**
+ * 桥侧调用路由：`turn` 走 turns 流；`close` 走 DELETE；`cancel` 走 POST /cancel；`resume` 走 POST /v1/sessions。
+ * 契约 C5：`payload.presetId` 只在 `resume` 生效（透传 `agentPreset`）；`turn`/`close`/`cancel`
+ * 上出现的 `presetId` 一律忽略，不映射为 `agentPreset`、不改动请求体。
+ */
 async function callBridge(
   client: EngineBridgeClient,
   envelope: CommandEnvelope,
@@ -73,7 +80,7 @@ async function callBridge(
       await client.cancel(envelope.sessionId, orgId);
       return undefined;
     case 'resume':
-      // 续接既有会话：POST /v1/sessions 带 { sessionId, resume: true }。
+      // 续接既有会话：POST /v1/sessions；payload.presetId 非空时透传为 agentPreset（C5）。
       await client.resume(envelope.sessionId, envelope.payload, orgId);
       return undefined;
   }
@@ -87,7 +94,13 @@ async function callBridge(
  * 除此之外一律维持既有口径：5xx / 网络错误 `failed` + 可重试，其余 4xx `failed` + 不可重试。
  * 不能把 cancel 的所有 4xx 当成功：只有桥明确回 `NO_ACTIVE_RUN` 才是空闲，`SESSION_NOT_FOUND` 等仍是失败；
  * 409 还可能是 `SESSION_BUSY`（turn 忙锁），同样不属空闲取消。
+ *
+ * B33-F4 预设错误：桥回 `INVALID_PRESET_ID` / `PRESET_NOT_FOUND` / `PRESET_NOT_BOUND`（续聊预设
+ * 非法或未知）→ 归一 `UNKNOWN_PRESET`，不可重试；契约 C5 要求未知预设显式报错，不得静默降级为
+ * 默认预设。原桥码与桥侧 message 保留在 `error.message` 中排障，不丢信息。
  */
+const PRESET_ERROR_CODES = new Set(['INVALID_PRESET_ID', 'PRESET_NOT_FOUND', 'PRESET_NOT_BOUND']);
+
 function bridgeErrorOutcome(
   envelope: CommandEnvelope,
   error: BridgeUpstreamError,
@@ -99,6 +112,16 @@ function bridgeErrorOutcome(
       error: {
         code: error.bridgeCode ?? 'NO_ACTIVE_RUN',
         message: error.message,
+      } satisfies CommandError,
+    };
+  }
+  if (PRESET_ERROR_CODES.has(error.bridgeCode ?? '')) {
+    return {
+      status: 'failed',
+      retryable: false,
+      error: {
+        code: 'UNKNOWN_PRESET',
+        message: `${error.bridgeCode}: ${error.message}`,
       } satisfies CommandError,
     };
   }

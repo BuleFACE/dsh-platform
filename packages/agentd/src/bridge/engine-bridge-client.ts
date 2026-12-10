@@ -8,8 +8,11 @@
  * - `close`  → `DELETE {BASE}/v1/sessions/{id}`，`reason` 有则带上（query）。
  * - `cancel` → `POST   {BASE}/v1/sessions/{sid}/cancel`，中断在跑 turn、不关会话；
  *   不复用 DELETE（v2 §五 cancel 特判）。
- * - `resume` → `POST   {BASE}/v1/sessions`，请求体 `{ sessionId, resume: true }`，
- *   续接既有会话；桥侧 `parseResumeFlag` 只收布尔或 `"true"/"false"`。
+ * - `resume` → `POST   {BASE}/v1/sessions`，请求体 `{ sessionId, resume: true }`；
+ *   信封 `payload.presetId` 为非空字符串时**原样透传**为桥体 `agentPreset`（契约 C5：
+ *   预设只在 resume 生效；映射＝字段透传，不自造 presetId→profile 映射表、不硬编码 profile 名）。
+ *   本地先按与桥同源的白名单正则 fail-fast 校验，明显非法 id 不发桥；桥侧解析通道
+ *   （direct preset / platform agent）仍由桥负责。桥侧 `parseResumeFlag` 只收布尔或 `"true"/"false"`。
  *
  * 组织归属：调用方传入主题 orgId 时透传 `X-Org-Id` 头（桥侧 L07 校验用）；缺省不带头。
  *
@@ -67,6 +70,32 @@ function pickBridgeCode(body: unknown): string | null {
   }
   if (typeof record.code === 'string' && record.code !== '') return record.code;
   return null;
+}
+
+/** 从桥错误响应体里尽量提取错误 message；取不到返回 `null`，不猜。 */
+function pickBridgeMessage(body: unknown): string | null {
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
+  const record = body as Record<string, unknown>;
+  const nested = record.error;
+  if (nested !== null && typeof nested === 'object' && !Array.isArray(nested)) {
+    const message = (nested as Record<string, unknown>).message;
+    if (typeof message === 'string' && message !== '') return message;
+  }
+  if (typeof record.message === 'string' && record.message !== '') return record.message;
+  return null;
+}
+
+/**
+ * 预设 id 白名单正则：与桥 `engine-bridge/src/preset.ts` 的 `PRESET_ID_RE` **同源同形、逐字对齐**
+ * （桥侧正则是唯一真相，此处仅做 fail-fast 前置校验，不复制第二份语义、不替代桥侧校验）。
+ */
+const PRESET_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** 取信封 `payload.presetId`；缺省 / 空串 / 非字符串一律返回 `undefined`（不视为携带预设）。 */
+function presetIdOf(payload: Record<string, unknown> | undefined): string | undefined {
+  if (payload === undefined) return undefined;
+  const raw = payload.presetId;
+  return typeof raw === 'string' && raw !== '' ? raw : undefined;
 }
 
 export class EngineBridgeClient {
@@ -158,20 +187,36 @@ export class EngineBridgeClient {
     }
   }
 
-  /** `POST /v1/sessions`：续接既有会话，体 `{ sessionId, resume: true }`；`payload` 预留透传位。 */
+  /**
+   * `POST /v1/sessions`：续接既有会话，体 `{ sessionId, resume: true }`；
+   * `payload.presetId` 非空字符串时透传为 `agentPreset`（契约 C5，映射＝字段透传）。
+   * 本地白名单正则 fail-fast：非法字符集的 id 不发桥，直接抛不可重试失败。
+   */
   async resume(
     sessionId: string,
-    _payload: Record<string, unknown> | undefined,
+    payload: Record<string, unknown> | undefined,
     orgId?: string,
   ): Promise<BridgeTurnResult> {
+    const presetId = presetIdOf(payload);
+    if (presetId !== undefined && !PRESET_ID_RE.test(presetId)) {
+      // 不调桥：明显非法 id 显式报错（码对齐桥侧 INVALID_PRESET_ID，由处理器归一 UNKNOWN_PRESET）。
+      throw new BridgeUpstreamError(
+        400,
+        'INVALID_PRESET_ID',
+        `presetId 含非法字符（本地同源 PRESET_ID_RE 校验，未发桥）: ${presetId}`,
+        false,
+      );
+    }
     const url = `${this.config.baseUrl.replace(/\/+$/, '')}/v1/sessions`;
+    const body: Record<string, unknown> = { sessionId, resume: true };
+    if (presetId !== undefined) body.agentPreset = presetId;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
     try {
       const response = await this.fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...this.bridgeHeaders(orgId) },
-        body: JSON.stringify({ sessionId, resume: true }),
+        body: JSON.stringify(body),
         signal: controller.signal,
       });
       await this.raiseIfNotOk(response);
@@ -194,13 +239,13 @@ export class EngineBridgeClient {
       body = null;
     }
     const bridgeCode = pickBridgeCode(body);
+    const bridgeMessage = pickBridgeMessage(body);
     const retryable = response.status >= 500;
-    throw new BridgeUpstreamError(
-      response.status,
-      bridgeCode,
-      `bridge 响应 ${response.status}`,
-      retryable,
-    );
+    const message =
+      bridgeMessage !== null
+        ? `bridge ${response.status} (${bridgeCode ?? '?'}): ${bridgeMessage}`
+        : `bridge 响应 ${response.status}`;
+    throw new BridgeUpstreamError(response.status, bridgeCode, message, retryable);
   }
 
   /** 逐行消费 NDJSON；到终态事件（`stream.done` / `error`）即停，不无限挂住。 */
