@@ -39,6 +39,10 @@ on:
         description: '是否推送测试镜像（推到 <镜像名>-test 仓库名，tag b30-<sha 前 7 位>；不勾选仅构建核验、不推送）'
         type: boolean
         default: false
+      demo_tag:
+        description: '演示镜像 tag（非空时推送 <镜像名>-demo:<demo_tag>，用于交付演示基线；留空不用。tag 只允许字母数字 . _ -）'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -139,7 +143,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+          if [ -n "${{ inputs.demo_tag }}" ]; then
+            # 演示口径只推业务镜像，基镜像 base-node 沿用 ACR 既有版本，不重复推
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          elif [ "${GITHUB_REF}" = "refs/heads/main" ]; then
             echo "push=true" >> "$GITHUB_OUTPUT"
           elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${{ inputs.push_test_image }}" = "true" ]; then
             echo "push=true" >> "$GITHUB_OUTPUT"
@@ -208,15 +215,26 @@ jobs:
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
 
-      - name: 解析推送目标（main 发布口径 / -test 测试口径 / 仅核验）
+      - name: 解析推送目标（demo 演示口径 / main 发布口径 / -test 测试口径 / 仅核验）
         id: push-target
         shell: bash
+        env:
+          DEMO_TAG: ${{ inputs.demo_tag }}
         run: |
           set -euo pipefail
           IMAGE="${{ matrix.image }}"
           SHA7="${GITHUB_SHA:0:7}"
           echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
-          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+          if [ -n "${DEMO_TAG:-}" ]; then
+            # 演示口径（B33 demo 基线）：repo <image>-demo，tag 由输入给定，便于交付时按不可变基线引用
+            case "${DEMO_TAG}" in
+              *[!A-Za-z0-9._-]*) echo "::error::demo_tag 非法（只允许字母数字 . _ -）：${DEMO_TAG}"; exit 1 ;;
+            esac
+            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "repo=${IMAGE}-demo" >> "$GITHUB_OUTPUT"
+            echo "tag=${DEMO_TAG}" >> "$GITHUB_OUTPUT"
+            echo "演示口径：推送 ${IMAGE}-demo:${DEMO_TAG}"
+          elif [ "${GITHUB_REF}" = "refs/heads/main" ]; then
             # 既有口径（B27-I03，逐字保留）：main 推送发布仓库 <image>:v<run_number>
             echo "push=true" >> "$GITHUB_OUTPUT"
             echo "repo=${IMAGE}" >> "$GITHUB_OUTPUT"
