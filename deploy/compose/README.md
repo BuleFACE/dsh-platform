@@ -96,7 +96,7 @@ docker compose down -v      # 停栈并删数据卷（联调重置用）
 - **B30-I17 起补 `bootstrap` 一次性服务**：SQL 目录挂到 `/sql/*`（`/bootstrap` 是只读绑定，嵌套挂载点建不出来），
   按相对路径递归执行既有 `.sql`（跳过 `.down.sql`）+ 幂等种一个服务主体（凭据只存 scrypt 哈希）。
   最小集此前**没有建表步骤**，平台端点一打库就 503。
-- 单机编排中 engine-bridge 走 `DSH__ENGINE__RESOLVER=static` 直连桥地址，不经调度器；调度器（warmpool）不在本最小集内。
+- 单机编排中 engine-bridge 走 `DSH__ENGINE__RESOLVER=static` 直连桥地址。
 - NATS JetStream 流（`DSH_SESSIONS` / `ORG_EVENTS`）的初始化脚本在 k8s 侧由 init 容器承担；compose 形态下的流初始化方式待 I15 端到端验收脚本一并补齐。
 - `initdb/01-create-databases.sql` 只在**空数据目录**首启执行；已有卷不会重跑——所以建表放在每次 `up` 都会跑的
   `bootstrap` 里（迁移全 `IF NOT EXISTS`），不要指望 `initdb` 补表。

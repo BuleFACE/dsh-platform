@@ -84,7 +84,6 @@ export interface PlatformConfig {
     /** 启动期门面告警（如 local 空 key），由启动日志逐条输出 */
     warnings: string[];
   };
-  scheduler: { warmPool: { min: number; max: number }; sessionPod: { idleTtlSeconds: number } };
   storage: { mongo: { uri: string; dbName: string } };
   fourlib: {
     pg: { enabled: boolean; url: string; poolMax: number };
@@ -1070,13 +1069,6 @@ function validate(cfg: Plain): PlatformConfig {
       toolCallMode: toolCallMode as FacadeToolCallMode,
       apiKey: facadeApiKey,
       warnings: facadeWarnings,
-    },
-    scheduler: {
-      warmPool: {
-        min: Number(pick(pick(cfg.scheduler, 'warmPool', {}), 'min', 0)),
-        max: Number(pick(pick(cfg.scheduler, 'warmPool', {}), 'max', 8)),
-      },
-      sessionPod: { idleTtlSeconds: Number(pick(pick(cfg.scheduler, 'sessionPod', {}), 'idleTtlSeconds', 900)) },
     },
     storage: {
       mongo: {
