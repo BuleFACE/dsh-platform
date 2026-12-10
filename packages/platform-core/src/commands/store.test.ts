@@ -16,6 +16,8 @@ import {
   COMMAND_MSG_TTL_VALUE,
 } from './config.js';
 import {
+  acceptedCommandView,
+  InMemoryPublishedCommandRegistry,
   JetStreamCommandPublisher,
   NatsCommandStateStore,
   type CommandJetStreamLike,
@@ -42,21 +44,21 @@ function fakeJs(captured: CapturedPublish[], kvEntry: Record<string, unknown> | 
 }
 
 describe('JetStreamCommandPublisher · C10 在途 TTL header', () => {
-  it('publish 携带 Nats-TTL=300s，Msg-Id=commandId，主题为 dsh.cmd.<sid>.turn', async () => {
+  it('publish 携带 Nats-TTL=300s，Msg-Id=commandId，主题为四段 dsh.cmd.<orgId>.<sid>.turn', async () => {
     const captured: CapturedPublish[] = [];
     const publisher = new JetStreamCommandPublisher(fakeJs(captured));
 
     const envelope = {
       commandId: '01JC4Z9K3M8Q2V7T5R1W6X0Y4B',
-      sessionId: 's-8f2c1a',
+      sessionId: 's-mfrggzdfmztw',
       verb: 'turn',
     };
-    const ack = await publisher.publish('dsh.cmd.s-8f2c1a.turn', envelope, envelope.commandId);
+    const ack = await publisher.publish('dsh.cmd.org-a.s-mfrggzdfmztw.turn', envelope, envelope.commandId);
 
     expect(ack.seq).toBe(1);
     expect(captured).toHaveLength(1);
     const call = captured[0]!;
-    expect(call.subject).toBe('dsh.cmd.s-8f2c1a.turn');
+    expect(call.subject).toBe('dsh.cmd.org-a.s-mfrggzdfmztw.turn');
     expect(call.options?.msgID).toBe(envelope.commandId);
 
     const headers = call.options?.headers;
@@ -139,5 +141,29 @@ describe('NatsCommandStateStore · 只读适配', () => {
       'dsh_command_state',
     );
     expect((await storeNoRef.get('cmd-2'))!.resultRef).toBeNull();
+  });
+});
+
+describe('已发布台账 · accepted 视图兜底', () => {
+  it('markPublished 后 isPublished 命中；未发布 / 过期不命中', () => {
+    const registry = new InMemoryPublishedCommandRegistry();
+    expect(registry.isPublished('cmd-missing')).toBe(false);
+
+    registry.markPublished('cmd-1');
+    expect(registry.isPublished('cmd-1')).toBe(true);
+    expect(registry.isPublished('cmd-2')).toBe(false);
+  });
+
+  it('acceptedCommandView：attempt 缺省 1，startedAt/endedAt/resultRef/error 一律 null（不造序号）', () => {
+    const view = acceptedCommandView('cmd-1');
+    expect(view).toEqual({
+      commandId: 'cmd-1',
+      status: 'accepted',
+      attempt: 1,
+      startedAt: null,
+      endedAt: null,
+      resultRef: null,
+      error: null,
+    });
   });
 });

@@ -1,8 +1,8 @@
 /**
- * B33-I08 · 命令信封 v1 校验（复用冻结 schema，不另立字段表）。
+ * B33-I08 · 命令信封 v2 校验（复用冻结 schema，不另立字段表）。
  *
- * 唯一真相：`docs/design/schemas/b33-command-envelope.v1.json`（draft-07，
- * `schemaVersion=1.0`，`additionalProperties:false`）。本模块承载 draft-07 子集求值器
+ * 唯一真相：`docs/design/schemas/b33-command-envelope.v2.json`（draft-07，
+ * `schemaVersion=2.0`，`additionalProperties:false`）。本模块承载 draft-07 子集求值器
  * （type / required / properties / additionalProperties / items / enum / pattern /
  * minLength / maxLength / minimum）与跨字段语义补校（`type === command.<verb>`），
  * 判据与 `scripts/ci/validate-command-envelope.mjs`、agentd `envelope.ts` 一致；
@@ -16,7 +16,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 /** 冻结 schema 的仓内相对路径（唯一真相文件）。 */
-export const COMMAND_SCHEMA_PATH = 'docs/design/schemas/b33-command-envelope.v1.json';
+export const COMMAND_SCHEMA_PATH = 'docs/design/schemas/b33-command-envelope.v2.json';
 
 /** 旧口径：src/dist 源码树布局下，上溯四级即仓根。 */
 function legacyRepoRoot(): string {

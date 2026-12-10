@@ -84,6 +84,59 @@ export function toCommandView(commandId: string, record: CommandStateRecord): Co
   };
 }
 
+/**
+ * 已发布未消费窗口的 `accepted` 视图（KV 尚无记录时兜底）。
+ * 口径：`attempt` 按既有缺省 1；`startedAt/endedAt/resultRef/error` 一律 null——
+ * **不补造** `resultRef.lastSequence`；KV 记录一旦落地，读侧一律以 KV 为准。
+ */
+export function acceptedCommandView(commandId: string, attempt = 1): CommandStateView {
+  return {
+    commandId,
+    status: 'accepted',
+    attempt,
+    startedAt: null,
+    endedAt: null,
+    resultRef: null,
+    error: null,
+  };
+}
+
+/**
+ * 已发布命令本地台账（门面进程内）：仅用于「已发布未消费」窗口的 accepted 视图判定。
+ * 门面不写状态 KV、不维护状态机；台账条目惰性过期，窗口与命令在途 TTL 对齐。
+ */
+export interface PublishedCommandRegistry {
+  /** 命令发布成功后记一笔（Msg-Id = commandId）。 */
+  markPublished(commandId: string): void;
+  /** 该 commandId 是否在本进程内确已发布（窗口内）。 */
+  isPublished(commandId: string): boolean;
+}
+
+/** 在途窗口与命令 TTL 对齐（config `COMMAND_MSG_TTL_VALUE=300s`）；过期条目惰性清理。 */
+const PUBLISHED_TTL_MS = Number.parseInt(COMMAND_MSG_TTL_VALUE, 10) * 1000;
+
+/** 进程内内存台账实现（测试可注入替身；生产由控制器缺省装配）。 */
+export class InMemoryPublishedCommandRegistry implements PublishedCommandRegistry {
+  private readonly published = new Map<string, number>();
+
+  markPublished(commandId: string): void {
+    this.published.set(commandId, Date.now());
+    this.prune();
+  }
+
+  isPublished(commandId: string): boolean {
+    this.prune();
+    return this.published.has(commandId);
+  }
+
+  private prune(): void {
+    const cutoff = Date.now() - PUBLISHED_TTL_MS;
+    for (const [id, at] of this.published) {
+      if (at < cutoff) this.published.delete(id);
+    }
+  }
+}
+
 /** 结果引用容错：非对象 / 缺 sessionId 按未命中返回 null；`state` 仅在闭集内透出，其余原样保留 `lastSequence`。 */
 function normalizeResultRef(raw: unknown): CommandResultRef | null {
   if (raw === null || raw === undefined) return null;
