@@ -25,6 +25,8 @@ spec:
       labels:
         app: agentd
     spec:
+      # Pod 级优雅停机：SIGTERM → drain 在途命令（worker.stop）；container 层不支持该字段。
+      terminationGracePeriodSeconds: 30
       containers:
         - name: agentd
           # 测试镜像占位：批次头 dispatch 构建后 tag 渲染为 b30-<commit 前 7 位>。
@@ -42,5 +44,3 @@ spec:
               valueFrom: { secretKeyRef: { name: dsh-tokens, key: INTERNAL_TOKEN } }
             - { name: AGENTD_ENGINE_TIMEOUT_MS, value: "120000" }
           resources: {}
-          # 出站消费者无 HTTP 健康端点；优雅停机由 SIGTERM → drain 在途命令（worker.stop）完成。
-          terminationGracePeriodSeconds: 30

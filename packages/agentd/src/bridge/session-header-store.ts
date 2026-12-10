@@ -1,8 +1,8 @@
 /**
  * B33-I11-r2 · 会话头部 KV 只读端口（`dsh_session_headers`）。
  *
- * 口径（契约 §6 / BD35）：`resultRef.lastSequence` 只能取自该桶 `sessionId` 头部的
- * `lastSequence` 字段，**不另造计数、不估算、不偏移、不沿用上一条命令序号**。
+ * 口径（契约 §6 / BD35）：`resultRef.lastSequence` 只能取自该桶 `header.<sessionId>`
+ * 头部记录的 `lastSequence` 字段，**不另造计数、不估算、不偏移、不沿用上一条命令序号**。
  *
  * 读不到一律按 `null` 返回（不抛给处理器层）：
  * - 键不存在；
@@ -52,7 +52,8 @@ export class NatsSessionHeaderStore implements SessionHeaderQuery {
 
   async getLastSequence(sessionId: string): Promise<number | null> {
     try {
-      const entry = await this.kv.get(sessionId);
+      // 头部记录键为 `header.<sessionId>`；逐事件索引键为 `event.<sessionId>.<base64(eventId)>`，本侧不读。
+      const entry = await this.kv.get(`header.${sessionId}`);
       if (entry === null || entry.value.length === 0) return null;
       const decoded: unknown = JSON.parse(new TextDecoder().decode(entry.value));
       return readLastSequence(decoded, sessionId);

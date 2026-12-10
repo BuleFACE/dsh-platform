@@ -2,10 +2,10 @@
  * B33-I11-r2 · engine-bridge 内部端点 HTTP 客户端（纯 HTTP，无新依赖，`node:fetch`）。
  *
  * 接线口径（契约 §1 / 真机 legacy 端点）：
- * - `turn`  → `POST   {AGENTD_ENGINE_BASEURL}/internal/sessions/{sid}/turns`，
+ * - `turn`  → `POST   {AGENTD_ENGINE_BASEURL}/v1/sessions/{sid}/turns`，
  *   响应为 NDJSON 流（每行一个 EngineEvent）；请求体为命令信封的 `payload` 原样透传，
  *   **不自行补造 `payload.dsh`**。
- * - `close` / `cancel` → `DELETE {AGENTD_ENGINE_BASEURL}/internal/sessions/{id}`，
+ * - `close` / `cancel` → `DELETE {AGENTD_ENGINE_BASEURL}/v1/sessions/{id}`，
  *   `reason` 有则带上（query）。
  *
  * 鉴权：legacy 内部端点只认 `X-Internal-Token` 头（**不是** `Authorization: Bearer`）；
@@ -78,9 +78,9 @@ export class EngineBridgeClient {
     this.fetch = config.fetchImpl ?? fetch;
   }
 
-  /** `POST /internal/sessions/{sid}/turns`：逐行读 NDJSON，到 `stream.done` / 错误事件即结束。 */
+  /** `POST /v1/sessions/{sid}/turns`：逐行读 NDJSON，到 `stream.done` / 错误事件即结束。 */
   async turn(sessionId: string, payload: Record<string, unknown> | undefined): Promise<BridgeTurnResult> {
-    const url = `${this.config.baseUrl.replace(/\/+$/, '')}/internal/sessions/${encodeURIComponent(sessionId)}/turns`;
+    const url = `${this.config.baseUrl.replace(/\/+$/, '')}/v1/sessions/${encodeURIComponent(sessionId)}/turns`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
     try {
@@ -103,9 +103,9 @@ export class EngineBridgeClient {
     }
   }
 
-  /** `DELETE /internal/sessions/{id}`：close / cancel 复用同一端点，`reason` 有则带上。 */
+  /** `DELETE /v1/sessions/{id}`：close / cancel 复用同一端点，`reason` 有则带上。 */
   async close(sessionId: string, reason?: string): Promise<void> {
-    const base = `${this.config.baseUrl.replace(/\/+$/, '')}/internal/sessions/${encodeURIComponent(sessionId)}`;
+    const base = `${this.config.baseUrl.replace(/\/+$/, '')}/v1/sessions/${encodeURIComponent(sessionId)}`;
     const url = reason !== undefined && reason !== '' ? `${base}?reason=${encodeURIComponent(reason)}` : base;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);

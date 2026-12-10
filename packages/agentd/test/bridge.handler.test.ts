@@ -136,7 +136,7 @@ describe('createEngineBridgeHandler · 失败映射三分支', () => {
 });
 
 describe('createEngineBridgeHandler · verb 路由', () => {
-  it('cancel → DELETE internal session，带 reason；成功回填 resultRef', async () => {
+  it('cancel → DELETE /v1 session，带 reason；成功回填 resultRef', async () => {
     const calls: Parameters<typeof fetch>[] = [];
     const fetchImpl = vi.fn(async (url, init) => {
       calls.push([url, init]);
@@ -151,12 +151,12 @@ describe('createEngineBridgeHandler · verb 路由', () => {
       makeEnvelope({ verb: 'cancel', payload: { reason: '用户取消' } }),
     );
     expect(outcome.status).toBe('succeeded');
-    expect(String(calls[0][0])).toContain('/internal/sessions/sid-1');
+    expect(String(calls[0][0])).toContain('/v1/sessions/sid-1');
     expect(String(calls[0][0])).toContain('reason=');
     expect(calls[0][1]?.method).toBe('DELETE');
   });
 
-  it('close → DELETE internal session', async () => {
+  it('close → DELETE /v1 session', async () => {
     const calls: Parameters<typeof fetch>[] = [];
     const fetchImpl = vi.fn(async (url, init) => {
       calls.push([url, init]);

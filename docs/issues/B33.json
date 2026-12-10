@@ -419,6 +419,32 @@
       "notes": "不含 IM 代码；未碰 latest.yaml、在役镜像 tag、.github/workflows/**、冻结 schema json"
     },
     {
+      "id": "B33-I11-r3",
+      "title": "agentd 三处真机缺陷修正：桥路径 /v1、Pod 级优雅停机、头部桶键 header. 前缀",
+      "wave": 2,
+      "depends_on": [
+        "B33-I11-r2"
+      ],
+      "files": [
+        "packages/agentd/src/bridge/engine-bridge-client.ts",
+        "packages/agentd/src/bridge/session-header-store.ts",
+        "packages/agentd/test/bridge.client.test.ts",
+        "packages/agentd/test/bridge.handler.test.ts",
+        "packages/agentd/test/session-header-store.test.ts",
+        "deploy/k8s/dsh23/agentd.yaml",
+        "docs/reviews/B33-I11-r3-回执.md"
+      ],
+      "criteria": "桥路径改 POST /v1/sessions/{sid}/turns、DELETE /v1/sessions/{sid}；terminationGracePeriodSeconds 上移 Pod 级；头部桶键改 header.<sessionId>；单测断言同步；agentd build+test 全绿",
+      "verify_cmd": "pnpm --filter @deepseek-ai/dsh-agentd run build / test；本地 lint rc=0；未连真机、未构建镜像、未 dispatch workflow",
+      "evidence_tier": "B",
+      "on_fail": "真机再暴露问题另开条目，不夹带；失败面演练归 I12",
+      "status": "verify",
+      "status_note": "三处真机已确认缺陷的代码修正与单测入仓；状态=待验证。改完仍需重建 agentd 镜像并重跑第六环（引擎执行 → DSH_SESSIONS 有事件 + lastSequence 非 null）。",
+      "notes": "不含 IM 代码；未碰 latest.yaml、在役镜像 tag、.github/workflows/**、冻结 schema json、engine-bridge 与 platform-core 源码",
+      "manual_evidence": "docs/reviews/B33-I11-r3-回执.md",
+      "next": "批次头 dispatch 构建 agentd-test 镜像 → 真机轮重跑六环；I12 失败面演练"
+    },
+    {
       "id": "B33-I12",
       "title": "失败面演练",
       "wave": 2,
