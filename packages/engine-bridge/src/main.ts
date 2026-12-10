@@ -1,4 +1,4 @@
-import { assertSecureBridgeConfig, loadConfig, parseEngineChannel } from './config.js';
+import { assertSecureBridgeConfig, evaluateLegacyHeadlessGuard, loadConfig, parseEngineChannel } from './config.js';
 import { EngineRunner } from './runner.js';
 import { createServer } from './http-server.js';
 import { BridgeArchivist } from './archive/bridge-archivist.js';
@@ -11,6 +11,15 @@ import { materializeEchoCredential } from './credentials-materialize.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  // B33-I10（C05）：legacy headless 通道守卫。当前 warn 级别——命中时先打印迁移指引，再继续启动；
+  // 未设置 DSH_LEGACY_HEADLESS 时本守卫不产生任何输出，既有装配顺序与行为逐字不变。
+  const legacyGuard = evaluateLegacyHeadlessGuard(process.env);
+  if (legacyGuard.active) {
+    console.warn(`[bridge] 警告：检测到 legacy headless 通道开关 DSH_LEGACY_HEADLESS=1。\n${legacyGuard.guidance}`);
+    if (legacyGuard.level === 'fail-fast') {
+      throw new Error(`legacy headless 通道已被硬守卫拒绝启动：\n${legacyGuard.guidance}`);
+    }
+  }
   // 控制面安全校验先于任何外部连接：无令牌时拒绝启动，避免裸奔暴露业务路由。
   assertSecureBridgeConfig(config);
   // B31-I10（#216）：启动前把唯一 echo 凭据物化到引擎子进程真正读取的 home（config.preset.home）；

@@ -238,6 +238,43 @@ export function parseEngineChannel(env: NodeJS.ProcessEnv): EngineChannelConfig 
   return { sdkHostRequested, legacyHeadlessRequested, mode };
 }
 
+/**
+ * legacy headless 通道守卫（B33-I10 / C05）迁移指引。
+ *
+ * 现行主通道是 SDK 常驻宿主（`dsh-sdk-app` 形态 profile），legacy one-shot headless
+ * 子进程（`--profile headless --json`）已撤出主路径。迁移口径：
+ * - 移除 `DSH_LEGACY_HEADLESS`；宿主 profile 取 `DSH_SDK_PROFILE`（缺省 `sdk`），
+ *   bundles 固定 `@deepseek-ai/dsh-base` + `@deepseek-ai/dsh-sdk-app`；
+ * - stdio SDK 形态无预设入口：预设须渲染为进程级顶层 patch 行；跨进程续聊须先 `session/resume`；
+ * - `DSH_PRESET_PROFILE=headless` 是薄驱动预设 profile 名，与本通道守卫开关无关，勿混用。
+ */
+export const LEGACY_HEADLESS_GUARD_GUIDANCE = [
+  'DSH_LEGACY_HEADLESS=1 启用的 legacy headless 通道（one-shot `--profile headless --json` 子进程）已废弃，不再受支持。',
+  '请迁移到 SDK 常驻宿主（dsh-sdk-app 形态 profile）：移除 DSH_LEGACY_HEADLESS；宿主 profile 由 DSH_SDK_PROFILE 指定（缺省 sdk），bundles 为 @deepseek-ai/dsh-base + @deepseek-ai/dsh-sdk-app。',
+  'stdio SDK 形态无预设入口：预设须渲染为进程级顶层 patch 行；跨进程续聊须先 session/resume。',
+  '注意：DSH_PRESET_PROFILE=headless 是薄驱动预设 profile 名，与本通道守卫开关无关，勿混用。',
+].join('\n');
+
+/** legacy 通道守卫裁决：active=是否命中 legacy headless 通道；level=当前守卫级别。 */
+export interface LegacyHeadlessGuardDecision {
+  readonly active: boolean;
+  readonly level: 'warn' | 'fail-fast';
+  readonly guidance: string;
+}
+
+/**
+ * 评估 legacy headless 通道守卫（**纯函数**：只读入参 env 快照，不触碰 `process.env`、
+ * 磁盘、时钟等任何隐式状态；非法取值仍由 `parseEngineChannel` fail-closed 抛错，口径不变）。
+ *
+ * 当前级别固定为 `warn`（台账 on_fail 降级：现场调用方使用情况未完成全量枚举，先告警、
+ * 不打断现网；证据补齐后可由收口批次翻为 `fail-fast`）。命中时 `main.ts` 打印 `guidance`
+ * 后继续启动；未设置 / 取值为假时返回 `active=false`，不产生输出、不改变既有装配路径。
+ */
+export function evaluateLegacyHeadlessGuard(env: NodeJS.ProcessEnv): LegacyHeadlessGuardDecision {
+  const { legacyHeadlessRequested } = parseEngineChannel(env);
+  return { active: legacyHeadlessRequested, level: 'warn', guidance: LEGACY_HEADLESS_GUARD_GUIDANCE };
+}
+
 /** 判断监听地址是否 loopback（用于禁止无令牌时对外暴露）。 */
 export function isLoopbackHost(host: string): boolean {
   const normalized = host.trim().toLowerCase().replace(/^\[(.*)\]$/, '$1');
