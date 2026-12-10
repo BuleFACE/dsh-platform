@@ -24,9 +24,12 @@ import {
   type CommandPublisher,
   type CommandStateRecord,
   type CommandStateStore,
+  type PublishedCommandRegistry,
 } from './store.js';
 
 const API_KEY = 'facade-secret-key';
+/** 合法形态 orgId（小写字母/数字/连字符，长度 2–32）。 */
+const VALID_ORG = 'org-a';
 
 function staticProvider(key: string): PrincipalTokenProvider {
   return { getApiKey: () => key };
@@ -56,9 +59,11 @@ interface Harness {
   controller: CommandsController;
   publisher: FakePublisher;
   store: CommandStateStore & { records: Map<string, CommandStateRecord> };
-  published: InMemoryPublishedCommandRegistry;
+  published: PublishedCommandRegistry;
   config: CommandBusConfig;
   audits: CommandsOrgIdConflictAudit[];
+  /** `markPublished` 调用记录（断言非法入参 0 次入账）。 */
+  markPublishedCalls: string[];
 }
 
 function makeHarness(
@@ -94,7 +99,17 @@ function makeHarness(
   };
 
   const audits: CommandsOrgIdConflictAudit[] = [];
-  const published = new InMemoryPublishedCommandRegistry();
+  const basePublished = new InMemoryPublishedCommandRegistry();
+  const markPublishedCalls: string[] = [];
+  const published: PublishedCommandRegistry = {
+    markPublished(commandId: string) {
+      markPublishedCalls.push(commandId);
+      basePublished.markPublished(commandId);
+    },
+    isPublished(commandId: string) {
+      return basePublished.isPublished(commandId);
+    },
+  };
   const controller = new CommandsController({
     config,
     resolvePrincipal: commandPrincipalResolver(staticProvider(options.apiKey ?? API_KEY)),
@@ -106,7 +121,7 @@ function makeHarness(
     audit: (entry) => audits.push(entry),
   });
 
-  return { controller, publisher, store, published, config, audits };
+  return { controller, publisher, store, published, config, audits, markPublishedCalls };
 }
 
 function req(over: Partial<CommandsHttpRequest>): CommandsHttpRequest {
@@ -124,6 +139,21 @@ async function run(harness: Harness, request: CommandsHttpRequest) {
   if (!result.handled) return { handled: false as const };
   const body = result.response.body === '' ? {} : JSON.parse(result.response.body);
   return { handled: true as const, status: result.response.status, body };
+}
+
+/** B33-F1：非法 orgId 必须 400 INVALID_ARGUMENT，且不发布、不入已发布台账、绝不回 202。 */
+function expectRejectedInvalidOrg(
+  harness: Harness,
+  result: { handled: false } | { handled: true; status: number; body: unknown },
+): void {
+  expect(result.handled).toBe(true);
+  if (!result.handled) return;
+  expect(result.status).toBe(400);
+  expect(result.body.error.code).toBe('INVALID_ARGUMENT');
+  expect(result.body.error.details.field).toBe('orgId');
+  expect(harness.publisher.calls).toHaveLength(0);
+  expect(harness.markPublishedCalls).toHaveLength(0);
+  expect(result.status).not.toBe(202);
 }
 
 describe('POST /v1/sessions/:sid/turns（flag on）', () => {
@@ -161,7 +191,7 @@ describe('POST /v1/sessions/:sid/turns（flag on）', () => {
       harness,
       req({
         path: '/v1/sessions/s-1/turns',
-        headers: { authorization: `Bearer ${API_KEY}`, 'x-request-id': 'trace-9' },
+        headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': VALID_ORG, 'x-request-id': 'trace-9' },
         body: JSON.stringify({ kind: 'turn', input: '接着说', presetId: 'dsh-default' }),
       }),
     );
@@ -172,7 +202,10 @@ describe('POST /v1/sessions/:sid/turns（flag on）', () => {
 
   it('发布失败 → 503 UPSTREAM_UNAVAILABLE', async () => {
     const harness = makeHarness({ flag: 'on', publisherThrow: true });
-    const result = await run(harness, req({}));
+    const result = await run(
+      harness,
+      req({ headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': VALID_ORG } }),
+    );
     expect(result.handled).toBe(true);
     if (!result.handled) return;
     expect(result.status).toBe(503);
@@ -192,36 +225,47 @@ describe('POST /v1/sessions/:sid/turns（flag on）', () => {
 
   it('非法 JSON / 非对象 body → 400', async () => {
     const harness = makeHarness({ flag: 'on' });
-    const badJson = await run(harness, req({ body: '{not-json' }));
+    const headers = { authorization: `Bearer ${API_KEY}`, 'x-org-id': VALID_ORG };
+    const badJson = await run(harness, req({ headers, body: '{not-json' }));
     expect(badJson.handled).toBe(true);
     if (badJson.handled) expect(badJson.status).toBe(400);
 
-    const notObject = await run(harness, req({ body: '[1,2,3]' }));
+    const notObject = await run(harness, req({ headers, body: '[1,2,3]' }));
     expect(notObject.handled).toBe(true);
     if (notObject.handled) expect(notObject.status).toBe(400);
   });
 
   it('非法 sessionId / 非法 deadlineMs → 400', async () => {
     const harness = makeHarness({ flag: 'on' });
-    const badSid = await run(harness, req({ path: '/v1/sessions/bad sid!/turns' }));
+    const headers = { authorization: `Bearer ${API_KEY}`, 'x-org-id': VALID_ORG };
+    const badSid = await run(harness, req({ headers, path: '/v1/sessions/bad sid!/turns' }));
     expect(badSid.handled).toBe(true);
     if (badSid.handled) expect(badSid.status).toBe(400);
 
-    const badDeadline = await run(harness, req({ body: JSON.stringify({ kind: 'turn', deadlineMs: -5 }) }));
+    const badDeadline = await run(
+      harness,
+      req({ headers, body: JSON.stringify({ kind: 'turn', deadlineMs: -5 }) }),
+    );
     expect(badDeadline.handled).toBe(true);
     if (badDeadline.handled) expect(badDeadline.status).toBe(400);
   });
 
   it.each(['s-1.2', 's-1:2'])('含 `.`/`:` 的 sid %s 交回 legacy：handled:false，不发命令流', async (sid) => {
     const harness = makeHarness({ flag: 'on' });
-    const result = await run(harness, req({ path: `/v1/sessions/${sid}/turns` }));
+    const result = await run(
+      harness,
+      req({ headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': VALID_ORG }, path: `/v1/sessions/${sid}/turns` }),
+    );
     expect(result.handled).toBe(false);
     expect(harness.publisher.calls).toHaveLength(0);
   });
 
   it('sid 过前置 pattern 但 v2 schema 校验不过 → 400 INVALID_ARGUMENT，不发布', async () => {
     const harness = makeHarness({ flag: 'on' });
-    const result = await run(harness, req({ path: '/v1/sessions/S-1/turns' }));
+    const result = await run(
+      harness,
+      req({ headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': VALID_ORG }, path: '/v1/sessions/S-1/turns' }),
+    );
     expect(result.handled).toBe(true);
     if (!result.handled) return;
     expect(result.status).toBe(400);
@@ -231,7 +275,10 @@ describe('POST /v1/sessions/:sid/turns（flag on）', () => {
 
   it('body 缺 kind → 400 INVALID_ARGUMENT，不发布', async () => {
     const harness = makeHarness({ flag: 'on' });
-    const result = await run(harness, req({ body: JSON.stringify({ input: '你好' }) }));
+    const result = await run(
+      harness,
+      req({ headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': VALID_ORG }, body: JSON.stringify({ input: '你好' }) }),
+    );
     expect(result.handled).toBe(true);
     if (!result.handled) return;
     expect(result.status).toBe(400);
@@ -242,7 +289,10 @@ describe('POST /v1/sessions/:sid/turns（flag on）', () => {
 
   it('kind 不在闭集（turn/close/cancel）→ 400 INVALID_ARGUMENT，不发布', async () => {
     const harness = makeHarness({ flag: 'on' });
-    const result = await run(harness, req({ body: JSON.stringify({ kind: 'bogus', input: '你好' }) }));
+    const result = await run(
+      harness,
+      req({ headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': VALID_ORG }, body: JSON.stringify({ kind: 'bogus', input: '你好' }) }),
+    );
     expect(result.handled).toBe(true);
     if (!result.handled) return;
     expect(result.status).toBe(400);
@@ -253,12 +303,95 @@ describe('POST /v1/sessions/:sid/turns（flag on）', () => {
   it('kind=close/cancel 入口尚未开放 → 400 VERB_NOT_OPEN，不发布', async () => {
     const harness = makeHarness({ flag: 'on' });
     for (const kind of ['close', 'cancel'] as const) {
-      const result = await run(harness, req({ body: JSON.stringify({ kind, input: '你好' }) }));
+      const result = await run(
+        harness,
+        req({ headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': VALID_ORG }, body: JSON.stringify({ kind, input: '你好' }) }),
+      );
       expect(result.handled).toBe(true);
       if (!result.handled) continue;
       expect(result.status).toBe(400);
       expect(result.body.error.details.code).toBe('VERB_NOT_OPEN');
     }
+    expect(harness.publisher.calls).toHaveLength(0);
+  });
+});
+
+describe('B33-F1 门面 orgId 入口校验', () => {
+  it.each([
+    ['Org-A', '大写字母'],
+    ['org.a', '点号'],
+    ['org_a', '下划线'],
+    ['org a', '空格'],
+    ['org-测试', '非 ASCII'],
+    ['a', '长度 1'],
+    ['x'.repeat(33), '长度 33'],
+  ])('头 orgId %s（%s）→ 400 INVALID_ARGUMENT，不发布、不入台账、不回 202', async (org) => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(
+      harness,
+      req({ headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': org } }),
+    );
+    expectRejectedInvalidOrg(harness, result);
+  });
+
+  it('不带 x-org-id 且 body 无 orgId → 400 INVALID_ARGUMENT（行为收紧：原先落 dsh.cmd..sid.turn 由消费侧 TERM）', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(harness, req({}));
+    expectRejectedInvalidOrg(harness, result);
+  });
+
+  it('body.orgId 非法 → 400 INVALID_ARGUMENT，不发布', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(
+      harness,
+      req({ body: JSON.stringify({ kind: 'turn', orgId: 'Org-A', input: 'hi' }) }),
+    );
+    expectRejectedInvalidOrg(harness, result);
+  });
+
+  it('头非法、body 合法：以头为准仍 400，不发布', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(
+      harness,
+      req({
+        headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': 'Org-A' },
+        body: JSON.stringify({ kind: 'turn', orgId: 'org-b', input: 'hi' }),
+      }),
+    );
+    expectRejectedInvalidOrg(harness, result);
+  });
+
+  it('鉴权优先：令牌非法 + orgId 非法 → 401，不泄露 orgId 校验结论', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(
+      harness,
+      req({ headers: { authorization: 'Bearer nope', 'x-org-id': 'Org-A' } }),
+    );
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(401);
+    expect(harness.publisher.calls).toHaveLength(0);
+    expect(harness.markPublishedCalls).toHaveLength(0);
+  });
+
+  it('legacy sid（s-1.2）+ 无 x-org-id → 仍 handled:false 交回既有路由，不 400、不发布', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(harness, req({ path: '/v1/sessions/s-1.2/turns' }));
+    expect(result.handled).toBe(false);
+    expect(harness.publisher.calls).toHaveLength(0);
+    expect(harness.markPublishedCalls).toHaveLength(0);
+  });
+
+  it('legacy sid（s-1:2）+ 非法 orgId（Org.A）→ 仍 handled:false（legacy 通道不看组织）', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(
+      harness,
+      req({
+        headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': 'Org.A' },
+        path: '/v1/sessions/s-1:2/turns',
+      }),
+    );
+    expect(result.handled).toBe(false);
     expect(harness.publisher.calls).toHaveLength(0);
   });
 });
@@ -275,7 +408,10 @@ describe('POST /v1/sessions/:sid/turns（flag off 灰度）', () => {
 
   it('已授权但 off 且未命中白名单 → 404 COMMAND_BUS_DISABLED', async () => {
     const harness = makeHarness({ flag: 'off', whitelist: 'org-a:s-1' });
-    const result = await run(harness, req({ path: '/v1/sessions/s-9/turns' }));
+    const result = await run(
+      harness,
+      req({ headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': 'org-z' }, path: '/v1/sessions/s-9/turns' }),
+    );
     expect(result.handled).toBe(true);
     if (!result.handled) return;
     expect(result.status).toBe(404);

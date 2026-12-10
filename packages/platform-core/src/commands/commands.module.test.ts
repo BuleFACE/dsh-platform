@@ -165,7 +165,7 @@ describe('CommandsRuntime：装配形状', () => {
     await runtime.start();
     const res = fakeResponse();
     const req = fakeRequest('/v1/sessions/s-1/turns', 'POST', JSON.stringify({ kind: 'turn', input: 'x' }));
-    req.headers = { authorization: 'Bearer k' };
+    req.headers = { authorization: 'Bearer k', 'x-org-id': 'org-a' };
     new CommandsHttpMiddleware(runtime).use(req, res, () => undefined);
     await settle();
     expect(res.statusCode).toBe(503);
@@ -201,7 +201,7 @@ describe('CommandsHttpMiddleware', () => {
     // 有令牌、非白名单 → 404，门面接管（不再交回 legacy）
     const res404 = fakeResponse();
     const req404 = fakeRequest('/v1/sessions/s-9/turns');
-    req404.headers = { authorization: 'Bearer k' };
+    req404.headers = { authorization: 'Bearer k', 'x-org-id': 'org-z' };
     let nexted404 = false;
     middleware.use(req404, res404, () => {
       nexted404 = true;
