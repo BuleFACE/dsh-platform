@@ -2,6 +2,8 @@
 
 本目录是 **G-4 门**的交付物：BD36 双层信封的冻结定义、三条样例与一个零依赖校验器。
 
+> **v2 草案不在此生效**：`b33-command-envelope.v2.draft.json` 是《B33-总线契约-v2》§三 的机器可读草案（状态：待批准），样例在 `samples-v2/`。**刻意不放进 `samples/`**——校验器对 `samples/` 下未登记文件直接判 FAIL，放进去会当场把 CI 打红。v1 仍是唯一生效 schema；启用 v2 需同步改 `scripts/ci/validate-command-envelope.mjs`、`.github/workflows/ci.yml:65` 与运行时校验器（清单见 v2 §三（四））。
+
 | 文件 | 作用 |
 |---|---|
 | `b33-command-envelope.v1.json` | 信封 v1 JSON Schema（draft-07），外层命令信封 + 内层 `payload.dsh` |

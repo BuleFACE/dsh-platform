@@ -1,0 +1,174 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://dsh.local/schemas/b33-command-envelope.v2.draft.json",
+  "title": "B33 命令信封 v2（草案，未启用）",
+  "description": "《B33-总线契约-v2》§三 的机器可读草案。状态：DRAFT——未接入 CI、未接入运行时校验器，现有 v1（b33-command-envelope.v1.json）仍是唯一生效 schema。相对 v1 的变化：① schemaVersion 由 1.0 升 2.0；② domain / type / deadlineMs / caller / payload 由可选升为必填；③ sessionId 字符集收紧到命令主题可单段切分的取值；④ 收编 producer（v1 已有）。冻结规则：顶层 additionalProperties=false，新增字段只能进 payload；破坏性变更必须升 schemaVersion 并按 R5 报批。启用时需同步改：scripts/ci/validate-command-envelope.mjs、.github/workflows/ci.yml:65、packages/platform-core/src/commands/schema-validator.ts。",
+  "type": "object",
+  "required": [
+    "commandId",
+    "sessionId",
+    "verb",
+    "domain",
+    "type",
+    "issuedAt",
+    "deadlineMs",
+    "caller",
+    "payload",
+    "producer",
+    "schemaVersion"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "commandId": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+      "description": "生产者生成的全局唯一命令标识（ULID）；worker 与任何中间件不得改写或重新生成。"
+    },
+    "sessionId": {
+      "type": "string",
+      "pattern": "^(s-[a-z2-7]{12}|[a-z0-9-]{3,64})$",
+      "description": "会话标识。命令面只接受两类：① 契约派生值 s- + 12 位小写 base32（RFC 4648 字母表，故字符集为 [a-z2-7]，不含 0/1/8/9）；② 过渡期存量 sid（[a-z0-9-]{3,64}）。含 '.' 或 ':' 的 sid 一律不得进命令面——四段主题下会切分歧义，此类会话继续走 legacy 同步通道。"
+    },
+    "verb": {
+      "enum": ["turn", "close", "resume", "cancel"],
+      "description": "命令动词闭集，落主题末段：dsh.cmd.<orgId>.<sessionId>.<verb>。"
+    },
+    "domain": {
+      "enum": ["business"],
+      "description": "域闭集（B33 冻结为 business）。orgId 不进信封，主题是唯一权威来源。"
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^command\\.(turn|close|resume|cancel)$",
+      "description": "消息类型，必须等于 command.<verb>；跨字段一致性由校验器语义补校承担。"
+    },
+    "issuedAt": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$",
+      "description": "签发时刻，UTC ISO-8601 带 Z。"
+    },
+    "deadlineMs": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "命令超时上限（毫秒）；缺省由生产者填 120000。超时置 timeout，取消置 cancelled。"
+    },
+    "caller": {
+      "type": "object",
+      "required": ["kind", "id"],
+      "additionalProperties": false,
+      "description": "审计与粗粒度拒绝主体；细粒度鉴权在 platform-core。v1 消息缺 caller 时读侧按 {kind:'rest', id:'unknown'} 记录并告警，不拒绝。",
+      "properties": {
+        "kind": {
+          "enum": ["rest", "room-sense"],
+          "description": "触发源闭集；新增触发源可扩本枚举值，属允许变更，不升 schemaVersion。"
+        },
+        "id": { "type": "string", "minLength": 1 },
+        "scopes": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "payload": {
+      "type": "object",
+      "description": "业务载荷；新增字段只能加在这一层（冻结规则）。",
+      "properties": {
+        "input": { "type": "string", "description": "turn 的用户输入。" },
+        "presetId": { "type": "string", "minLength": 1 },
+        "cardAction": {
+          "type": "object",
+          "description": "form 卡片按钮回传：由 Room Sense 以用户身份发新命令时携带，走完整 turn。",
+          "additionalProperties": true
+        },
+        "matrixMedia": {
+          "type": "object",
+          "description": "上行附件指针：总线只传 mxc 指针，不传文件内容。",
+          "required": ["mxc"],
+          "additionalProperties": false,
+          "properties": {
+            "mxc": { "type": "string", "minLength": 1 },
+            "name": { "type": "string" },
+            "mime": { "type": "string" },
+            "size": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "dsh": {
+          "type": "object",
+          "description": "内层（BD36）：seam 原生 SessionEvent。缺失即『非 seam 可回放』，读侧显式降级，不补造。",
+          "required": ["seq", "time", "data"],
+          "additionalProperties": true,
+          "properties": {
+            "seq": { "type": "integer", "minimum": 0 },
+            "time": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"
+            },
+            "data": { "type": "object" },
+            "turn_end": { "type": "boolean" },
+            "turnId": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "traceId": { "type": "string", "minLength": 1 },
+    "producer": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "发令组件名，词表与仓内 canonical 事件信封一致（engine-bridge / platform-core / tool-gateway 等）。"
+    },
+    "schemaVersion": {
+      "enum": ["2.0"],
+      "description": "v2 取 2.0。读侧兼容窗口内仍接受 1.0 消息（按 v2 必填项补全后执行），窗口关闭后 1.0 判非法。"
+    }
+  },
+  "definitions": {
+    "interactionRequest": {
+      "$comment": "草案：反向请求信封（《B33-总线契约-v2》§七）。不属命令信封，主题 dsh.req.<orgId>.<sid>；启用与校验归 I14。",
+      "type": "object",
+      "required": [
+        "requestId",
+        "commandId",
+        "sessionId",
+        "kind",
+        "prompt",
+        "deadlineMs",
+        "defaultAction",
+        "domain",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "type": "string", "minLength": 8 },
+        "commandId": { "type": "string", "minLength": 8 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["approval", "user-question"] },
+        "tier": { "enum": ["write", "destructive"] },
+        "prompt": { "type": "string", "minLength": 1 },
+        "deadlineMs": { "type": "integer", "minimum": 1 },
+        "defaultAction": { "enum": ["deny"] },
+        "domain": { "enum": ["business"] },
+        "type": { "enum": ["interaction.request"] },
+        "traceId": { "type": "string", "minLength": 1 }
+      }
+    },
+    "interactionResponse": {
+      "$comment": "草案：反向应答信封（§七）。主题 dsh.reqresp.<orgId>.<requestId>；启用与校验归 I14。",
+      "type": "object",
+      "required": ["requestId", "decision", "byAccountId", "at", "domain", "type"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "type": "string", "minLength": 8 },
+        "decision": { "enum": ["approve", "deny", "answer"] },
+        "answer": { "type": "string" },
+        "byAccountId": { "type": "string", "minLength": 1 },
+        "at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?Z$"
+        },
+        "domain": { "enum": ["business"] },
+        "type": { "enum": ["interaction.response"] }
+      }
+    }
+  }
+}
