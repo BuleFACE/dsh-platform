@@ -123,6 +123,20 @@ function readStepId(raw: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+/** L07：归一组织 id——去两端空白；空串/缺省视为未登记归属（返回 undefined）。 */
+function normalizeOrgId(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+/** L07 组织一致性校验结果（见 `EngineRunner.checkOrgAffiliation`）。 */
+type OrgCheckOutcome =
+  | { status: 'allow'; reason: 'missing-request' }
+  | { status: 'allow'; reason: 'missing-record' }
+  | { status: 'allow'; reason: 'match' }
+  | { status: 'deny'; reason: 'mismatch' };
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -610,6 +624,7 @@ export class EngineRunner {
 
   openSession(req: OpenSessionRequest): SessionRecord {
     const env = sanitizeRequestEnv(req.env);
+    const orgId = normalizeOrgId(req.orgId);
 
     if (req.sessionId !== undefined && req.sessionId !== '') {
       if (!SESSION_ID_RE.test(req.sessionId)) {
@@ -617,7 +632,7 @@ export class EngineRunner {
       }
       const existing = this.sessions.get(req.sessionId);
       if (existing) {
-        // 续接：复用已有目录与登记，不重建、不清空
+        // 续接：复用已有目录与登记，不重建、不清空；既有登记的归属组织不被新请求覆盖。
         return existing;
       }
       const cwd = this.resolveCwd(req.cwd, req.sessionId);
@@ -633,6 +648,7 @@ export class EngineRunner {
         resumed: req.resume === true,
         env,
         agentPreset: req.agentPreset ?? null,
+        orgId,
         createdAt: Date.now(),
       };
       this.sessions.set(record.sessionId, record);
@@ -652,10 +668,30 @@ export class EngineRunner {
       resumed: false,
       env,
       agentPreset: req.agentPreset ?? null,
+      orgId,
       createdAt: Date.now(),
     };
     this.sessions.set(sessionId, record);
     return record;
+  }
+
+  /**
+   * L07 组织一致性校验（契约 v2 §九（二））：对照会话登记的归属组织与请求携带的 orgId。
+   *
+   * 口径（兼容窗口，不 fail-closed 打断现网）：
+   * - 请求未带 `X-Org-Id`（`missing-request`）：放行，记告警；
+   * - 会话未登记归属（`missing-record`，legacy/惰性登记会话）：放行，记告警；
+   * - 归属一致（`match`）：放行；
+   * - 归属不符（`mismatch`）：调用方抛 `403 ORG_MISMATCH`，不执行。
+   */
+  checkOrgAffiliation(sessionId: string, requestOrgId: string | undefined): OrgCheckOutcome {
+    if (requestOrgId === undefined) return { status: 'allow', reason: 'missing-request' };
+    const record = this.sessions.get(sessionId);
+    const recordOrgId = record?.orgId ? record.orgId : undefined;
+    if (recordOrgId === undefined) return { status: 'allow', reason: 'missing-record' };
+    return recordOrgId === requestOrgId
+      ? { status: 'allow', reason: 'match' }
+      : { status: 'deny', reason: 'mismatch' };
   }
 
   getSession(sessionId: string): SessionRecord | undefined {

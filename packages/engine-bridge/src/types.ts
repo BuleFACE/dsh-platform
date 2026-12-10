@@ -22,6 +22,11 @@ export interface OpenSessionRequest {
    * 通道激活时经 `agents.create/resume` + `setup` 内 `agentPresets.mount` 装载（不走 headless 通道）。
    */
   agentPreset?: string;
+  /**
+   * 会话归属组织（L07，契约 v2 §九（二））。取值顺序：`X-Org-Id` 请求头 → body `orgId`，头为准；
+   * 缺省/空串视为未登记归属。执行类路由据此做组织一致性校验，缺归属走兼容窗口放行。
+   */
+  orgId?: string;
 }
 
 /** 预设装载请求（桥内内部形态）。 */
@@ -79,6 +84,8 @@ export interface SessionRecord {
   env: Record<string, string>;
   /** 本会话请求装载的预设 id；未请求时为 null（通道休眠也不清除该记录，仅作留痕）。 */
   agentPreset?: string | null;
+  /** 会话归属组织（L07）；未登记为 null。续接既有登记时不覆盖原归属。 */
+  orgId?: string | null;
   /** 登记时间（epoch ms）。 */
   createdAt: number;
 }
