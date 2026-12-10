@@ -3,7 +3,10 @@
  *
  * env：
  * - `NATS_URL`                  NATS 地址（默认 `nats://127.0.0.1:4222`）
- * - `AGENTD_MAX_INFLIGHT`       并发上限（默认 16）
+ * - `AGENTD_MAX_INFLIGHT`       全局并发上限（默认 16）
+ * - `AGENTD_MAX_INFLIGHT_PER_ORG` 组织子上限（默认 4；非正整数等非法值 fail-closed 拒启动）
+ * - `AGENTD_DEFAULT_ORG_ID`     三段旧主题兼容窗口兜底组织（可选；缺省不注入；
+ *                                须匹配 `^[a-z0-9-]{2,32}$`，非法拒启动）
  * - `AGENTD_STREAM`             命令流名（默认 `DSH_COMMANDS`；worker 不建流）
  * - `AGENTD_DURABLE`            持久消费者名（默认 `agentd-worker`）
  * - `AGENTD_STATE_KV`          结果状态桶名（默认 `dsh_command_state`）
@@ -23,6 +26,8 @@ import {
 import { EngineBridgeClient } from './bridge/engine-bridge-client.js';
 import { createEngineBridgeHandler } from './bridge/handler.js';
 import type { CommandHandler } from './types.js';
+import { OrgLimiter, DEFAULT_MAX_PER_ORG } from './org-limiter.js';
+import { ORG_ID_PATTERN } from './envelope.js';
 
 /** 桥调用兜底超时缺省（ms）。 */
 const DEFAULT_ENGINE_TIMEOUT_MS = 120_000;
@@ -30,6 +35,8 @@ const DEFAULT_ENGINE_TIMEOUT_MS = 120_000;
 interface AgentdConfig {
   natsUrl: string;
   maxInflight: number;
+  maxPerOrg: number;
+  defaultOrgId?: string;
   streamName: string;
   durableName: string;
   stateKvName: string;
@@ -48,7 +55,21 @@ function readPositiveInt(raw: string | undefined, fallback: number, label: strin
   return n;
 }
 
-function readConfigEnv(env: NodeJS.ProcessEnv): AgentdConfig {
+/**
+ * 解析默认组织 orgId：未设置 / 空串 → `undefined`（不注入，保持现状）；
+ * 命中字符集 `^[a-z0-9-]{2,32}$` 才放行；其余 fail-closed 拒启动。
+ */
+function parseDefaultOrgId(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed === '') return undefined;
+  if (!ORG_ID_PATTERN.test(trimmed)) {
+    throw new Error(`非法 env AGENTD_DEFAULT_ORG_ID: ${raw}（须匹配 ^[a-z0-9-]{2,32}$）`);
+  }
+  return trimmed;
+}
+
+export function readConfigEnv(env: NodeJS.ProcessEnv): AgentdConfig {
   const internalToken = (env.AGENTD_INTERNAL_TOKEN ?? '').trim();
   if (internalToken === '') {
     // fail-closed：缺令牌不启动，不在日志 / 错误里回显任何凭据。
@@ -61,6 +82,8 @@ function readConfigEnv(env: NodeJS.ProcessEnv): AgentdConfig {
   return {
     natsUrl: env.NATS_URL || 'nats://127.0.0.1:4222',
     maxInflight: readPositiveInt(env.AGENTD_MAX_INFLIGHT, 16, 'AGENTD_MAX_INFLIGHT'),
+    maxPerOrg: readPositiveInt(env.AGENTD_MAX_INFLIGHT_PER_ORG, DEFAULT_MAX_PER_ORG, 'AGENTD_MAX_INFLIGHT_PER_ORG'),
+    defaultOrgId: parseDefaultOrgId(env.AGENTD_DEFAULT_ORG_ID),
     streamName: env.AGENTD_STREAM || 'DSH_COMMANDS',
     durableName: env.AGENTD_DURABLE || 'agentd-worker',
     stateKvName: env.AGENTD_STATE_KV || DEFAULT_STATE_KV_NAME,
@@ -101,15 +124,21 @@ async function bootstrap(): Promise<void> {
     defaultDeadlineMs: DEFAULT_ENGINE_TIMEOUT_MS,
   });
 
-  const worker = new AgentdWorker({
-    natsUrl: config.natsUrl,
-    streamName: config.streamName,
-    durableName: config.durableName,
-    maxInflight: config.maxInflight,
-    stateKvName: config.stateKvName,
-    headerKvName: config.headerKvName,
-    handler,
-  });
+  const worker = new AgentdWorker(
+    {
+      natsUrl: config.natsUrl,
+      streamName: config.streamName,
+      durableName: config.durableName,
+      maxInflight: config.maxInflight,
+      defaultOrgId: config.defaultOrgId,
+      stateKvName: config.stateKvName,
+      headerKvName: config.headerKvName,
+      handler,
+    },
+    {
+      orgLimiter: new OrgLimiter(config.maxPerOrg),
+    },
+  );
 
   const shutdown = (signal: string): void => {
     console.log(`[agentd] 收到 ${signal}，停止拉取并 drain 在途命令…`);
@@ -136,7 +165,10 @@ async function bootstrap(): Promise<void> {
   );
 }
 
-bootstrap().catch((error) => {
-  console.error('[fatal] agentd 启动失败:', error instanceof Error ? error.message : String(error));
-  process.exit(1);
-});
+// 仅作为进程入口启动；被单测 / 其他模块导入时不自动拉起消费循环。
+if (require.main === module) {
+  bootstrap().catch((error) => {
+    console.error('[fatal] agentd 启动失败:', error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

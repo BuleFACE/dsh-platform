@@ -35,6 +35,10 @@ spec:
           env:
             - { name: NATS_URL, value: "nats://nats:4222" }
             - { name: AGENTD_MAX_INFLIGHT, value: "4" }
+            # L06 组织子上限：按 orgId 计数在飞（含审批等待）；默认 4，测试现场单组织沿用同值。
+            - { name: AGENTD_MAX_INFLIGHT_PER_ORG, value: "4" }
+            # L03 遗留接线：三段旧主题 `dsh.cmd.<sid>.<verb>` 兜底组织；测试现场组织 org-dsh-test。
+            - { name: AGENTD_DEFAULT_ORG_ID, value: "org-dsh-test" }
             - { name: AGENTD_STREAM, value: "DSH_COMMANDS" }
             - { name: AGENTD_DURABLE, value: "agentd-worker" }
             - { name: AGENTD_STATE_KV, value: "dsh_command_state" }

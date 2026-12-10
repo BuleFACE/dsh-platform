@@ -24,6 +24,7 @@ import {
 } from 'nats';
 import { AgentdWorker } from '../src/worker.js';
 import { DEFAULT_STATE_KV_NAME, STATE_KV_TTL_MS } from '../src/idempotency.js';
+import { OrgLimiter } from '../src/org-limiter.js';
 import { hasLocalNatsServer, startLocalNatsServer, type LocalNatsServer } from './nats-helper.js';
 import type { CommandEnvelope, CommandHandler, CommandOutcome, CommandStateRecord } from '../src/types.js';
 
@@ -562,5 +563,83 @@ describeLocal('agentd worker 骨架（本地 nats-server）', () => {
     const info = await jsm.consumers.info(stream.streamName, 'd-filter');
     expect(info.config.filter_subject).toBe('dsh.cmd.>');
     await worker.stop();
+  });
+
+  it('per-org 护栏：org-a 占满上限时 org-b 照常消费；org-a 新命令留流不进处理器', async () => {
+    // 独立本地 server + `dsh.cmd.>` 流，便于同一流内放两个 org 段（与既有标签前缀流隔离）。
+    const orgServer = await startLocalNatsServer();
+    const orgNc = await connect({ servers: orgServer.url, waitOnFirstConnect: true, maxReconnectAttempts: 3 });
+    const orgJs = orgNc.jetstream();
+    const orgJsm = await orgNc.jetstreamManager();
+    const streamName = 'DSH_TEST_PERORG';
+    await orgJsm.streams.add({
+      name: streamName,
+      subjects: ['dsh.cmd.>'],
+      retention: RetentionPolicy.Limits,
+      storage: StorageType.Memory,
+      max_msgs: 10_000,
+      max_age: nanos(3_600_000),
+      num_replicas: 1,
+    });
+
+    const events: Array<{ org: string; sid: string }> = [];
+    let resolveBlocked!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      resolveBlocked = resolve;
+    });
+    const limiter = new OrgLimiter(2);
+    const handler: CommandHandler = async (env) => {
+      events.push({ org: env.orgId ?? '', sid: env.sessionId });
+      if ((env.orgId ?? '') === 'org-a') await blocked;
+      return { status: 'succeeded', retryable: false };
+    };
+    const worker = new AgentdWorker(
+      {
+        natsUrl: orgServer.url,
+        streamName,
+        durableName: 'd-perorg',
+        maxInflight: 4,
+        ackWaitBufferMs: ACK_WAIT_MS,
+        handler,
+      },
+      { orgLimiter: limiter },
+    );
+    await worker.start();
+
+    const codec = StringCodec();
+    const publishOrg = async (org: string, env: CommandEnvelope): Promise<void> => {
+      await orgJs.publish(
+        `dsh.cmd.${org}.${env.sessionId}.${env.verb}`,
+        codec.encode(JSON.stringify(env)),
+        { expect: { streamName } },
+      );
+    };
+
+    await publishOrg('org-a', makeEnvelope({ sessionId: 's-pa1' }));
+    await publishOrg('org-a', makeEnvelope({ sessionId: 's-pa2' }));
+    await waitFor(() => events.length === 2, 2_000);
+    expect(limiter.count('org-a')).toBe(2);
+
+    // 第三条 org-a：达上限留流，不进处理器（不 ACK / 不 NAK / 不 TERM，等重投）。
+    await publishOrg('org-a', makeEnvelope({ sessionId: 's-pa3' }));
+    await sleep(400);
+    expect(events.length).toBe(2);
+    expect(limiter.count('org-a')).toBe(2);
+
+    // org-b 不受 org-a 占用影响，照常消费。
+    await publishOrg('org-b', makeEnvelope({ sessionId: 's-pb1' }));
+    await waitFor(() => events.length === 3, 2_000);
+    expect(events[2]?.org).toBe('org-b');
+
+    // 放行两条在途 org-a；第三条重投后补位进入处理器并收尾。
+    resolveBlocked();
+    await waitFor(() => events.length === 4, 3_000);
+    expect(events[3]?.org).toBe('org-a');
+    await waitFor(() => worker.activeCount === 0, 3_000);
+    expect(limiter.count('org-a')).toBe(0);
+
+    await worker.stop();
+    await orgNc.close();
+    await orgServer.stop();
   });
 });

@@ -8,6 +8,8 @@
  * 3. 信封校验复用冻结 schema（`envelope.ts`）；非法信封 TERM 终止投递，不重投；
  *    L04：TERM 路径与 max_deliver 用尽路径先把原报文入死信流（`dlq.ts`）；
  * 4. 并发上限 `AGENTD_MAX_INFLIGHT`（默认 16）：在飞数达上限不再抢新消息；
+ *    L06：组织子上限 `AGENTD_MAX_INFLIGHT_PER_ORG`（默认 4）按 orgId 计数在飞；
+ *    本组织达上限时新命令留流不 ACK，不影响其他组织；全局上限兜底口径不变；
  * 5. 幂等：`commandId` 命中既有终态直接回旧结果（处理器不重调）；同 commandId 进程内单飞；
  *    状态落盘 `dsh_command_state` KV（桶级 ttl=24h，history=1）；
  * 6. 优雅停机：SIGTERM → 停止拉取 → drain 在途 → 关闭连接。
@@ -41,6 +43,7 @@ import {
   type SessionHeaderQuery,
 } from './bridge/session-header-store.js';
 import type { CommandEnvelope, CommandOutcome, IdempotencyHook, WorkerConfig } from './types.js';
+import { OrgLimiter, DEFAULT_MAX_PER_ORG } from './org-limiter.js';
 
 /** 命令流默认名（worker 不建流，仅消费）。 */
 export const DEFAULT_STREAM_NAME = 'DSH_COMMANDS';
@@ -82,6 +85,8 @@ export interface AgentdWorkerOptions {
   headerStore?: SessionHeaderQuery;
   /** 测试注入死信生产者；生产由 worker 按连接构造 `NatsDlqProducer`。 */
   dlq?: DlqProducer;
+  /** 测试注入组织子上限护栏；生产由 worker 按默认上限 `DEFAULT_MAX_PER_ORG` 构造。 */
+  orgLimiter?: OrgLimiter;
 }
 
 /**
@@ -96,6 +101,7 @@ export class AgentdWorker {
     defaultOrgId?: string;
   };
   private readonly chains = new SessionChains();
+  private readonly orgLimiter: OrgLimiter;
   private idempotency: IdempotencyHook | null = null;
   private readonly injectedStore: CommandStateStore | null;
   private headerStore: SessionHeaderQuery | null = null;
@@ -127,6 +133,7 @@ export class AgentdWorker {
     this.injectedStore = options.stateStore ?? null;
     this.injectedHeaderStore = options.headerStore ?? null;
     this.dlq = options.dlq ?? null;
+    this.orgLimiter = options.orgLimiter ?? new OrgLimiter(DEFAULT_MAX_PER_ORG);
   }
 
   get activeCount(): number {
@@ -281,8 +288,19 @@ export class AgentdWorker {
     // 主题 orgId 回填到信封内部字段，供处理器调桥透传 X-Org-Id 头（v2 §九（二））。
     envelope.orgId = subject.orgId;
 
+    // L06 组织子上限：本组织在飞达上限时留流不 ACK / 不 NAK / 不 TERM，等服务端按 ack_wait 重投；
+    // 其他组织的命令不受本组织占用影响；全局 AGENTD_MAX_INFLIGHT 兜底口径不变。
+    if (!this.orgLimiter.tryAcquire(subject.orgId)) {
+      console.warn(
+        `[agentd] 组织子上限留流: orgId=${subject.orgId} commandId=${envelope.commandId} ` +
+          `limit=${this.orgLimiter.maxPerOrg}`,
+      );
+      return;
+    }
+
     void this.runWithIdempotency(envelope, msg, subject.orgId).catch((error) => {
       // 链上未预期的兜底：尽量 NAK 让服务端重投；ACK/NAK 已发过的消息重复调用是 no-op。
+      this.orgLimiter.release(subject.orgId);
       console.error(`[agentd] 命令处置异常: ${error instanceof Error ? error.message : String(error)}`);
       // L04：最后一次投递（max_deliver 用尽）兜底入死信，避免异常路径丢消息不留痕。
       if (msg.info.deliveryCount >= MAX_DELIVER) {
@@ -307,6 +325,7 @@ export class AgentdWorker {
       console.warn(
         `[agentd] orgId 交叉核对不符 TERM: commandId=${envelope.commandId} 主题 orgId=${orgId} KV orgId=${storedOrgId}`,
       );
+      this.orgLimiter.release(orgId);
       this.sendToDlq(msg, 'org-mismatch');
       msg.term();
       return;
@@ -314,6 +333,7 @@ export class AgentdWorker {
 
     if (decision.kind === 'replay') {
       // 既有终态：直接回旧结果，处理器不被再次调用（判据 1）。
+      this.orgLimiter.release(orgId);
       msg.ack();
       return;
     }
@@ -322,6 +342,7 @@ export class AgentdWorker {
       if (decision.kind === 'attach') {
         // 后到者挂载同一在途结果；在途收尾后 ACK（判据 2 单飞）。
         await decision.wait;
+        this.orgLimiter.release(orgId);
         msg.ack();
         return;
       }
@@ -340,6 +361,7 @@ export class AgentdWorker {
       }
       await idem.settle(envelope, outcome, decision.record);
       idem.release(envelope.commandId);
+      this.orgLimiter.release(orgId);
       if (outcome.retryable) {
         // L04：最后一次投递（max_deliver 用尽）之前先把原报文入死信；其余投递照常 NAK 重投。
         if (msg.info.deliveryCount >= MAX_DELIVER) {
