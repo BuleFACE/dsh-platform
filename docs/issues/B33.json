@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-11T03:20+08:00",
+  "updated_at": "2026-12-11T04:11+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "5c6996bb",
+  "base_sha_now": "70238e07",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -496,12 +496,12 @@
       "verify_cmd": "模型计算 + 真机一轮压测数据对照",
       "evidence_tier": "B",
       "on_fail": "数据不足则只给区间并标注不确定",
-      "status": "pending",
-      "notes": "",
+      "status": "verify",
+      "notes": "docs-only 模型计算（evidence_tier B）：未改代码、未拉/构建镜像、未写盘、未真机压测；max_ack_pending × per-org 留流抢占机理、上限与调参建议见回执；五项待真机压测校验项见回执 §〇。",
       "preconditions": [
         "L06 AGENTD_MAX_INFLIGHT_PER_ORG 组织子上限护栏先合入：契约 §五有该 env，现代码无（全仓无 PER_ORG 常量）；含\"全员等审批\"场景的容量实测归 I13，护栏与单测归 L06。"
       ],
-      "status_note": "AGENTD_MAX_INFLIGHT_PER_ORG 契约有、代码无；I13 开工前 L06 必须就位，容量实测必须带着组织护栏跑（含全员等审批占用）。 2026-12-10 21:58 波次收口：前置 L06 合入（per-org 护栏 + env 接线，b30-9b1c127 真机在跑），I13 可开单。"
+      "status_note": "AGENTD_MAX_INFLIGHT_PER_ORG 契约有、代码无；I13 开工前 L06 必须就位，容量实测必须带着组织护栏跑（含全员等审批占用）。 2026-12-10 21:58 波次收口：前置 L06 合入（per-org 护栏 + env 接线，b30-9b1c127 真机在跑），I13 可开单。 2026-12-11 04:11 I13 模型计算回填：dsh23 现值 G=4 / P=4 / K=1 / A=150s / D=3 代入 → 单实例在飞 C=min(G,K×P)=4；被挤窗口 A=150s；最坏 (D−1)×A=300s；跨组织公平性最坏 0。结论：单持久消费者跨 dsh.cmd.> 全部组织，未 ACK 为消费者级计数，某组织满额留流不 ACK 会挤占其他组织名额；dsh23 现网 K=1 且 P=G=4，留流路径不可达，K≥2 或 P<G 才进入窗口。调参优先 P<G 且 G≥P×K_expected+1，其次 max_ack_pending 与 G 解耦为 G+R（R≥P）。缺陷线索（留流分支不查 deliveryCount，D 用尽后疑静默消失、KV 停 accepted）已登记建议另开 issue，推断待真机。回执 docs/reviews/B33-I13-容量核算.md；状态=待真机压测验证，不记已完成。"
     },
     {
       "id": "B33-I14",
