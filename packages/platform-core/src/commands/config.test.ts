@@ -1,9 +1,9 @@
 /**
  * B33-I08 单测：命令面 flag 解析 + orgId/sessionId 白名单 + 回落链。
  *
- * 判据（契约 §7.1 / D3 裁决）：
+ * 判据（契约 §7.1 / D3 裁决；B33-F5 收紧口径）：
  * - 取值仅 off|on、默认 off；非法值拒绝启动（fail-closed，不静默降级）；
- * - off 下仅白名单内 (orgId, sessionId) 走新路由；on 全开；
+ * - 名单为空时 on 全开、off 全拒；名单非空时仅白名单内 (orgId, sessionId) 走新路由；
  * - NATS 地址按回落链取第一个非空。
  */
 
@@ -49,6 +49,13 @@ describe('白名单解析', () => {
     ]);
   });
 
+  it('纯空白 / 空段条目被过滤，不报错', () => {
+    expect(parseWhitelist('org-a:s-1, ,  ,org-b:s-2')).toEqual([
+      { orgId: 'org-a', sessionId: 's-1' },
+      { orgId: 'org-b', sessionId: 's-2' },
+    ]);
+  });
+
   it.each(['s-1', ':', ':s-1', 'org-a:', 'org-a:s-1:extra'] as const)(
     '畸形条目 %j 启动期抛错',
     (raw) => {
@@ -78,18 +85,47 @@ describe('白名单命中', () => {
   });
 });
 
-describe('路由激活判定', () => {
-  const offConfig = { flag: 'off' as const, whitelist: parseWhitelist('org-a:s-1') };
-  const onConfig = { flag: 'on' as const, whitelist: [] };
+describe('路由激活判定（B33-F5 四组合真值表）', () => {
+  // off + 空名单 → 全拒（现状不变）
+  const offEmpty = { flag: 'off' as const, whitelist: parseWhitelist(undefined) };
+  // off + 非空名单 → 仅名单命中（现状不变）
+  const offListed = { flag: 'off' as const, whitelist: parseWhitelist('org-a:s-1') };
+  // on + 空名单 → 全开（现状不变）
+  const onEmpty = { flag: 'on' as const, whitelist: parseWhitelist(undefined) };
+  // on + 非空名单 → 仅名单命中（新行为，收紧）
+  const onListed = { flag: 'on' as const, whitelist: parseWhitelist('org-a:s-1') };
 
-  it('on：不看白名单，全开', () => {
-    expect(busActive(onConfig, 'any-org', 'any-sid')).toBe(true);
+  it('off + 空名单：任意 (orgId, sessionId) 全拒', () => {
+    expect(busActive(offEmpty, 'org-a', 's-1')).toBe(false);
+    expect(busActive(offEmpty, 'any-org', 'any-sid')).toBe(false);
   });
 
-  it('off：仅白名单命中走新路由', () => {
-    expect(busActive(offConfig, 'org-a', 's-1')).toBe(true);
-    expect(busActive(offConfig, 'org-a', 's-2')).toBe(false);
-    expect(busActive(offConfig, 'org-z', 's-1')).toBe(false);
+  it('off + 非空名单：仅名单命中放行（现状不变）', () => {
+    expect(busActive(offListed, 'org-a', 's-1')).toBe(true);
+    expect(busActive(offListed, 'org-a', 's-2')).toBe(false);
+    expect(busActive(offListed, 'org-z', 's-1')).toBe(false);
+  });
+
+  it('on + 空名单：全开（现状不变）', () => {
+    expect(busActive(onEmpty, 'any-org', 'any-sid')).toBe(true);
+  });
+
+  it('on + 非空名单：仅名单命中放行（收紧：不再被 on 短路全开）', () => {
+    expect(busActive(onListed, 'org-a', 's-1')).toBe(true);
+    expect(busActive(onListed, 'org-a', 's-2')).toBe(false);
+    expect(busActive(onListed, 'org-z', 's-1')).toBe(false);
+  });
+
+  it('现场配置 on + org-dsh-test:*：测试组织任意会话放行，其他组织拒绝', () => {
+    const live = { flag: 'on' as const, whitelist: parseWhitelist('org-dsh-test:*') };
+    expect(busActive(live, 'org-dsh-test', 's-xxx')).toBe(true);
+    expect(busActive(live, 'other-org', 's-xxx')).toBe(false);
+  });
+
+  it('*:<sid> 为任意组织的该 sessionId 命中，不放开其他 sid', () => {
+    const cfg = { flag: 'on' as const, whitelist: parseWhitelist('*:s-2') };
+    expect(busActive(cfg, 'org-x', 's-2')).toBe(true);
+    expect(busActive(cfg, 'org-x', 's-9')).toBe(false);
   });
 });
 
