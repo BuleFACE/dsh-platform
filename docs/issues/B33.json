@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-11T05:55+08:00",
+  "updated_at": "2026-12-11T06:20+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "5c3a9595",
+  "base_sha_now": "3172ed52",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -522,7 +522,9 @@
       "on_fail": "兜底若影响在途命令正常收尾或误杀正常留流消息，则退回重评",
       "status": "verify",
       "notes": "用户口头叫 I14；台账 I14 已被『反向请求应答器』占用，故顺延为 I22。代码面仅 packages/agentd/**；F7 冻结 commands.controller.ts 未碰；docs/design、deploy、.github 零改动；PR 阶段零构建。",
-      "status_note": "2026-12-11 代码兜底 + 三条单测就位；本地 114 用例全绿、lint/typecheck 过。真机复现证据（dsh23：max_deliver 3→2、PER_ORG 4→1，实验后已还原）与两条机制更正（TTL 逐条删除而非 max_deliver 删消息；KV NOT_FOUND 而非 accepted）见 docs/reviews/B33-I22-回执.md §一/§二。参数约束：默认 D=3、ack_wait=150s、TTL=300s 不满足 TTL ≥ D×ack_wait+处理余量（300<450），修复在默认参数下可能触达不到；需 TTL 提额 ≥460s 或压 max_deliver/ack_wait 二选一（均需报批）。状态=待真机复验，不记已完成。"
+      "status_note": "2026-12-11 代码兜底 + 三条单测就位；本地 114 用例全绿、lint/typecheck 过。真机复现证据（dsh23：max_deliver 3→2、PER_ORG 4→1，实验后已还原）与两条机制更正（TTL 逐条删除而非 max_deliver 删消息；KV NOT_FOUND 而非 accepted）见 docs/reviews/B33-I22-回执.md §一/§二。参数约束：默认 D=3、ack_wait=150s、TTL=300s 不满足 TTL ≥ D×ack_wait+处理余量（300<450），修复在默认参数下可能触达不到；需 TTL 提额 ≥460s 或压 max_deliver/ack_wait 二选一（均需报批）。状态=待真机复验，不记已完成。｜2026-12-11 已合入 batch/33（#341 → df0c9cf9，CI 五 job 全绿）。真机复验未执行：本次只换 platform-core（F7），agentd 仍 b30-3426ae5；待参数二选一拍板（TTL ≥460s 或压 D/ack_wait）后再部署 agentd 复验。",
+      "pr": 341,
+      "merge_sha": "df0c9cf9e1355a29d9d1d2df080cec59632449df"
     },
     {
       "id": "B33-I14",
@@ -971,11 +973,15 @@
         },
         "F7": {
           "title": "legacy 交回点上移（鉴权后、orgId 校验与名单前，契约 §十三 C8）",
-          "status": "verify",
-          "pr": null,
-          "merge_sha": null,
+          "status": "merged",
+          "pr": 343,
+          "merge_sha": "3172ed5273986c474d4d56ca9d92981bd1291a72",
           "receipt": "docs/reviews/B33-F7-回执.md",
-          "note": "F5 收紧后 on+非空名单会把未命中名单的 legacy sid 先 404、走不到既有交回（在架回归）；legacy 交回上移到鉴权之后、orgId 校验与 busActive 之前，legacy sid 只受鉴权约束、不受 flag/名单约束；F1 条件里 legacy 跳过分支已成死条件，一并简化；正反守门四条单测（legacy 在名单外仍交回；非 legacy 名单外仍 404、非法 orgId 仍 400）。真机未复验，状态=verify。"
+          "note": "F5 收紧后 on+非空名单会把未命中名单的 legacy sid 先 404、走不到既有交回（在架回归）；legacy 交回上移到鉴权之后、orgId 校验与 busActive 之前，legacy sid 只受鉴权约束、不受 flag/名单约束；F1 条件里 legacy 跳过分支已成死条件，一并简化；正反守门四条单测。真机已过（b30-3172ed5，2026-12-11）：legacy 无 x-org-id / 带异组织头 / 带非法组织名一律交回下游 Nest 404「Cannot POST」，非 legacy 名单外仍 404 COMMAND_BUS_DISABLED、非法组织名仍 400 INVALID_ARGUMENT、错令牌仍 401，流增量 0。证据：docs/reviews/B33-F7-真机复验-回执.md",
+          "receipts": [
+            "docs/reviews/B33-F7-回执.md",
+            "docs/reviews/B33-F7-真机复验-回执.md"
+          ]
         }
       },
       "real_machine_gate": "已通过（2026-12-10）：test 镜像 b30-99a4931（run 48587537986）与 b30-3426ae5（run 48596851612）按消费者先行 agentd→engine-bridge→platform-core 部署，真机五条全过：① 大写/带点组织名 400 且命令流增量仅控制组 1 条；② 空闲取消 cancelled（NO_ACTIVE_RUN）；③ 死信头 Nats-Dlq-Origin-Sequence=39/Subject/Msg-Id 齐备且四旧头保留；④ resume 预设送达桥（桥日志按会话绑定 preset=headless）且未知预设 failed/UNKNOWN_PRESET；⑤ on+org-dsh-test:* 下 org-other-1 → 404 COMMAND_BUS_DISABLED、消息增量 0。证据：docs/reviews/B33-命令面收敛-回执.md §四",
@@ -985,7 +991,8 @@
         "pr": 336,
         "merge_sha": "5c6996bb4a8287168cf66eacb821303d23d496bb",
         "note": "§十三 C6 行内补注 legacy 同步通道临时豁免（到期条件＝legacy 通道下线），F1 的 legacy sid 豁免自此有契约落字"
-      }
+      },
+      "f7_real_machine": "已通过（2026-12-11）：test 镜像 b30-3172ed5（run 48657418298，批次头手动 dispatch）仅换 deploy/platform-core，agentd/engine-bridge 保持 b30-3426ae5；拉前 df 20G/85%。判据七项全过：legacy s-1.2 无头 → 下游 Nest 404 Cannot POST（非 COMMAND_BUS_DISABLED）/ s-1:2 与 s-1.2 带 org-other-1 → 同样交回 / s-1.2 带 Org.DSH → 同样交回（证明交回在 orgId 校验之前）/ 非 legacy s-9 名单外 → 404 COMMAND_BUS_DISABLED / 非 legacy s-9 + Org.DSH → 400 INVALID_ARGUMENT(field=orgId) / 错令牌 legacy → 401 / DSH_COMMANDS lastSeq 50→50 增量 0。证据：docs/reviews/B33-F7-真机复验-回执.md"
     }
   }
 }
