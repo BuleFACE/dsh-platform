@@ -120,6 +120,33 @@ describe('NatsCommandStateStore · 只读适配', () => {
     expect(got!.resultRef).toEqual({ sessionId: 's-1', lastSequence: null, state: 'unavailable' });
   });
 
+  it('cancelled 终态记录如实读出：字段原样保留，不补造序号；非法拼写 canceled 仍判脏数据', async () => {
+    const cancelledRecord = {
+      status: 'cancelled',
+      attempt: 1,
+      startedAt: '2026-12-10T00:00:00.000Z',
+      endedAt: '2026-12-10T00:01:00.000Z',
+      resultRef: { sessionId: 's-1', lastSequence: null },
+      error: null,
+      retryable: false,
+    };
+    const hit: CapturedPublish[] = [];
+    const store = await NatsCommandStateStore.open(fakeJs(hit, cancelledRecord), 'dsh_command_state');
+    const got = await store.get('cmd-1');
+    expect(got).not.toBeNull();
+    expect(got!.status).toBe('cancelled');
+    expect(got!.attempt).toBe(1);
+    expect(got!.startedAt).toBe('2026-12-10T00:00:00.000Z');
+    expect(got!.endedAt).toBe('2026-12-10T00:01:00.000Z');
+    expect(got!.resultRef).toEqual({ sessionId: 's-1', lastSequence: null });
+    expect(got!.error).toBeNull();
+    expect(got!.retryable).toBe(false);
+
+    const bad: CapturedPublish[] = [];
+    const storeBad = await NatsCommandStateStore.open(fakeJs(bad, { status: 'canceled' }), 'dsh_command_state');
+    await expect(storeBad.get('cmd-2')).resolves.toBeNull();
+  });
+
   it('resultRef.state 非法值被丢弃；合法 lastSequence 仍保留；非对象 resultRef 按 null', async () => {
     const record = {
       status: 'succeeded',

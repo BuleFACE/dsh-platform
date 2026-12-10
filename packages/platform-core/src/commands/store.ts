@@ -13,8 +13,14 @@ import { headers as natsHeaders, type MsgHdrs } from 'nats';
 
 import { COMMAND_MSG_TTL_HEADER, COMMAND_MSG_TTL_VALUE } from './config.js';
 
-/** 命令状态机状态闭集（契约 §6：accepted → running → 终态）。 */
-export type CommandStateStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'timeout';
+/** 命令状态机状态闭集（契约 §6：accepted → running → 终态；`cancelled` 为 cancel 命令终态，L05 起消费侧落盘）。 */
+export type CommandStateStatus =
+  | 'accepted'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'timeout'
+  | 'cancelled';
 
 export interface CommandResultRef {
   sessionId: string;
@@ -160,7 +166,7 @@ function normalizeRecord(raw: unknown): CommandStateRecord | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
   const status = value.status;
-  const allowed: readonly unknown[] = ['accepted', 'running', 'succeeded', 'failed', 'timeout'];
+  const allowed: readonly unknown[] = ['accepted', 'running', 'succeeded', 'failed', 'timeout', 'cancelled'];
   if (typeof status !== 'string' || !allowed.includes(status)) return null;
   const resultRef = normalizeResultRef(value.resultRef);
   const error =

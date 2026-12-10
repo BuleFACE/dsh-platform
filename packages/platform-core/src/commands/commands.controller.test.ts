@@ -346,6 +346,7 @@ describe('GET /v1/commands/:id', () => {
     ['succeeded', record({ status: 'succeeded', endedAt: NOW.toISOString(), retryable: false })],
     ['failed', record({ status: 'failed', endedAt: NOW.toISOString(), retryable: true, error: { code: 'ENGINE_5XX', message: 'bridge 5xx' } })],
     ['timeout', record({ status: 'timeout', endedAt: NOW.toISOString() })],
+    ['cancelled', record({ status: 'cancelled', endedAt: NOW.toISOString() })],
   ] as const)('状态 %s 视图可读（对外不透出 retryable；resultRef.lastSequence=null 容错）', async (status, rec) => {
     const harness = makeHarness({ flag: 'on', records: { [FIXED_ID]: rec } });
     const result = await run(harness, { method: 'GET', path: `/v1/commands/${FIXED_ID}`, headers: { authorization: `Bearer ${API_KEY}` } });
@@ -433,6 +434,35 @@ describe('GET /v1/commands/:id', () => {
     expect(result.status).toBe(200);
     expect(result.body.status).toBe('accepted');
     expect(result.body.resultRef).toEqual({ sessionId: 's-1', lastSequence: null });
+  });
+
+  it('cancelled 终态记录：GET 如实返回 cancelled 视图，endedAt/error/resultRef 原样，不透出 retryable', async () => {
+    const rec = record({
+      status: 'cancelled',
+      startedAt: NOW.toISOString(),
+      endedAt: NOW.toISOString(),
+      error: null,
+      retryable: false,
+    });
+    const harness = makeHarness({ flag: 'on', records: { [FIXED_ID]: rec } });
+    const result = await run(harness, {
+      method: 'GET',
+      path: `/v1/commands/${FIXED_ID}`,
+      headers: { authorization: `Bearer ${API_KEY}` },
+    });
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(200);
+    expect(result.body).toEqual({
+      commandId: FIXED_ID,
+      status: 'cancelled',
+      attempt: 1,
+      startedAt: NOW.toISOString(),
+      endedAt: NOW.toISOString(),
+      resultRef: { sessionId: 's-1', lastSequence: null },
+      error: null,
+    });
+    expect(Object.keys(result.body)).not.toContain('retryable');
   });
 
   it('无令牌 + flag off → 401（先鉴权，不泄露 flag 状态）', async () => {
