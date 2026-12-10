@@ -262,6 +262,62 @@ describe('EngineBridgeClient.resume', () => {
     const error = await client.resume('sid-13').catch((e: unknown) => e);
     expect((error as BridgeUpstreamError).retryable).toBe(true);
   });
+
+  it('带 presetId + 200 装载结果 mounted:false/failed → 抛 UNKNOWN_PRESET，不可重试，message 带 detail', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        {
+          sessionId: 'sid-16c',
+          agentPreset: { mounted: false, status: 'failed', presetId: 'nosuch', detail: 'Unknown agent preset: x' },
+        },
+        { status: 200 },
+      ),
+    );
+    const client = makeClient(fetchImpl);
+    const error = await client.resume('sid-16c', { presetId: 'nosuch' }).catch((e: unknown) => e);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(BridgeUpstreamError);
+    expect((error as BridgeUpstreamError).status).toBe(400);
+    expect((error as BridgeUpstreamError).bridgeCode).toBe('UNKNOWN_PRESET');
+    expect((error as BridgeUpstreamError).retryable).toBe(false);
+    expect((error as BridgeUpstreamError).message).toContain('Unknown agent preset: x');
+  });
+
+  it('带 presetId + 200 装载结果 mounted:true → 成功返回', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { sessionId: 'sid-16d', agentPreset: { mounted: true, status: 'mounted', presetId: 'headless' } },
+        { status: 200 },
+      ),
+    );
+    const client = makeClient(fetchImpl);
+    const result = await client.resume('sid-16d', { presetId: 'headless' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.lastEvent).toBeNull();
+  });
+
+  it('带 presetId + 200 响应体无 agentPreset（dormant 口径）→ 成功返回', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({ sessionId: 'sid-16e', resumed: true, eventCount: 2 }, { status: 200 }),
+    );
+    const client = makeClient(fetchImpl);
+    const result = await client.resume('sid-16e', { presetId: 'headless' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.lastEvent).toBeNull();
+  });
+
+  it('不带 presetId + 200 带 agentPreset:mounted:false（异常组合）→ 仍成功，不替别人报错', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { sessionId: 'sid-16f', agentPreset: { mounted: false, status: 'failed', detail: 'x' } },
+        { status: 200 },
+      ),
+    );
+    const client = makeClient(fetchImpl);
+    const result = await client.resume('sid-16f', undefined);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.lastEvent).toBeNull();
+  });
 });
 
 describe('EngineBridgeClient · C5 边界（presetId 只在 resume 生效）', () => {
