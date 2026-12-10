@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-10T23:59+08:00",
+  "updated_at": "2026-12-11T03:20+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "3426ae53",
+  "base_sha_now": "5c6996bb",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -951,7 +951,12 @@
       },
       "real_machine_gate": "已通过（2026-12-10）：test 镜像 b30-99a4931（run 48587537986）与 b30-3426ae5（run 48596851612）按消费者先行 agentd→engine-bridge→platform-core 部署，真机五条全过：① 大写/带点组织名 400 且命令流增量仅控制组 1 条；② 空闲取消 cancelled（NO_ACTIVE_RUN）；③ 死信头 Nats-Dlq-Origin-Sequence=39/Subject/Msg-Id 齐备且四旧头保留；④ resume 预设送达桥（桥日志按会话绑定 preset=headless）且未知预设 failed/UNKNOWN_PRESET；⑤ on+org-dsh-test:* 下 org-other-1 → 404 COMMAND_BUS_DISABLED、消息增量 0。证据：docs/reviews/B33-命令面收敛-回执.md §四",
       "ownership_backfill": "L03(idempotency.ts)/L05(types.ts+idempotency.ts)/L07(engine-bridge/src/types.ts) 三处所有权扩展已由契约线在 #328 补登进 docs/reviews/总线契约-落地改动单.md §二，本波核对无遗漏；新规矩自本波起：所有权二次写入必须先报，不得自行扩展后再声明。",
-      "open_for_contract": "F5 落地后 §九\"判定\"行（on 全开）与代码不符且 §十三 C1–C6 未覆盖，建议契约线补 C7；§九 内\"off 未命中交回 legacy\"与\"off+未命中 404\"两行自相矛盾，一并待裁。"
+      "open_for_contract": "① 契约 §九\"判定\"行（on 全开）与 F5 落地后语义不符，§十三 C1–C6 未覆盖，建议补勘误；② §九 内\"off 未命中交回 legacy\"与\"off+未命中 404\"两行自相矛盾；③ 【2026-12-11 新发现】F5 收紧越界到 legacy sid：判定顺序「鉴权→orgId 校验(legacy 跳过)→busActive→legacy 交回」使 on+非空名单下未命中名单的 legacy sid 直接 404、不再交回既有路由（现网 on+org-dsh-test:* 且 legacy 不带 x-org-id 时命中）；建议 F7 把 legacy 交回点上移至鉴权之后，属 legacy 放行分支，待用户批准并由契约线补 §十三；④ 口径待确认：`*` 才全开 vs 空名单+on 仍全开（现状为后者，F5 明示保留既有语义）。",
+      "contract_landing": {
+        "pr": 336,
+        "merge_sha": "5c6996bb4a8287168cf66eacb821303d23d496bb",
+        "note": "§十三 C6 行内补注 legacy 同步通道临时豁免（到期条件＝legacy 通道下线），F1 的 legacy sid 豁免自此有契约落字"
+      }
     }
   }
 }
