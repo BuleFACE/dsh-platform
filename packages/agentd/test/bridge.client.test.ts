@@ -194,10 +194,91 @@ describe('EngineBridgeClient.resume', () => {
     expect((init?.headers as Record<string, string>)['x-org-id']).toBe('org-a');
   });
 
+  it('resume 携带非空 presetId → 体带 agentPreset 原样透传（不自造映射表）', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return Response.json({ sessionId: 'sid-14', resumed: true, eventCount: 3 }, { status: 200 });
+    });
+    const client = makeClient(fetchImpl);
+    await client.resume('sid-14', { presetId: 'ps_abc123' }, 'org-a');
+
+    expect(calls).toHaveLength(1);
+    const body = JSON.parse(String(calls[0][1]?.body));
+    expect(body).toEqual({ sessionId: 'sid-14', resume: true, agentPreset: 'ps_abc123' });
+  });
+
+  it('resume presetId 空串 → 体不带 agentPreset（缺省口径不变）', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return Response.json({ sessionId: 'sid-15', resumed: true }, { status: 200 });
+    });
+    const client = makeClient(fetchImpl);
+    await client.resume('sid-15', { presetId: '' });
+
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ sessionId: 'sid-15', resume: true });
+  });
+
+  it('resume 平台侧 id 形态 agt_… / ps_… 命中本地正则，照常透传给桥解析', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return Response.json({ sessionId: 'sid-15b', resumed: true }, { status: 200 });
+    });
+    const client = makeClient(fetchImpl);
+    await client.resume('sid-15b', { presetId: 'agt_agent_01' });
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({
+      sessionId: 'sid-15b',
+      resume: true,
+      agentPreset: 'agt_agent_01',
+    });
+  });
+
+  it('resume 非法 presetId（字符集含空格/感叹号）→ 0 次 fetch，fail-fast 不可重试错误', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({}, { status: 200 }));
+    const client = makeClient(fetchImpl);
+    const error = await client.resume('sid-16', { presetId: 'bad id!' }).catch((e: unknown) => e);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(error).toBeInstanceOf(BridgeUpstreamError);
+    expect((error as BridgeUpstreamError).status).toBe(400);
+    expect((error as BridgeUpstreamError).bridgeCode).toBe('INVALID_PRESET_ID');
+    expect((error as BridgeUpstreamError).retryable).toBe(false);
+  });
+
+  it('resume 超长 presetId（65 字符）→ 0 次 fetch，fail-fast 不可重试错误', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({}, { status: 200 }));
+    const client = makeClient(fetchImpl);
+    const error = await client.resume('sid-16b', { presetId: 'x'.repeat(65) }).catch((e: unknown) => e);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect((error as BridgeUpstreamError).bridgeCode).toBe('INVALID_PRESET_ID');
+    expect((error as BridgeUpstreamError).retryable).toBe(false);
+  });
+
   it('resume 5xx → 可重试', async () => {
     const fetchImpl = vi.fn(async () => Response.json({}, { status: 503 }));
     const client = makeClient(fetchImpl);
     const error = await client.resume('sid-13').catch((e: unknown) => e);
     expect((error as BridgeUpstreamError).retryable).toBe(true);
+  });
+});
+
+describe('EngineBridgeClient · C5 边界（presetId 只在 resume 生效）', () => {
+  it('turn 信封带 presetId → 桥请求体不出现 agentPreset（不映射、不改请求体）', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return new Response(
+        ndjsonBody([JSON.stringify({ type: 'stream.done' })]),
+        { status: 200, headers: { 'content-type': 'application/x-ndjson' } },
+      );
+    });
+    const client = makeClient(fetchImpl);
+    await client.turn('sid-17', { input: '你好', presetId: 'p1' });
+
+    expect(calls).toHaveLength(1);
+    const body = JSON.parse(String(calls[0][1]?.body));
+    expect(body.agentPreset).toBeUndefined();
   });
 });

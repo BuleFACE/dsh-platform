@@ -318,3 +318,140 @@ describe('createEngineBridgeHandler · verb 路由', () => {
     expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ sessionId: 'sid-1', resume: true });
   });
 });
+
+describe('createEngineBridgeHandler · B33-F4 续聊预设接桥 agentPreset', () => {
+  it('resume 带合法 presetId → 请求体透传 agentPreset，成功 succeeded', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return Response.json({ sessionId: 'sid-1', resumed: true, eventCount: 3 }, { status: 200 });
+    });
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(
+      makeEnvelope({ verb: 'resume', payload: { presetId: 'ps_abc123' } }),
+    );
+    expect(outcome.status).toBe('succeeded');
+    expect(outcome.retryable).toBe(false);
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({
+      sessionId: 'sid-1',
+      resume: true,
+      agentPreset: 'ps_abc123',
+    });
+  });
+
+  it('resume 本地非法 presetId → 0 次 fetch，failed / retryable=false / UNKNOWN_PRESET', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({}, { status: 200 }));
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(
+      makeEnvelope({ verb: 'resume', payload: { presetId: 'bad id!' } }),
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('UNKNOWN_PRESET');
+  });
+
+  it('桥回 400 INVALID_PRESET_ID → failed / UNKNOWN_PRESET，message 保留桥码与桥 message', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'INVALID_PRESET_ID', message: 'agentPreset 含非法字符' } },
+        { status: 400 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'resume', payload: { presetId: 'x' } }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('UNKNOWN_PRESET');
+    expect(outcome.error?.message).toContain('INVALID_PRESET_ID');
+    expect(outcome.error?.message).toContain('agentPreset 含非法字符');
+  });
+
+  it('桥回 404 PRESET_NOT_FOUND → failed / UNKNOWN_PRESET，message 保留桥码与桥 message', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'PRESET_NOT_FOUND', message: '预设不存在: ps_missing' } },
+        { status: 404 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'resume', payload: { presetId: 'ps_missing' } }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('UNKNOWN_PRESET');
+    expect(outcome.error?.message).toContain('PRESET_NOT_FOUND');
+    expect(outcome.error?.message).toContain('预设不存在: ps_missing');
+  });
+
+  it('桥回 400 PRESET_NOT_BOUND → failed / UNKNOWN_PRESET', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { error: { code: 'PRESET_NOT_BOUND', message: '预设未绑定该组织' } },
+        { status: 400 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'resume', payload: { presetId: 'ps_unbound' } }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('UNKNOWN_PRESET');
+    expect(outcome.error?.message).toContain('PRESET_NOT_BOUND');
+  });
+
+  it('C5：turn 信封带 presetId → 桥请求体不出现 agentPreset', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return okNdjson();
+    });
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(
+      makeEnvelope({ verb: 'turn', payload: { input: '你好', presetId: 'p1' } }),
+    );
+    expect(outcome.status).toBe('succeeded');
+    const body = JSON.parse(String(calls[0][1]?.body));
+    expect(body.agentPreset).toBeUndefined();
+  });
+
+  it('C5：cancel 信封带 presetId → 请求体与不带时逐字节一致（无 body）', async () => {
+    const calls: Parameters<typeof fetch>[] = [];
+    const fetchImpl = vi.fn(async (url, init) => {
+      calls.push([url, init]);
+      return new Response(null, { status: 202 });
+    });
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(
+      makeEnvelope({ verb: 'cancel', payload: { presetId: 'p1' } }),
+    );
+    expect(outcome.status).toBe('cancelled');
+    expect(calls[0][1]?.body).toBeUndefined();
+  });
+});
