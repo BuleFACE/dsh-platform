@@ -68,7 +68,9 @@ export function readConfig(env = {}) {
     },
     dlq: {
       name: env.NATS_COMMANDS_DLQ_STREAM || 'DSH_COMMANDS_DLQ',
-      subject: 'dsh.dlq.cmd.>',
+      // L04 死信名收编：`dsh.cmddlq.>`（剥 `dsh.cmd.` 前缀换 `dsh.cmddlq.`）；
+      // 与命令前缀 `dsh.cmd.>` 互不包含，不构成流主题 overlap。
+      subject: 'dsh.cmddlq.>',
     },
     stateKv: {
       name: env.NATS_COMMAND_STATE_KV || 'dsh_command_state',

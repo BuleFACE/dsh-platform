@@ -32,7 +32,7 @@ function subjectPrefix(subject) {
 
 /**
  * 两条流主题是否构成包含 / 重叠：任一前缀以另一个前缀为头即判 overlap。
- * C09 防回退用：命令流 `dsh.cmd.>` 与死信流 `dsh.dlq.cmd.>` 必须互不包住。
+ * C09 防回退用：命令流 `dsh.cmd.>` 与死信流 `dsh.cmddlq.>` 必须互不包住。
  */
 function subjectsOverlap(a, b) {
   const pa = subjectPrefix(a);
@@ -67,7 +67,7 @@ test('readConfig：默认值与期望资源形状（2 流 + 1 KV + 1 声明主�
   assert.equal(cmd.allow_msg_ttl, true);
 
   const dlq = resources.streams[1];
-  assert.deepEqual(dlq.subjects, ['dsh.dlq.cmd.>']);
+  assert.deepEqual(dlq.subjects, ['dsh.cmddlq.>']);
   assert.equal(dlq.max_age, DLQ_MAX_AGE_NS);
   assert.equal(DLQ_MAX_AGE_NS, 7 * DAY_NS);
   assert.equal(dlq.num_replicas, 1);
@@ -105,12 +105,23 @@ test('C10 防回退：allow_msg_ttl 只在 DSH_COMMANDS 期望对象里，DLQ/KV
 test('C09 防回退：死信主题不在命令前缀内，与命令流主题互不包含', () => {
   const config = readConfig({});
   assert.equal(config.commands.subject, 'dsh.cmd.>');
-  assert.equal(config.dlq.subject, 'dsh.dlq.cmd.>');
+  assert.equal(config.dlq.subject, 'dsh.cmddlq.>');
   // 死信不得回到 `dsh.cmd.` 前缀之下（否则被命令流 tail wildcard 吃掉、建流 overlap）。
   assert.ok(!config.dlq.subject.startsWith('dsh.cmd.'));
   // 两条流主题互不构成包含关系。
   assert.equal(subjectsOverlap(config.commands.subject, config.dlq.subject), false);
   assert.equal(subjectsOverlap(config.dlq.subject, config.commands.subject), false);
+});
+
+test('L04 死信名收编：subjects=dsh.cmddlq.>，且 DLQ 期望对象不声明 allow_msg_ttl', () => {
+  const resources = desiredResources(readConfig({}));
+  const dlq = resources.streams[1];
+  assert.deepEqual(dlq.subjects, ['dsh.cmddlq.>']);
+  // 防回退：死信主题不得落回旧名，也不得落回命令前缀之下。
+  assert.notEqual(dlq.subjects[0], 'dsh.dlq.cmd.>');
+  assert.ok(!dlq.subjects[0].startsWith('dsh.cmd.'));
+  // DLQ 不吃 per-msg TTL：期望对象里硬判据不含该字段。
+  assert.equal('allow_msg_ttl' in dlq, false);
 });
 
 test('readConfig：env 覆盖生效；非法 max_msgs / 空 URL 报错', () => {
