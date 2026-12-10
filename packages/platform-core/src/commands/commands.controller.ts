@@ -9,6 +9,7 @@
  * 鉴权（§二②）：只调注入的 `resolvePrincipal`；本文件不出现 token 比对 / `authorization` 头解析。
  * 鉴权顺序（2026-12-09 裁决）：**先鉴权、后判 flag**——未授权一律 401，不泄露任何 flag 状态；
  * 已授权且 flag off、(orgId, sessionId) 未命中白名单 → 404 `COMMAND_BUS_DISABLED`。
+ * orgId 入口校验（B33-F1）：鉴权之后、`busActive()` 之前，非法形态 400 `INVALID_ARGUMENT`，不发布。
  *
  * 路由现状锚点（G-3 F1/F3）：
  * - `POST /v1/sessions` 现状 404，本单**不造**该路由；真实建会话入口是 `POST /internal/sessions`；
@@ -27,6 +28,7 @@ import {
   CommandEnvelopeError,
   type CommandEnvelope,
 } from './envelope.js';
+import { isValidOrgId } from './org-id.js';
 import {
   resolveCommandPrincipal,
   type PrincipalAuthResult,
@@ -191,6 +193,17 @@ export class CommandsController {
     const auth: PrincipalAuthResult = resolvePrincipal(request.headers);
     if (!auth.ok) {
       return { handled: true, response: commandsError(auth.status, auth.code, auth.message) };
+    }
+
+    // orgId 入口校验（B33-F1）：鉴权之后、flag/白名单判定之前；与消费侧同形。
+    // 非法形态直接 400，不拼命令主题、不发布、不回 202。
+    if (!isValidOrgId(orgId)) {
+      return {
+        handled: true,
+        response: commandsError(400, 'INVALID_ARGUMENT', 'orgId 非法（须为 2–32 位小写字母/数字/连字符）', {
+          field: 'orgId',
+        }),
+      };
     }
 
     // 已授权但 off 且 (orgId, sessionId) 未命中白名单 → 404 DISABLED。
