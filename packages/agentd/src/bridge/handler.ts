@@ -4,7 +4,10 @@
  * 失败映射（契约 §8；真机演练归 I12，本单只做代码与单测）：
  * - 超过信封 `deadlineMs`（缺省 120_000）→ `status=timeout`，`retryable=false`；
  * - 桥返回 4xx → `status=failed`，`error.code` 透出桥侧错误码（若可得），`retryable=false`；
- * - 网络错误 / 5xx → `status=failed`，`retryable=true`（NAK 重投语义，`max_deliver=3` 后进 DLQ）。
+ * - 网络错误 / 5xx → `status=failed`，`retryable=true`（NAK 重投语义，`max_deliver=3` 后进 DLQ）；
+ * - B33-F2：`cancel` 且桥明确报 `NO_ACTIVE_RUN`（409，会话空闲、本就没有在途 run）→
+ *   用户取消意图已达成，按语义成功落 `status=cancelled`，`retryable=false`；判定以错误码为准，
+ *   同是 409 的 `SESSION_BUSY` 以及其他 4xx（如 `SESSION_NOT_FOUND`）仍维持 `failed`。
  *
  * 结果回填（严禁编数）：结束后读 `dsh_session_headers` 头部 `lastSequence`；
  * 读不到（键不存在 / 值不合法 / KV 报错）→ `lastSequence=null`、`state=unavailable`，
@@ -76,14 +79,35 @@ async function callBridge(
   }
 }
 
-function bridgeErrorOutcome(error: BridgeUpstreamError): CommandOutcome {
+/**
+ * 桥错误 → 终态映射。
+ *
+ * B33-F2 空闲取消：`cancel` 遇桥 `NO_ACTIVE_RUN`（409）说明会话本就空闲、没有在途 run 可中断，
+ * 取消意图已达成，属语义成功，落 `cancelled` 终态且不可重试；`error` 仍透出桥侧 code/message 排障。
+ * 除此之外一律维持既有口径：5xx / 网络错误 `failed` + 可重试，其余 4xx `failed` + 不可重试。
+ * 不能把 cancel 的所有 4xx 当成功：只有桥明确回 `NO_ACTIVE_RUN` 才是空闲，`SESSION_NOT_FOUND` 等仍是失败；
+ * 409 还可能是 `SESSION_BUSY`（turn 忙锁），同样不属空闲取消。
+ */
+function bridgeErrorOutcome(
+  envelope: CommandEnvelope,
+  error: BridgeUpstreamError,
+): CommandOutcome {
+  if (envelope.verb === 'cancel' && error.bridgeCode === 'NO_ACTIVE_RUN') {
+    return {
+      status: 'cancelled',
+      retryable: false,
+      error: {
+        code: error.bridgeCode ?? 'NO_ACTIVE_RUN',
+        message: error.message,
+      } satisfies CommandError,
+    };
+  }
   const code = error.bridgeCode ?? (error.status >= 500 || error.status === 0 ? 'ENGINE_UNAVAILABLE' : 'BRIDGE_4XX');
-  const outcome: CommandOutcome = {
+  return {
     status: 'failed',
     retryable: error.retryable,
     error: { code, message: error.message } satisfies CommandError,
   };
-  return outcome;
 }
 
 /** 装配真实处理器（替换 I07 占位 `createPlaceholderHandler`）。 */
@@ -100,7 +124,7 @@ export function createEngineBridgeHandler(deps: EngineBridgeHandlerDeps): Comman
       ]);
     } catch (error) {
       if (error instanceof BridgeUpstreamError) {
-        return bridgeErrorOutcome(error);
+        return bridgeErrorOutcome(envelope, error);
       }
       // 超时（race 到点）→ timeout 终态，ACK，不重试。
       if (error instanceof Error && /deadline exceeded/i.test(error.message)) {
