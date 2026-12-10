@@ -44,8 +44,12 @@ export const DEFAULT_DEADLINE_MS = 120_000;
 
 /** 命令在途 TTL 的 header 名（契约 §2.3：per-msg TTL，发布侧携带，不散落字面量）。 */
 export const COMMAND_MSG_TTL_HEADER = 'Nats-TTL';
-/** 命令在途 TTL 取值：5 分钟未被消费即作废，防止堆积后的过期命令被补跑。 */
-export const COMMAND_MSG_TTL_VALUE = '300s';
+/**
+ * 命令在途 TTL 取值：8 分钟未被消费即作废，防止堆积后的过期命令被补跑。
+ * 取值依据：须满足 `TTL ≥ max_deliver × ack_wait + 余量`（默认 3 × 150s + 30s = 480s），
+ * 否则留流到第 3 次投递时消息会先被 TTL 删除、死信兜底永远触达不到（B33-I22 真机证据）。
+ */
+export const COMMAND_MSG_TTL_VALUE = '480s';
 
 /** NATS 地址回落链（与 events/butler/c7 现役注入名对齐，避免只看一个新键悄悄回落本机）。 */
 export const COMMAND_BUS_NATS_FALLBACKS = [
