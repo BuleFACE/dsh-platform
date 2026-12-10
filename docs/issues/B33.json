@@ -380,12 +380,12 @@
       "verify_cmd": "kubectl -n dsh23 get pods；nats 命令发布 + 状态查询 + 会话事件读取三段输出",
       "evidence_tier": "A",
       "on_fail": "任一环失败停在当轮，不合并下一波",
-      "status": "in_progress",
-      "blocked_at": "2026-12-10 真机轮未跑：I11-r2 代码已入仓（#306），agentd 镜像待批次头 dispatch 构建",
-      "next": "引擎接线已入仓待真机轮",
-      "status_note": "2026-12-10 真机手工实证：Step1 三资源全通；Step2 以 platform-core-test:b30-e0a1fa9（run 48424187823）部署，off/on 双态全绿（off 下 legacy 201、GET /v1/sessions 200、POST /v1/sessions 404 全保持，白名单外 404；on 下新路由 202 且老路由不变）；Step3 因无镜像无清单，手工把 dist 放 /app/packages/agentd/dist 起 agentd（durable agentd-worker 就绪）；Step4 门面→命令流→消费→KV→REST 五环全通，但终态 succeeded 来自 createPlaceholderHandler 占位实现，resultRef.lastSequence=null、DSH_SESSIONS 无对应事件——引擎执行这一环未通，判据未达成。｜合并口径（2026-12-10）：I11-r2 已把 agentd 占位 handler 换成 engine-bridge 真实调用并补两处门面校验（代码 + 单测入仓，本地全绿）；I11 保持 in_progress，待真机轮验证「引擎真跑过 + DSH_SESSIONS 有事件 + lastSequence 非 null」三条同时成立才转 verify。",
+      "status": "verify",
+      "blocked_at": "无阻塞（2026-12-10 r6 真机轮：第六环三条判据 + 失败面三条取证完成）",
+      "next": "I12 派单前置：先合入 L01/L02/L03/L04/L05/L07（《总线契约-落地改动单》），再派 I12 失败面演练；I13 容量实测前置 L06。",
+      "status_note": "2026-12-10 真机手工实证：Step1 三资源全通；Step2 以 platform-core-test:b30-e0a1fa9（run 48424187823）部署，off/on 双态全绿（off 下 legacy 201、GET /v1/sessions 200、POST /v1/sessions 404 全保持，白名单外 404；on 下新路由 202 且老路由不变）；Step3 因无镜像无清单，手工把 dist 放 /app/packages/agentd/dist 起 agentd（durable agentd-worker 就绪）；Step4 门面→命令流→消费→KV→REST 五环全通，但终态 succeeded 来自 createPlaceholderHandler 占位实现，resultRef.lastSequence=null、DSH_SESSIONS 无对应事件——引擎执行这一环未通，判据未达成。｜合并口径（2026-12-10）：I11-r2 已把 agentd 占位 handler 换成 engine-bridge 真实调用并补两处门面校验（代码 + 单测入仓，本地全绿）；I11 保持 in_progress，待真机轮验证「引擎真跑过 + DSH_SESSIONS 有事件 + lastSequence 非 null」三条同时成立才转 verify。｜2026-12-10 r6 真机轮：I11-r3 三处修正已在 prod 镜像 agentd-test:b30-99ad2fc 生效；第六环三条判据（引擎真跑过 + DSH_SESSIONS 有事件 + lastSequence 非 null）同时成立；失败面三条（桥 4xx 不可重试 / 超时 DEADLINE_EXCEEDED / 桥不可达可重试）已在干净状态取证。I11 转 verify。",
       "notes": "首次真机，必须现场取证；2026-12-10 已完成 Step1–5，硬断点在引擎接线",
-      "manual_evidence": "docs/reviews/B33-I11-回执.md"
+      "manual_evidence": "docs/reviews/B33-I11-回执.md；docs/reviews/B33-I11-r6-回执.md。\n第六环（2026-12-10，镜像 agentd-test:b30-99ad2fc / run 48495822596，Pod agentd-66cb4f6f85-* Running，batch/33 头 99ad2fc2）：① 命令 01M9FE07QJG4Y3S84AC2PWT6HE（sid s-i11-r6-ok-153435）门面 202 → 0s running（startedAt 07:34:36.020Z），约 3s 后 succeeded，resultRef={\"sessionId\":\"s-i11-r6-ok-153435\",\"lastSequence\":6,\"state\":\"ok\"}；② KV header.s-i11-r6-ok-153435 → lastSequence:6，writerId=bridge-engine-bridge-858dbcdbf6-6kz24-1，writerEpoch:1；③ DSH_SESSIONS 该会话 7 条事件：run.started/user.message/step.started/thinking.delta/text.delta/step.finished/run.finished 各 1。\n失败面三条（干净状态单进程取证，轮前两个手工 agentd 残留进程已不在）：① 桥 4xx：命令 01M9FKTDY5746R10MV63WAK99C（sid s-i11-fail-b4xx-171617），终态 failed/attempt 1，error={\"code\":\"MISSING_INPUT\",\"message\":\"bridge 响应 400\"}，KV retryable:false；② 超时：命令 01M9FKKYB7R58H5TKFDGER961T（sid s-i11-fail-timeout-171244），status=timeout，error={\"code\":\"DEADLINE_EXCEEDED\",\"message\":\"deadline exceeded after 1ms\"}，startedAt==endedAt；③ 桥不可达：命令 01M9FKP09QNH5K7DA8S9C8SDS1（sid s-i11-fail-unreach-171352）attempt 1→3，每轮 error={\"code\":\"ENGINE_UNAVAILABLE\",\"message\":\"fetch failed\"}，终态 failed attempt 3，KV retryable:true；同型第二次 01M9FKQ4280ENR4M1FPGWC1SB1；复原 AGENTD_ENGINE_BASEURL=http://engine-bridge:8100 并 rollout 后，冒烟命令 01M9FKSYTWZTSQEQ07RTKYBBWN succeeded、lastSequence:6、state:\"ok\"、retryable:false。"
     },
     {
       "id": "B33-I11-r2",
@@ -460,7 +460,17 @@
       "evidence_tier": "A",
       "on_fail": "演练不通则回到 I06/I07 修，不带病进 W3",
       "status": "pending",
-      "notes": ""
+      "notes": "",
+      "scope": "deadline 超时→timeout；连续失败→DLQ；SESSION_EVENTS_TRIMMED→failed 不重试；三条各一份取证。新增范围：(a) DLQ 生产者缺口——packages/agentd/src/worker.ts:244-257 只 term()，无人发布死信，DSH_COMMANDS_DLQ 实测 0 条，I12 取证 DLQ 前必须先补生产者（对应 L04）；(b) cancel 语义分离——当前 cancel 复用 DELETE /v1/sessions/{sid}，语义是关会话不是断 turn，I12 前必须分离（对应 L05）。",
+      "preconditions": [
+        "L01 schema v2 转正 + CI 双版本校验",
+        "L02 门面 v2 装配 + 四段主题 + sid 守卫",
+        "L03 消费侧双版本/四段解析",
+        "L04 死信名收编 + DLQ 补生产者",
+        "L05 cancel 与 close 分离、cancel 不排串行链",
+        "L07 桥侧 ORG_MISMATCH 组织一致性校验"
+      ],
+      "status_note": "I12 前必须合入 L01/L02/L03/L04/L05/L07（《总线契约-落地改动单》§一/§三）：DLQ 有生产者（L04）、cancelled 真语义（L05）、ORG_MISMATCH（L07）、四段主题与 v2 信封（L01–L03）。worker.ts 串行交接链 L03→L04→L05→L06，每棒单独 PR、合入后下一棒才开工。本轮（r6）仅完成失败面三条基线取证；DLQ 可见消息、cancelled 真语义、ORG_MISMATCH 攻击面演练待上述前置合入后补取。"
     },
     {
       "id": "B33-I13",
@@ -477,7 +487,11 @@
       "evidence_tier": "B",
       "on_fail": "数据不足则只给区间并标注不确定",
       "status": "pending",
-      "notes": ""
+      "notes": "",
+      "preconditions": [
+        "L06 AGENTD_MAX_INFLIGHT_PER_ORG 组织子上限护栏先合入：契约 §五有该 env，现代码无（全仓无 PER_ORG 常量）；含\"全员等审批\"场景的容量实测归 I13，护栏与单测归 L06。"
+      ],
+      "status_note": "AGENTD_MAX_INFLIGHT_PER_ORG 契约有、代码无；I13 开工前 L06 必须就位，容量实测必须带着组织护栏跑（含全员等审批占用）。"
     },
     {
       "id": "B33-I14",
