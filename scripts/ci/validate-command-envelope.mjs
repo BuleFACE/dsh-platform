@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 /**
- * B33-I02 / G-4 门：校验 BD36 命令信封 v1 的三条样例。
+ * B33 命令信封校验门（G-4 / L01 双版本）：v1 样例与 v2 样例分别成组校验。
  *
- * 零三方依赖（只用 node 内置模块），可直接在 CI 的纯 node 环境跑：
+ * 零三方依赖（只用 node 内置模块），可直接在 CI 的纯 node 环境跑。
+ * 两条命令分别校验 v1 / v2 样例（不带参数即 v1）：
  *   node scripts/ci/validate-command-envelope.mjs
+ *   node scripts/ci/validate-command-envelope.mjs \
+ *     --schema docs/design/schemas/b33-command-envelope.v2.json \
+ *     --samples docs/design/schemas/samples-v2
  * 可选参数：
  *   --schema <file>   默认 docs/design/schemas/b33-command-envelope.v1.json
  *   --samples <dir>   默认 docs/design/schemas/samples
@@ -12,8 +16,9 @@
  *   1) JSON Schema（draft-07 子集：type/required/properties/additionalProperties/
  *      items/enum/const/pattern/minLength/maxLength/minimum/maximum/$ref，够本 schema 用）；
  *   2) 语义补校：type 必须等于 command.<verb>（JSON Schema 子集不表达跨字段相等）。
- * 结果分类：schema 不通过 => invalid；通过且带 payload.dsh => valid；
+ * 结果分类：schema 不通过 => invalid；命令信封通过且带 payload.dsh => valid；
  *           通过但无 payload.dsh => degraded（BD36 显式降级，合法但不是失败）。
+ * 反向交互样例（schema.definitions.interactionRequest）不属命令信封：issues=0 即 valid。
  * 任一样例的实际结果与期望不一致，退出码 1。
  */
 import { readdirSync, readFileSync } from 'node:fs';
@@ -25,7 +30,10 @@ const DEFAULT_SCHEMA = 'docs/design/schemas/b33-command-envelope.v1.json';
 const DEFAULT_SAMPLES = 'docs/design/schemas/samples';
 
 // 每条样例的期望结果。新增样例必须在此登记，否则按未登记处理并判失败（防止样例悄悄变成摆设）。
+// 条目形态：'文件名': 'valid' | 'degraded' | 'invalid'；
+// 反向交互信封走 schema.definitions 子节点，用 { expect, def } 登记。
 const EXPECT = {
+  // —— v1 命令信封（samples/，v1 schema）——
   'envelope-valid.json': 'valid',
   'envelope-degraded.json': 'degraded',
   'envelope-invalid.json': 'invalid',
@@ -33,7 +41,19 @@ const EXPECT = {
   'command-turn.json': 'valid',
   'command-close.json': 'valid',
   'command-resume.json': 'valid',
+  // —— v2 命令信封（samples-v2/，v2 schema）——
+  // 两条命令样例均未带 payload.dsh，按 BD36 二分规则判 degraded（合法、不可 seam 回放）。
+  'v2-command-turn.json': 'degraded',
+  'v2-command-cancel.json': 'degraded',
+  // 反向请求信封：校验节点取 definitions.interactionRequest，issues=0 即 valid。
+  'v2-interaction-request.json': { expect: 'valid', def: 'interactionRequest' },
 };
+
+function entryOf(file) {
+  const raw = EXPECT[file];
+  if (raw === undefined) return undefined;
+  return typeof raw === 'string' ? { expect: raw, def: undefined } : raw;
+}
 
 function parseArgs(argv) {
   const opts = { schema: DEFAULT_SCHEMA, samples: DEFAULT_SAMPLES };
@@ -158,8 +178,9 @@ function semanticChecks(envelope, issues) {
   }
 }
 
-function classify(envelope, issues) {
+function classify(envelope, issues, def) {
   if (issues.length > 0) return 'invalid';
+  if (def) return 'valid'; // 反向交互信封无 payload.dsh 概念
   return envelope?.payload?.dsh ? 'valid' : 'degraded';
 }
 
@@ -180,7 +201,7 @@ function main() {
 
   let failures = 0;
   for (const file of files) {
-    const expected = EXPECT[file];
+    const entry = entryOf(file);
     let envelope = null;
     const issues = [];
     try {
@@ -189,16 +210,17 @@ function main() {
       pushIssue(issues, '/', `JSON 解析失败: ${error.message}`);
     }
     if (issues.length === 0) {
-      validate(schema, envelope, '', schema, issues);
-      semanticChecks(envelope, issues);
+      const node = entry?.def ? schema.definitions[entry.def] : schema;
+      validate(node, envelope, '', schema, issues);
+      if (!entry?.def) semanticChecks(envelope, issues);
     }
-    const got = classify(envelope, issues);
-    const registered = expected !== undefined;
-    const ok = registered && got === expected;
+    const got = classify(envelope, issues, entry?.def);
+    const registered = entry !== undefined;
+    const ok = registered && got === entry.expect;
     if (!ok) failures += 1;
 
     const verdict = ok ? 'PASS' : 'FAIL';
-    const tail = registered ? `expected=${expected} got=${got}` : 'expected=<未登记> got=' + got;
+    const tail = registered ? `expected=${entry.expect} got=${got}` : 'expected=<未登记> got=' + got;
     process.stdout.write(`${verdict}  ${file.padEnd(26)} ${tail}  issues=${issues.length}\n`);
     for (const issue of issues) {
       process.stdout.write(`        - ${issue.path}: ${issue.message}\n`);
@@ -209,10 +231,10 @@ function main() {
   const passed = total - failures;
   process.stdout.write(`\n${passed}/${total} 样例符合预期\n`);
   if (failures > 0) {
-    process.stdout.write('G-4 判据：schema 可校验三条样例 —— FAIL\n');
+    process.stdout.write('G-4 判据：schema 可校验登记样例 —— FAIL\n');
     process.exit(1);
   }
-  process.stdout.write('G-4 判据：schema 可校验三条样例（valid / degraded / invalid 各一）—— PASS\n');
+  process.stdout.write('G-4 判据：schema 可校验登记样例（valid / degraded / invalid 各型）—— PASS\n');
 }
 
 main();
