@@ -58,11 +58,16 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
-      # B33-I02 / G-4 门：BD36 命令信封 v1 的 JSON Schema 必须能校验三条样例
-      # （valid / degraded / invalid 各一），实际结果与期望不符即失败。
+      # B33-I02 / G-4 门：BD36 命令信封 v1 的 JSON Schema 必须能校验六条样例
+      # （valid / degraded / invalid 各型），实际结果与期望不符即失败。
       # 零三方依赖脚本；不装 pnpm、不构建镜像、不登录 ACR、不 push registry。
       - name: Command envelope v1 schema gate（G-4）
         run: node scripts/ci/validate-command-envelope.mjs
+
+      # B33-L01：v2 命令信封 schema 双版本校验（samples-v2/ 独立目录），
+      # 与 v1 步骤并存、互不替换；样例未登记或结果与期望不符即失败。
+      - name: Command envelope v2 schema gate（samples-v2）
+        run: node scripts/ci/validate-command-envelope.mjs --schema docs/design/schemas/b33-command-envelope.v2.json --samples docs/design/schemas/samples-v2
 
   lint:
     name: lint

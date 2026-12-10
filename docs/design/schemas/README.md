@@ -1,24 +1,33 @@
-# B33 命令信封 v1（BD36 双层信封）——schema 与样例
+# B33 命令信封 schema（v1 生效 / v2 转正）与样例
 
-本目录是 **G-4 门**的交付物：BD36 双层信封的冻结定义、三条样例与一个零依赖校验器。
+本目录是 **G-4 门**的交付物：BD36 双层信封的冻结定义、v1 六条 / v2 三条样例与一个零依赖校验器。
 
-> **v2 草案不在此生效**：`b33-command-envelope.v2.draft.json` 是《B33-总线契约-v2》§三 的机器可读草案（契约已批准 2026-12-10；schema 启用按 `docs/reviews/总线契约-落地改动单.md` L01 执行），样例在 `samples-v2/`。**刻意不放进 `samples/`**——校验器对 `samples/` 下未登记文件直接判 FAIL，放进去会当场把 CI 打红。v1 仍是唯一生效 schema；启用 v2 需同步改 `scripts/ci/validate-command-envelope.mjs`、`.github/workflows/ci.yml:65` 与运行时校验器（清单见 v2 §三（四））。
+> **v2 已转正（L01，2026-12-10）**：`b33-command-envelope.v2.json` 是《B33-总线契约-v2》§三 的机器可读 schema，样例在 `samples-v2/`。**刻意不放进 `samples/`**——校验器对 `samples/` 下未登记文件直接判 FAIL，放进去会当场把 CI 打红。运行时校验器仍读 v1；v2 切换归 L02（门面 platform-core）/ L03（消费 agentd）。
 
 | 文件 | 作用 |
 |---|---|
 | `b33-command-envelope.v1.json` | 信封 v1 JSON Schema（draft-07），外层命令信封 + 内层 `payload.dsh` |
+| `b33-command-envelope.v2.json` | 信封 v2 JSON Schema（draft-07）：必填收紧、`schemaVersion="2.0"`；含反向交互信封 `definitions` |
 | `samples/envelope-valid.json` | 合法：外层齐全且带 `payload.dsh`（可 seam 回放） |
 | `samples/envelope-degraded.json` | 合法但缺 `payload.dsh`：按 BD36 **显式降级**为「不可 seam 回放」 |
 | `samples/envelope-invalid.json` | 应拒：`verb` 不在闭集、缺 `issuedAt`、顶层多字段、`payload.dsh.seq` 为负、`type` 与 `verb` 不一致 |
 | `samples/command-turn.json` / `command-close.json` / `command-resume.json` | B33-I05 命令 verb 样例（turn / close / resume）：合法且带 `payload.dsh`；`cancel` 样例留待 I06 按需要补 |
+| `samples-v2/v2-command-turn.json` / `v2-command-cancel.json` | v2 命令样例（turn / cancel）：合法、未带 `payload.dsh`，按 BD36 二分规则判 `degraded` |
+| `samples-v2/v2-interaction-request.json` | 反向请求信封（`definitions.interactionRequest`，`type=interaction.request`）：不属命令信封，`issues=0` 即 `valid` |
 
-## 一条命令跑完三条样例
+## 两条命令跑完 v1 / v2 样例
 
 ```bash
+# v1（默认 schema 与 samples/）
 node scripts/ci/validate-command-envelope.mjs
+
+# v2（samples-v2/ 独立目录）
+node scripts/ci/validate-command-envelope.mjs \
+  --schema docs/design/schemas/b33-command-envelope.v2.json \
+  --samples docs/design/schemas/samples-v2
 ```
 
-输出形如：
+v1 输出形如：
 
 ```
 PASS  envelope-degraded.json     expected=degraded got=degraded  issues=0
@@ -30,11 +39,11 @@ PASS  envelope-invalid.json      expected=invalid got=invalid  issues=5
         - /type: 应与 verb 一致，期望 command.delete，实际 command.turn
 PASS  envelope-valid.json        expected=valid got=valid  issues=0
 
-3/3 样例符合预期
-G-4 判据：schema 可校验三条样例（valid / degraded / invalid 各一）—— PASS
+6/6 样例符合预期
+G-4 判据：schema 可校验登记样例（valid / degraded / invalid 各型）—— PASS
 ```
 
-CI 里由 `ci.yml` 的 `envelope-schema` job 跑同一条命令；结果与期望不符即 job 失败。
+CI 里由 `ci.yml` 的 `envelope-schema` job 跑同两条命令（v1 步骤保留，v2 步骤追加，互不替换）；结果与期望不符即 job 失败。
 
 ## 外层字段（冻结）
 

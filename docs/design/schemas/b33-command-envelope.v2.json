@@ -1,8 +1,8 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://dsh.local/schemas/b33-command-envelope.v2.draft.json",
-  "title": "B33 命令信封 v2（草案，未启用）",
-  "description": "《B33-总线契约-v2》§三 的机器可读草案。状态：DRAFT——未接入 CI、未接入运行时校验器，现有 v1（b33-command-envelope.v1.json）仍是唯一生效 schema。相对 v1 的变化：① schemaVersion 由 1.0 升 2.0；② domain / type / deadlineMs / caller / payload 由可选升为必填；③ sessionId 字符集收紧到命令主题可单段切分的取值；④ 收编 producer（v1 已有）。冻结规则：顶层 additionalProperties=false，新增字段只能进 payload；破坏性变更必须升 schemaVersion 并按 R5 报批。启用时需同步改：scripts/ci/validate-command-envelope.mjs、.github/workflows/ci.yml:65、packages/platform-core/src/commands/schema-validator.ts。",
+  "$id": "https://dsh.local/schemas/b33-command-envelope.v2.json",
+  "title": "B33 命令信封 v2",
+  "description": "《B33-总线契约-v2》§三 的机器可读 schema（2026-12-10 转正，L01）。状态：v2 已接入 CI 双版本校验（envelope-schema job 两条命令分别跑 v1 / v2 样例）；运行时校验器仍读 v1，切换归 L02（门面 platform-core）/ L03（消费 agentd）。兼容窗口内读侧仍接受 1.0 消息（按 v2 必填项补全后执行），窗口关闭后 1.0 判非法。相对 v1 的变化：① schemaVersion 由 1.0 升 2.0；② domain / type / deadlineMs / caller / payload 由可选升为必填；③ sessionId 字符集收紧到命令主题可单段切分的取值；④ 收编 producer（v1 已有）。冻结规则：顶层 additionalProperties=false，新增字段只能进 payload；破坏性变更必须升 schemaVersion 并按 R5 报批。",
   "type": "object",
   "required": [
     "commandId",
