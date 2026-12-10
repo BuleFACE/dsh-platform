@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-11T05:42+08:00",
+  "updated_at": "2026-12-11T05:55+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "5ebffea8",
+  "base_sha_now": "5c3a9595",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -910,8 +910,8 @@
     },
     "wave_close_gate": "已通过（2026-12-10 21:58）：L01–L07 全合入，test 镜像 b30-9b1c127（run 48560411996）按消费者先行部署（agentd→engine-bridge→platform-core），真机三条全过：V2_CHAIN_OK（四段主题 seq=27 实证 + lastSequence=6 + accepted 视图 200）/ V1_COMPAT_OK（三段旧主题 v1 信封 succeeded，defaultOrgId 兜底）/ ORG_REJECT_OK（跨组织 failed ORG_MISMATCH + 桥 403）；另 DLQ_PRODUCER_OK。I12/I13 前置门开启。证据：docs/reviews/B33-波次收口-回执.md",
     "convergence": {
-      "source": "docs/reviews/B33-命令面收敛-回执.md（F1–F6；用户 2026-12-10 评审结论派单，不占 issue 编号）",
-      "note": "命令面收敛波：四项改码（F1 组织名入口校验 / F2 空闲取消终态 cancelled / F3 死信保留原始编号 / F4 续聊预设接 agentPreset，含 r2 收口）+ 两项工程（F5 白名单真生效 / F6 回滚件更正）。纪律：一子智能体一 issue、≤0.5 人日、文件所有权互斥、PR 阶段零构建、台账回执随 PR 入仓、docs/design/** 零改动。契约依据：v2 §十三 C2/C4/C5/C6。",
+      "source": "docs/reviews/B33-命令面收敛-回执.md（F1–F7；F1–F6 为用户 2026-12-10 评审结论派单，F7 经 2026-12-11 批准，不占 issue 编号）",
+      "note": "命令面收敛波：四项改码（F1 组织名入口校验 / F2 空闲取消终态 cancelled / F3 死信保留原始编号 / F4 续聊预设接 agentPreset，含 r2 收口）+ 两项工程（F5 白名单真生效 / F6 回滚件更正）+ F7 legacy 交回点上移（鉴权后、orgId/名单前，契约 §十三 C8）。纪律：一子智能体一 issue、≤0.5 人日、文件所有权互斥、PR 阶段零构建、台账回执随 PR 入仓、docs/design/** 零改动。契约依据：v2 §十三 C2/C4/C5/C6/C8。",
       "orders": {
         "F1": {
           "title": "门面组织名入口校验（C6）",
@@ -968,6 +968,14 @@
           "merge_sha": null,
           "receipt": "docs/reviews/B33-F6-回执.md",
           "note": "更正 B33-波次收口-回执 §二/§七；本地三 tag 已被回收、拉回后又被 kubelet GC；回滚=从 ACR 现拉，断网不可回滚"
+        },
+        "F7": {
+          "title": "legacy 交回点上移（鉴权后、orgId 校验与名单前，契约 §十三 C8）",
+          "status": "verify",
+          "pr": null,
+          "merge_sha": null,
+          "receipt": "docs/reviews/B33-F7-回执.md",
+          "note": "F5 收紧后 on+非空名单会把未命中名单的 legacy sid 先 404、走不到既有交回（在架回归）；legacy 交回上移到鉴权之后、orgId 校验与 busActive 之前，legacy sid 只受鉴权约束、不受 flag/名单约束；F1 条件里 legacy 跳过分支已成死条件，一并简化；正反守门四条单测（legacy 在名单外仍交回；非 legacy 名单外仍 404、非法 orgId 仍 400）。真机未复验，状态=verify。"
         }
       },
       "real_machine_gate": "已通过（2026-12-10）：test 镜像 b30-99a4931（run 48587537986）与 b30-3426ae5（run 48596851612）按消费者先行 agentd→engine-bridge→platform-core 部署，真机五条全过：① 大写/带点组织名 400 且命令流增量仅控制组 1 条；② 空闲取消 cancelled（NO_ACTIVE_RUN）；③ 死信头 Nats-Dlq-Origin-Sequence=39/Subject/Msg-Id 齐备且四旧头保留；④ resume 预设送达桥（桥日志按会话绑定 preset=headless）且未知预设 failed/UNKNOWN_PRESET；⑤ on+org-dsh-test:* 下 org-other-1 → 404 COMMAND_BUS_DISABLED、消息增量 0。证据：docs/reviews/B33-命令面收敛-回执.md §四",

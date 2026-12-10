@@ -7,6 +7,8 @@
  * - 查询：只读 `dsh_command_state` 假存储，accepted/running/终态视图可读；未命中 404；off 404；
  * - 对外视图不透出 `retryable`（KV 记录仍保留）；orgId 头/体冲突以头为准并记审计；
  * - 非法 body / 非法参数 400；发布 / 读库失败 503；legacy 路径一律 `handled:false`。
+ * - B33-F7：legacy 交回点上移到鉴权之后、orgId 校验与 flag/名单之前（契约 §十三 C8）；
+ *   正反守门四条：legacy 在名单外仍交回，非 legacy 在名单外仍 404、非法 orgId 仍 400。
  */
 
 import { describe, expect, it } from 'vitest';
@@ -392,6 +394,63 @@ describe('B33-F1 门面 orgId 入口校验', () => {
       }),
     );
     expect(result.handled).toBe(false);
+    expect(harness.publisher.calls).toHaveLength(0);
+  });
+});
+
+describe('B33-F7 legacy 交回上移（鉴权之后、orgId 校验与 flag/名单之前；契约 §十三 C8）', () => {
+  it('正①：on + 非空名单 + legacy sid（s-1.2）+ 无 x-org-id → handled:false，不发布、不入台账', async () => {
+    const harness = makeHarness({ flag: 'on', whitelist: 'org-dsh-test:*' });
+    const result = await run(harness, req({ path: '/v1/sessions/s-1.2/turns' }));
+    expect(result.handled).toBe(false);
+    expect(harness.publisher.calls).toHaveLength(0);
+    expect(harness.markPublishedCalls).toHaveLength(0);
+  });
+
+  it('正②：on + 非空名单 + legacy sid（s-1:2）+ 名单外 orgId（org-other-1）→ handled:false，不发布', async () => {
+    const harness = makeHarness({ flag: 'on', whitelist: 'org-dsh-test:*' });
+    const result = await run(
+      harness,
+      req({
+        headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': 'org-other-1' },
+        path: '/v1/sessions/s-1:2/turns',
+      }),
+    );
+    expect(result.handled).toBe(false);
+    expect(harness.publisher.calls).toHaveLength(0);
+    expect(harness.markPublishedCalls).toHaveLength(0);
+  });
+
+  it('反守门①：on + 非空名单 + 非 legacy sid（s-9）+ 名单外 orgId（org-other-1）→ 仍 404 COMMAND_BUS_DISABLED（F5 不退化）', async () => {
+    const harness = makeHarness({ flag: 'on', whitelist: 'org-dsh-test:*' });
+    const result = await run(
+      harness,
+      req({
+        headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': 'org-other-1' },
+        path: '/v1/sessions/s-9/turns',
+      }),
+    );
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(404);
+    expect(result.body.error.code).toBe('COMMAND_BUS_DISABLED');
+    expect(harness.publisher.calls).toHaveLength(0);
+  });
+
+  it('反守门②：on + 空名单 + 非 legacy sid（s-9）+ 非法 orgId（Org.DSH）→ 仍 400 INVALID_ARGUMENT（F1 不退化）', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(
+      harness,
+      req({
+        headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': 'Org.DSH' },
+        path: '/v1/sessions/s-9/turns',
+      }),
+    );
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(400);
+    expect(result.body.error.code).toBe('INVALID_ARGUMENT');
+    expect(result.body.error.details.field).toBe('orgId');
     expect(harness.publisher.calls).toHaveLength(0);
   });
 });
