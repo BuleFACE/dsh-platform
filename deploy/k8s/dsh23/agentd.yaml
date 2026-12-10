@@ -1,0 +1,46 @@
+# B33-I11-r2 · agentd 命令消费者（DSH_COMMANDS 出站消费者；1 副本；无 Service）。
+#
+# 拓扑口径：
+# - 只出站：从 DSH_COMMANDS 流拉命令 → 调 engine-bridge 内部端点 → 结果写 dsh_command_state KV、
+#   只读 dsh_session_headers KV 回填 lastSequence；不暴露任何入站端口，因此**不配 Service**。
+# - 镜像：测试口径 `agentd-test:b30-<sha7>`；tag 中 `<sha7>` 由批次头手动 dispatch `build.yml`
+#   矩阵构建时按 `GITHUB_SHA` 前 7 位渲染（本单 PR 阶段不构建镜像、不 dispatch workflow；
+#   agentd 的矩阵条目与本清单一并在批次头流水线接线）。
+# - 令牌：`AGENTD_INTERNAL_TOKEN` 复用既有 Secret `dsh-tokens` 的 `INTERNAL_TOKEN`（legacy 内部端点
+#   `X-Internal-Token` 鉴权，与 engine-bridge / platform-core 同一取值）；不在清单写明文。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentd
+  namespace: dsh23
+  labels:
+    app: agentd
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agentd
+  template:
+    metadata:
+      labels:
+        app: agentd
+    spec:
+      containers:
+        - name: agentd
+          # 测试镜像占位：批次头 dispatch 构建后 tag 渲染为 b30-<commit 前 7 位>。
+          image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/agentd-test:b30-<sha7>
+          imagePullPolicy: Always
+          env:
+            - { name: NATS_URL, value: "nats://nats:4222" }
+            - { name: AGENTD_MAX_INFLIGHT, value: "4" }
+            - { name: AGENTD_STREAM, value: "DSH_COMMANDS" }
+            - { name: AGENTD_DURABLE, value: "agentd-worker" }
+            - { name: AGENTD_STATE_KV, value: "dsh_command_state" }
+            - { name: AGENTD_SESSION_HEADERS_KV, value: "dsh_session_headers" }
+            - { name: AGENTD_ENGINE_BASEURL, value: "http://engine-bridge:8100" }
+            - name: AGENTD_INTERNAL_TOKEN
+              valueFrom: { secretKeyRef: { name: dsh-tokens, key: INTERNAL_TOKEN } }
+            - { name: AGENTD_ENGINE_TIMEOUT_MS, value: "120000" }
+          resources: {}
+          # 出站消费者无 HTTP 健康端点；优雅停机由 SIGTERM → drain 在途命令（worker.stop）完成。
+          terminationGracePeriodSeconds: 30

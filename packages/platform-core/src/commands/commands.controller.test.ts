@@ -17,6 +17,7 @@ import {
   type CommandsOrgIdConflictAudit,
 } from './commands.controller.js';
 import { parseCommandBusConfig, type CommandBusConfig } from './config.js';
+import { generateUlid } from '@dsh/shared';
 import type { PrincipalTokenProvider } from './principal.js';
 import type { CommandPublisher, CommandStateRecord, CommandStateStore } from './store.js';
 
@@ -105,7 +106,7 @@ function req(over: Partial<CommandsHttpRequest>): CommandsHttpRequest {
     method: 'POST',
     path: '/v1/sessions/s-1/turns',
     headers: { authorization: `Bearer ${API_KEY}` },
-    body: JSON.stringify({ input: '你好' }),
+    body: JSON.stringify({ kind: 'turn', input: '你好' }),
     ...over,
   };
 }
@@ -146,7 +147,7 @@ describe('POST /v1/sessions/:sid/turns（flag on）', () => {
       req({
         path: '/v1/sessions/s-1/turns',
         headers: { authorization: `Bearer ${API_KEY}`, 'x-request-id': 'trace-9' },
-        body: JSON.stringify({ input: '接着说', presetId: 'dsh-default' }),
+        body: JSON.stringify({ kind: 'turn', input: '接着说', presetId: 'dsh-default' }),
       }),
     );
     const envelope = harness.publisher.calls[0]!.envelope as Record<string, unknown>;
@@ -191,9 +192,42 @@ describe('POST /v1/sessions/:sid/turns（flag on）', () => {
     expect(badSid.handled).toBe(true);
     if (badSid.handled) expect(badSid.status).toBe(400);
 
-    const badDeadline = await run(harness, req({ body: JSON.stringify({ deadlineMs: -5 }) }));
+    const badDeadline = await run(harness, req({ body: JSON.stringify({ kind: 'turn', deadlineMs: -5 }) }));
     expect(badDeadline.handled).toBe(true);
     if (badDeadline.handled) expect(badDeadline.status).toBe(400);
+  });
+
+  it('body 缺 kind → 400 INVALID_ARGUMENT，不发布', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(harness, req({ body: JSON.stringify({ input: '你好' }) }));
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(400);
+    expect(result.body.error.code).toBe('INVALID_ARGUMENT');
+    expect(result.body.error.details.field).toBe('kind');
+    expect(harness.publisher.calls).toHaveLength(0);
+  });
+
+  it('kind 不在闭集（turn/close/cancel）→ 400 INVALID_ARGUMENT，不发布', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(harness, req({ body: JSON.stringify({ kind: 'bogus', input: '你好' }) }));
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(400);
+    expect(result.body.error.code).toBe('INVALID_ARGUMENT');
+    expect(harness.publisher.calls).toHaveLength(0);
+  });
+
+  it('kind=close/cancel 入口尚未开放 → 400 VERB_NOT_OPEN，不发布', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    for (const kind of ['close', 'cancel'] as const) {
+      const result = await run(harness, req({ body: JSON.stringify({ kind, input: '你好' }) }));
+      expect(result.handled).toBe(true);
+      if (!result.handled) continue;
+      expect(result.status).toBe(400);
+      expect(result.body.error.details.code).toBe('VERB_NOT_OPEN');
+    }
+    expect(harness.publisher.calls).toHaveLength(0);
   });
 });
 
@@ -235,7 +269,7 @@ describe('POST /v1/sessions/:sid/turns（flag off 灰度）', () => {
     const harness = makeHarness({ flag: 'off', whitelist: 'org-b:s-2' });
     const result = await run(
       harness,
-      req({ path: '/v1/sessions/s-2/turns', body: JSON.stringify({ orgId: 'org-b', input: 'hi' }) }),
+      req({ path: '/v1/sessions/s-2/turns', body: JSON.stringify({ kind: 'turn', orgId: 'org-b', input: 'hi' }) }),
     );
     expect(result.handled).toBe(true);
     if (result.handled) expect(result.status).toBe(202);
@@ -260,7 +294,7 @@ describe('POST /v1/sessions/:sid/turns（flag off 灰度）', () => {
       req({
         path: '/v1/sessions/s-1/turns',
         headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': 'org-a' },
-        body: JSON.stringify({ orgId: 'org-b', input: 'hi' }),
+        body: JSON.stringify({ kind: 'turn', orgId: 'org-b', input: 'hi' }),
       }),
     );
     expect(result.handled).toBe(true);
@@ -300,9 +334,21 @@ describe('GET /v1/commands/:id', () => {
     expect(harness.store.records.get(FIXED_ID)?.retryable).toBe(true);
   });
 
-  it('KV 未命中 → 404 COMMAND_NOT_FOUND（不读会话台账）', async () => {
+  it('commandId 非法（非 26 位 ULID）→ 400 INVALID_ARGUMENT，不查库', async () => {
     const harness = makeHarness({ flag: 'on' });
-    const result = await run(harness, { method: 'GET', path: '/v1/commands/nope', headers: { authorization: `Bearer ${API_KEY}` } });
+    const result = await run(harness, { method: 'GET', path: '/v1/commands/not-a-ulid', headers: { authorization: `Bearer ${API_KEY}` } });
+    expect(result.handled).toBe(true);
+    if (!result.handled) return;
+    expect(result.status).toBe(400);
+    expect(result.body.error.code).toBe('INVALID_ARGUMENT');
+    expect(harness.store.records.size).toBe(0);
+  });
+
+  it('合法 ULID 但 KV 未命中 → 404 COMMAND_NOT_FOUND（不读会话台账）', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const missing = generateUlid(Date.parse('2026-01-01T00:00:00.000Z'));
+    expect(missing).toHaveLength(26);
+    const result = await run(harness, { method: 'GET', path: `/v1/commands/${missing}`, headers: { authorization: `Bearer ${API_KEY}` } });
     expect(result.handled).toBe(true);
     if (!result.handled) return;
     expect(result.status).toBe(404);

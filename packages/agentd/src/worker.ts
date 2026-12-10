@@ -32,6 +32,11 @@ import {
   NatsCommandStateStore,
   type CommandStateStore,
 } from './idempotency.js';
+import {
+  DEFAULT_SESSION_HEADERS_KV_NAME,
+  NatsSessionHeaderStore,
+  type SessionHeaderQuery,
+} from './bridge/session-header-store.js';
 import type { CommandEnvelope, CommandOutcome, IdempotencyHook, WorkerConfig } from './types.js';
 
 /** 命令流默认名（worker 不建流，仅消费）。 */
@@ -70,6 +75,8 @@ export interface AgentdWorkerOptions {
   idempotency?: IdempotencyHook;
   /** 测试注入状态存储；生产由 worker 按连接打开 `dsh_command_state` 桶。 */
   stateStore?: CommandStateStore;
+  /** 测试注入会话头部只读端口；生产由 worker 按连接打开 `dsh_session_headers` 桶。 */
+  headerStore?: SessionHeaderQuery;
 }
 
 /**
@@ -85,6 +92,8 @@ export class AgentdWorker {
   private readonly chains = new SessionChains();
   private idempotency: IdempotencyHook | null = null;
   private readonly injectedStore: CommandStateStore | null;
+  private headerStore: SessionHeaderQuery | null = null;
+  private readonly injectedHeaderStore: SessionHeaderQuery | null;
   private nc: NatsConnection | null = null;
   private consumer: Consumer | null = null;
   private stopping = false;
@@ -102,11 +111,13 @@ export class AgentdWorker {
       maxInflight,
       ackWaitMs: config.ackWaitBufferMs ?? DEFAULT_ACK_WAIT_MS,
       stateKvName: config.stateKvName ?? DEFAULT_STATE_KV_NAME,
+      headerKvName: config.headerKvName ?? DEFAULT_SESSION_HEADERS_KV_NAME,
       stateStorage: config.stateStorage ?? StorageType.File,
       handler: config.handler,
     };
     this.idempotency = options.idempotency ?? null;
     this.injectedStore = options.stateStore ?? null;
+    this.injectedHeaderStore = options.headerStore ?? null;
   }
 
   get activeCount(): number {
@@ -119,6 +130,12 @@ export class AgentdWorker {
 
   get isStopping(): boolean {
     return this.stopping;
+  }
+
+  /** 会话头部只读端口（处理器回填 `lastSequence` 用；`start()` 后可取）。 */
+  getHeaderStore(): SessionHeaderQuery {
+    if (this.headerStore === null) throw new Error('会话头部桶尚未初始化');
+    return this.headerStore;
   }
 
   /** 建连、确保持久消费者、后台启动消费循环。 */
@@ -140,6 +157,11 @@ export class AgentdWorker {
           this.config.stateStorage,
         ));
       this.idempotency = new IdempotencyService(store);
+    }
+    if (this.headerStore === null) {
+      this.headerStore =
+        this.injectedHeaderStore ??
+        (await NatsSessionHeaderStore.open(this.requireConnection().jetstream(), this.config.headerKvName));
     }
     this.consumer = await this.ensureConsumer();
     this.loopDone = this.loop();

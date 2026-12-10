@@ -164,7 +164,7 @@ describe('CommandsRuntime：装配形状', () => {
     );
     await runtime.start();
     const res = fakeResponse();
-    const req = fakeRequest('/v1/sessions/s-1/turns', 'POST', '{}');
+    const req = fakeRequest('/v1/sessions/s-1/turns', 'POST', JSON.stringify({ kind: 'turn', input: 'x' }));
     req.headers = { authorization: 'Bearer k' };
     new CommandsHttpMiddleware(runtime).use(req, res, () => undefined);
     await settle();

@@ -18,6 +18,8 @@
 import { Buffer } from 'node:buffer';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+import { isUlid } from '@dsh/shared';
+
 import { busActive, type CommandBusConfig } from './config.js';
 import {
   buildTurnEnvelope,
@@ -40,7 +42,19 @@ export const COMMANDS_TURNS_PATH_RE = /^\/v1\/sessions\/([^/]+)\/turns$/;
 export const COMMANDS_QUERY_PATH_RE = /^\/v1\/commands\/([^/]+)$/;
 
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
-const COMMAND_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+
+/**
+ * turns body `kind` 闭集 → 信封 `verb` 一一对应（契约 §7.1）：
+ * `turn→turn`、`close→close`、`cancel→cancel`；`resume` 不走本端点（既有 `/v1/sessions/{id}/resume` 链路）。
+ * 本批门面只装配 `turn`；`close` / `cancel` 命令入口留 TODO（后续批次），收到即 400，不发布。
+ */
+const COMMAND_KIND_VERB = {
+  turn: 'turn',
+  close: 'close',
+  cancel: 'cancel',
+} as const;
+
+type CommandKind = keyof typeof COMMAND_KIND_VERB;
 
 /** 一条信封 / 命令体几百字节，16KB 已宽松。 */
 export const COMMANDS_MAX_BODY_BYTES = 16 * 1024;
@@ -185,6 +199,31 @@ export class CommandsController {
       return { handled: true, response: commandsError(400, 'INVALID_ARGUMENT', 'body 必须是对象', { field: 'body' }) };
     }
 
+    // 门面前置校验：body `kind` 必填且落在闭集（turn/close/cancel）；缺 / 非法 / 未开放 verb 一律 400，不得发布。
+    const rawKind = bodyRecord.kind;
+    if (typeof rawKind !== 'string' || rawKind === '') {
+      return {
+        handled: true,
+        response: commandsError(400, 'INVALID_ARGUMENT', 'body 缺少 kind 字段', { field: 'kind' }),
+      };
+    }
+    const kind = rawKind as CommandKind;
+    if (!(kind in COMMAND_KIND_VERB)) {
+      return {
+        handled: true,
+        response: commandsError(400, 'INVALID_ARGUMENT', `kind 不在闭集: ${rawKind}`, { field: 'kind', allowed: Object.keys(COMMAND_KIND_VERB) }),
+      };
+    }
+    if (kind !== 'turn') {
+      return {
+        handled: true,
+        response: commandsError(400, 'INVALID_ARGUMENT', `${kind} 命令入口尚未开放（留后续批次）`, {
+          field: 'kind',
+          code: 'VERB_NOT_OPEN',
+        }),
+      };
+    }
+
     const input = asString(bodyRecord.input);
     const presetId = asString(bodyRecord.presetId);
     const traceId =
@@ -259,10 +298,11 @@ export class CommandsController {
       };
     }
 
-    if (!COMMAND_ID_PATTERN.test(commandId)) {
+    // commandId 为 ULID（26 位 Crockford Base32）；非法形态 400，合法但未命中再走 404。
+    if (!isUlid(commandId)) {
       return {
         handled: true,
-        response: commandsError(400, 'INVALID_ARGUMENT', 'commandId 非法', { field: 'commandId' }),
+        response: commandsError(400, 'INVALID_ARGUMENT', 'commandId 非法（须为 26 位 ULID）', { field: 'commandId' }),
       };
     }
 
