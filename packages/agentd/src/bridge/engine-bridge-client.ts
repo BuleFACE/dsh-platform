@@ -12,7 +12,9 @@
  *   信封 `payload.presetId` 为非空字符串时**原样透传**为桥体 `agentPreset`（契约 C5：
  *   预设只在 resume 生效；映射＝字段透传，不自造 presetId→profile 映射表、不硬编码 profile 名）。
  *   本地先按与桥同源的白名单正则 fail-fast 校验，明显非法 id 不发桥；桥侧解析通道
- *   （direct preset / platform agent）仍由桥负责。桥侧 `parseResumeFlag` 只收布尔或 `"true"/"false"`。
+ *   （direct preset / platform agent）仍由桥负责。桥侧把装载结果回带在 200 响应体，
+ *   未装载成功（`mounted !== true`）由消费侧解析收口为显式失败，不静默降级。
+ *   桥侧 `parseResumeFlag` 只收布尔或 `"true"/"false"`。
  *
  * 组织归属：调用方传入主题 orgId 时透传 `X-Org-Id` 头（桥侧 L07 校验用）；缺省不带头。
  *
@@ -220,6 +222,19 @@ export class EngineBridgeClient {
         signal: controller.signal,
       });
       await this.raiseIfNotOk(response);
+      // 桥把预设装载结果回带在 200 响应体（既有设计，非非 2xx）：本次请求确实带了预设、
+      // 而装载结果未成功（`mounted !== true`）时，按契约 C5 由消费侧显式收口，不静默降级为无预设。
+      if (presetId !== undefined) {
+        const outcome = await this.readPresetOutcome(response);
+        if (outcome !== undefined && outcome.mounted !== true && outcome.status !== 'skipped') {
+          throw new BridgeUpstreamError(
+            400,
+            'UNKNOWN_PRESET',
+            `预设未装载 (${outcome.status ?? '?'}): ${outcome.detail ?? '未提供 detail'}`,
+            false,
+          );
+        }
+      }
       // 续接端点返回 JSON（非 NDJSON）；仅需状态码与错误分类，不解析事件体。
       return { lastEvent: null };
     } catch (error) {
@@ -227,6 +242,31 @@ export class EngineBridgeClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * 解析 resume 200 响应体里桥回带的预设装载结果（`agentPreset` 装载 outcome）。
+   * 响应体拿不到 / 非对象 / 无 `agentPreset` 字段（预设通道 dormant 的现网口径）→ 返回 `undefined`，
+   * 不因此报错；`skipped` 为平台 id（`ps_…`/`agt_…`）在桥侧的有意跳过，非未知预设，交回上层不报错。
+   */
+  private async readPresetOutcome(
+    response: Response,
+  ): Promise<{ mounted: boolean; status?: string; detail?: string } | undefined> {
+    let body: unknown;
+    try {
+      body = await response.json();
+    } catch {
+      return undefined;
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) return undefined;
+    const outcome = (body as Record<string, unknown>).agentPreset;
+    if (outcome === null || typeof outcome !== 'object' || Array.isArray(outcome)) return undefined;
+    const record = outcome as Record<string, unknown>;
+    return {
+      mounted: record.mounted === true,
+      status: typeof record.status === 'string' ? record.status : undefined,
+      detail: typeof record.detail === 'string' ? record.detail : undefined,
+    };
   }
 
   /** 非 2xx 响应按 4xx（不可重试）/ 5xx（可重试）分类；错误码尽量透出桥侧值。 */

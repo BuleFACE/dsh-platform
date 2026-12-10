@@ -418,6 +418,74 @@ describe('createEngineBridgeHandler · B33-F4 续聊预设接桥 agentPreset', (
     expect(outcome.error?.message).toContain('PRESET_NOT_BOUND');
   });
 
+  it('F4-r2：带 presetId + 200 装载结果 mounted:false/failed → failed / UNKNOWN_PRESET，message 带桥 detail', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        {
+          sessionId: 'sid-1',
+          agentPreset: { mounted: false, status: 'failed', presetId: 'nosuch', detail: 'Unknown agent preset: x' },
+        },
+        { status: 200 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'resume', payload: { presetId: 'nosuch' } }));
+    expect(outcome.status).toBe('failed');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.error?.code).toBe('UNKNOWN_PRESET');
+    expect(outcome.error?.message).toContain('Unknown agent preset: x');
+  });
+
+  it('F4-r2：带 presetId + 200 装载结果 mounted:true → succeeded', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { sessionId: 'sid-1', agentPreset: { mounted: true, status: 'mounted', presetId: 'headless' } },
+        { status: 200 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'resume', payload: { presetId: 'headless' } }));
+    expect(outcome.status).toBe('succeeded');
+    expect(outcome.retryable).toBe(false);
+  });
+
+  it('F4-r2：带 presetId + 200 无 agentPreset 字段（dormant 口径）→ succeeded', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json({ sessionId: 'sid-1', resumed: true, eventCount: 2 }, { status: 200 }),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'resume', payload: { presetId: 'headless' } }));
+    expect(outcome.status).toBe('succeeded');
+  });
+
+  it('F4-r2：不带 presetId + 200 带 agentPreset:mounted:false（异常组合）→ 仍 succeeded', async () => {
+    const fetchImpl = vi.fn(async () =>
+      Response.json(
+        { sessionId: 'sid-1', agentPreset: { mounted: false, status: 'failed', detail: 'x' } },
+        { status: 200 },
+      ),
+    );
+    const handler = createEngineBridgeHandler({
+      client: makeClient(fetchImpl),
+      headerQuery: makeHeaderQuery(null),
+    });
+
+    const outcome = await handler(makeEnvelope({ verb: 'resume' }));
+    expect(outcome.status).toBe('succeeded');
+  });
+
   it('C5：turn 信封带 presetId → 桥请求体不出现 agentPreset', async () => {
     const calls: Parameters<typeof fetch>[] = [];
     const fetchImpl = vi.fn(async (url, init) => {

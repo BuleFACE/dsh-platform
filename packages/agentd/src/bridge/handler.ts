@@ -95,11 +95,17 @@ async function callBridge(
  * 不能把 cancel 的所有 4xx 当成功：只有桥明确回 `NO_ACTIVE_RUN` 才是空闲，`SESSION_NOT_FOUND` 等仍是失败；
  * 409 还可能是 `SESSION_BUSY`（turn 忙锁），同样不属空闲取消。
  *
- * B33-F4 预设错误：桥回 `INVALID_PRESET_ID` / `PRESET_NOT_FOUND` / `PRESET_NOT_BOUND`（续聊预设
- * 非法或未知）→ 归一 `UNKNOWN_PRESET`，不可重试；契约 C5 要求未知预设显式报错，不得静默降级为
- * 默认预设。原桥码与桥侧 message 保留在 `error.message` 中排障，不丢信息。
+ * B33-F4 预设错误：桥回 `INVALID_PRESET_ID` / `PRESET_NOT_FOUND` / `PRESET_NOT_BOUND`，或消费侧
+ * 解析 200 装载结果得到 `UNKNOWN_PRESET`（预设未装载成功）→ 归一 `UNKNOWN_PRESET`，不可重试；
+ * 契约 C5 要求未知预设显式报错，不得静默降级为默认预设。原桥码与桥侧 message 保留在
+ * `error.message` 中排障，不丢信息。
  */
-const PRESET_ERROR_CODES = new Set(['INVALID_PRESET_ID', 'PRESET_NOT_FOUND', 'PRESET_NOT_BOUND']);
+const PRESET_ERROR_CODES = new Set([
+  'INVALID_PRESET_ID',
+  'PRESET_NOT_FOUND',
+  'PRESET_NOT_BOUND',
+  'UNKNOWN_PRESET',
+]);
 
 function bridgeErrorOutcome(
   envelope: CommandEnvelope,
