@@ -2,7 +2,7 @@
  * B33-C10 单测：命令发布适配器（JetStreamCommandPublisher）在途 TTL header 断言。
  *
  * 判据（契约 §2.3 / C10）：
- * - 每条命令 publish 必须带 `Nats-TTL=300s`（常量出，不散落字面量）；
+ * - 每条命令 publish 必须带 `Nats-TTL=480s`（常量出，不散落字面量）；
  * - Msg-Id 仍 = commandId；header 由 nats.js MsgHdrs 方式携带；
  * - 门面不在此判断服务端是否支持 per-msg TTL（不做静默降级）。
  */
@@ -44,7 +44,7 @@ function fakeJs(captured: CapturedPublish[], kvEntry: Record<string, unknown> | 
 }
 
 describe('JetStreamCommandPublisher · C10 在途 TTL header', () => {
-  it('publish 携带 Nats-TTL=300s，Msg-Id=commandId，主题为四段 dsh.cmd.<orgId>.<sid>.turn', async () => {
+  it('publish 携带 Nats-TTL=480s，Msg-Id=commandId，主题为四段 dsh.cmd.<orgId>.<sid>.turn', async () => {
     const captured: CapturedPublish[] = [];
     const publisher = new JetStreamCommandPublisher(fakeJs(captured));
 
@@ -65,12 +65,12 @@ describe('JetStreamCommandPublisher · C10 在途 TTL header', () => {
     expect(headers).toBeDefined();
     expect(headers!.has(COMMAND_MSG_TTL_HEADER)).toBe(true);
     expect(headers!.get(COMMAND_MSG_TTL_HEADER)).toBe(COMMAND_MSG_TTL_VALUE);
-    expect(COMMAND_MSG_TTL_VALUE).toBe('300s');
+    expect(COMMAND_MSG_TTL_VALUE).toBe('480s');
   });
 
   it('TTL 取值来自配置常量，不出现散落字面量以外的第二份', () => {
     expect(COMMAND_MSG_TTL_HEADER).toBe('Nats-TTL');
-    expect(COMMAND_MSG_TTL_VALUE).toBe('300s');
+    expect(COMMAND_MSG_TTL_VALUE).toBe('480s');
   });
 });
 

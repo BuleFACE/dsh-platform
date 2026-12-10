@@ -118,7 +118,7 @@ export interface PublishedCommandRegistry {
   isPublished(commandId: string): boolean;
 }
 
-/** 在途窗口与命令 TTL 对齐（config `COMMAND_MSG_TTL_VALUE=300s`）；过期条目惰性清理。 */
+/** 在途窗口与命令 TTL 对齐（config `COMMAND_MSG_TTL_VALUE=480s`）；过期条目惰性清理。 */
 const PUBLISHED_TTL_MS = Number.parseInt(COMMAND_MSG_TTL_VALUE, 10) * 1000;
 
 /** 进程内内存台账实现（测试可注入替身；生产由控制器缺省装配）。 */
@@ -220,7 +220,7 @@ export class NatsCommandStateStore implements CommandStateStore {
 /**
  * JetStream publish 适配（Msg-Id = commandId，服务端按 duplicate_window 去重）。
  *
- * C10：每条命令带在途 TTL header `Nats-TTL=300s`（常量出，不散落字面量）；
+ * C10：每条命令带在途 TTL header `Nats-TTL=480s`（常量出，不散落字面量）；
  * 服务端不支持 per-msg TTL 时由发布报错暴露，**不做静默降级**——门面不在此判断能力位。
  */
 export class JetStreamCommandPublisher implements CommandPublisher {
