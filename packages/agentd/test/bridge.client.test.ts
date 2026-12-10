@@ -29,7 +29,7 @@ function makeClient(fetchImpl: typeof fetch): EngineBridgeClient {
 }
 
 describe('EngineBridgeClient.turn', () => {
-  it('POST 到 internal turns 端点，透传 payload，带 X-Internal-Token，不发 Bearer', async () => {
+  it('POST 到 /v1 turns 端点，透传 payload，带 X-Internal-Token，不发 Bearer', async () => {
     const calls: Parameters<typeof fetch>[] = [];
     const fetchImpl = vi.fn(async (url, init) => {
       calls.push([url, init]);
@@ -45,7 +45,7 @@ describe('EngineBridgeClient.turn', () => {
 
     expect(calls).toHaveLength(1);
     const [url, init] = calls[0];
-    expect(String(url)).toBe('http://engine-bridge:8100/internal/sessions/sid-1/turns');
+    expect(String(url)).toBe('http://engine-bridge:8100/v1/sessions/sid-1/turns');
     expect(init?.method).toBe('POST');
     expect(init?.headers).toMatchObject({ 'x-internal-token': TOKEN });
     // 鉴权头是 X-Internal-Token，不是 Authorization: Bearer。
@@ -101,7 +101,7 @@ describe('EngineBridgeClient.turn', () => {
 });
 
 describe('EngineBridgeClient.close', () => {
-  it('DELETE 到 internal session 端点，reason 有则带上 query', async () => {
+  it('DELETE 到 /v1 session 端点，reason 有则带上 query', async () => {
     const calls: Parameters<typeof fetch>[] = [];
     const fetchImpl = vi.fn(async (url, init) => {
       calls.push([url, init]);
@@ -112,7 +112,7 @@ describe('EngineBridgeClient.close', () => {
 
     expect(calls).toHaveLength(1);
     const [url, init] = calls[0];
-    expect(String(url)).toBe('http://engine-bridge:8100/internal/sessions/sid-6?reason=user%20canceled');
+    expect(String(url)).toBe('http://engine-bridge:8100/v1/sessions/sid-6?reason=user%20canceled');
     expect(init?.method).toBe('DELETE');
     expect((init?.headers as Record<string, string>)['x-internal-token']).toBe(TOKEN);
   });
@@ -125,7 +125,8 @@ describe('EngineBridgeClient.close', () => {
     });
     const client = makeClient(fetchImpl);
     await client.close('sid-7');
-    expect(String(calls[0][0])).toBe('http://engine-bridge:8100/internal/sessions/sid-7');
+    expect(String(calls[0][0])).toBe('http://engine-bridge:8100/v1/sessions/sid-7');
+    expect(calls[0][1]?.method).toBe('DELETE');
   });
 
   it('close 4xx → 不可重试', async () => {
