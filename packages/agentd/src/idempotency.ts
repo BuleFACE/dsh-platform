@@ -80,8 +80,8 @@ function isCasConflict(error: unknown): boolean {
   );
 }
 
-/** 生成 accepted 初始记录（attempt=1，尚未开始 / 尚未结束）。 */
-export function makeAcceptedRecord(envelope: CommandEnvelope): CommandStateRecord {
+/** 生成 accepted 初始记录（attempt=1，尚未开始 / 尚未结束）。`orgId` 取自命令主题，落盘供交叉核对。 */
+export function makeAcceptedRecord(envelope: CommandEnvelope, orgId?: string): CommandStateRecord {
   return {
     status: 'accepted',
     attempt: 1,
@@ -90,6 +90,7 @@ export function makeAcceptedRecord(envelope: CommandEnvelope): CommandStateRecor
     resultRef: { sessionId: envelope.sessionId, lastSequence: null },
     error: null,
     retryable: false,
+    ...(orgId === undefined ? {} : { orgId }),
   };
 }
 
@@ -107,6 +108,7 @@ export function toTerminalRecord(
     lastSequence: null,
   };
   return {
+    ...prev,
     status,
     attempt: prev.attempt,
     startedAt: prev.startedAt ?? now,
@@ -180,7 +182,7 @@ export class IdempotencyService implements IdempotencyHook {
 
   constructor(private readonly store: CommandStateStore) {}
 
-  async preProcess(envelope: CommandEnvelope): Promise<IdempotencyDecision> {
+  async preProcess(envelope: CommandEnvelope, orgId?: string): Promise<IdempotencyDecision> {
     const commandId = envelope.commandId;
     const existing = await this.store.get(commandId);
     if (existing !== null) return this.decideExisting(envelope, existing);
@@ -190,7 +192,7 @@ export class IdempotencyService implements IdempotencyHook {
       return { kind: 'attach', wait: flight.settled, record: flight.record };
     }
 
-    const record = makeAcceptedRecord(envelope);
+    const record = makeAcceptedRecord(envelope, orgId);
     const created = await this.store.create(commandId, record);
     if (!created.created) {
       const rel = await this.store.get(commandId);

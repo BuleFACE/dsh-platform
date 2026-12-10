@@ -24,7 +24,7 @@ import {
   type JsMsg,
   type NatsConnection,
 } from 'nats';
-import { validateEnvelope } from './envelope.js';
+import { parseCommandSubject, validateEnvelope } from './envelope.js';
 import { SessionChains } from './session-chain.js';
 import {
   DEFAULT_STATE_KV_NAME,
@@ -84,10 +84,11 @@ export interface AgentdWorkerOptions {
  * 测试可注入本地 nats-server 地址（`natsUrl`），不连测试机、不建现场流。
  */
 export class AgentdWorker {
-  private readonly config: Required<Omit<WorkerConfig, 'streamName' | 'durableName' | 'ackWaitBufferMs'>> & {
+  private readonly config: Required<Omit<WorkerConfig, 'streamName' | 'durableName' | 'ackWaitBufferMs' | 'defaultOrgId'>> & {
     streamName: string;
     durableName: string;
     ackWaitMs: number;
+    defaultOrgId?: string;
   };
   private readonly chains = new SessionChains();
   private idempotency: IdempotencyHook | null = null;
@@ -113,6 +114,7 @@ export class AgentdWorker {
       stateKvName: config.stateKvName ?? DEFAULT_STATE_KV_NAME,
       headerKvName: config.headerKvName ?? DEFAULT_SESSION_HEADERS_KV_NAME,
       stateStorage: config.stateStorage ?? StorageType.File,
+      defaultOrgId: config.defaultOrgId,
       handler: config.handler,
     };
     this.idempotency = options.idempotency ?? null;
@@ -241,24 +243,29 @@ export class AgentdWorker {
 
   private dispatch(msg: JsMsg): void {
     const raw = msg.string();
+    const subject = parseCommandSubject(msg.subject, this.config.defaultOrgId);
+    if (subject === null) {
+      // 主题形状非法（前缀 / 段数 / orgId 字符集 / 空段）：不可重试，TERM 终止投递。
+      console.warn(`[agentd] 非法命令主题 TERM: subject=${msg.subject}`);
+      msg.term();
+      return;
+    }
+
     const result = validateEnvelope(raw);
-    if (result.status === 'invalid') {
+    if (result.status === 'invalid' || result.envelope === null) {
       // 非法信封不可重试：TERM 终止投递，不重投；issues 留痕排障。DLQ 口径见契约 §8。
-      console.warn(`[agentd] 非法信封 TERM: issues=${result.issues.map((i) => `${i.path} ${i.message}`).join('; ')}`);
+      console.warn(
+        `[agentd] 非法信封 TERM: issues=${result.issues.map((i) => `${i.path} ${i.message}`).join('; ')}`,
+      );
       msg.term();
       return;
     }
 
-    let envelope: CommandEnvelope;
-    try {
-      envelope = JSON.parse(raw) as CommandEnvelope;
-    } catch (error) {
-      console.warn(`[agentd] 报文解析失败 TERM: ${error instanceof Error ? error.message : String(error)}`);
-      msg.term();
-      return;
-    }
+    const envelope = result.envelope;
+    // 兼容窗口标记：v1 补全（result.upgraded）或三段旧主题接入（subject.legacy）任一成立。
+    envelope.upgraded = result.upgraded || subject.legacy;
 
-    void this.runWithIdempotency(envelope, msg).catch((error) => {
+    void this.runWithIdempotency(envelope, msg, subject.orgId).catch((error) => {
       // 链上未预期的兜底：尽量 NAK 让服务端重投；ACK/NAK 已发过的消息重复调用是 no-op。
       console.error(`[agentd] 命令处置异常: ${error instanceof Error ? error.message : String(error)}`);
       try {
@@ -269,9 +276,21 @@ export class AgentdWorker {
     });
   }
 
-  private async runWithIdempotency(envelope: CommandEnvelope, msg: JsMsg): Promise<void> {
+  private async runWithIdempotency(envelope: CommandEnvelope, msg: JsMsg, orgId: string): Promise<void> {
     const idem = this.requireIdempotency();
-    const decision = await idem.preProcess(envelope);
+    const decision = await idem.preProcess(envelope, orgId);
+
+    // orgId 交叉核对（契约 §九（二）消费侧）：既有 KV 记录的 orgId 与主题不符 → 非法信封 TERM + 告警。
+    // 旧记录缺省 orgId（兼容旧写入）不参与核对。
+    const storedOrgId = decision.record.orgId;
+    if (storedOrgId !== undefined && storedOrgId !== orgId) {
+      console.warn(
+        `[agentd] orgId 交叉核对不符 TERM: commandId=${envelope.commandId} 主题 orgId=${orgId} KV orgId=${storedOrgId}`,
+      );
+      msg.term();
+      return;
+    }
+
     if (decision.kind === 'replay') {
       // 既有终态：直接回旧结果，处理器不被再次调用（判据 1）。
       msg.ack();

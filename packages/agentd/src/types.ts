@@ -18,8 +18,9 @@ export type CommandVerb = 'turn' | 'close' | 'resume' | 'cancel';
 
 /**
  * 命令信封（BD36 双层）。字段约束以冻结 schema 为唯一真相：
- * `docs/design/schemas/b33-command-envelope.v1.json`（draft-07，`schemaVersion=1.0`，
- * `additionalProperties:false`）；本接口不另立字段表。
+ * v1 `docs/design/schemas/b33-command-envelope.v1.json`（`schemaVersion=1.0`）、
+ * v2 `docs/design/schemas/b33-command-envelope.v2.json`（`schemaVersion=2.0`）；
+ * 本接口不另立字段表。
  */
 export interface CommandEnvelope {
   commandId: string;
@@ -27,7 +28,7 @@ export interface CommandEnvelope {
   verb: CommandVerb;
   issuedAt: string;
   producer: string;
-  schemaVersion: '1.0';
+  schemaVersion: '1.0' | '2.0';
   domain?: 'business';
   type?: string;
   deadlineMs?: number;
@@ -39,6 +40,11 @@ export interface CommandEnvelope {
     dsh?: Record<string, unknown>;
     [key: string]: unknown;
   };
+  /**
+   * 内部兼容窗口标记（不进信封 schema、不落 KV 信封字段）：
+   * `true` 表示该消息经 v1 补全分支或三段旧主题接入（契约 §三（三））。
+   */
+  upgraded?: boolean;
 }
 
 /** 信封分类（与 I02 校验器同口径）：`valid` 带 `payload.dsh`；`degraded` 合法但无 `payload.dsh`；`invalid` 校验不过。 */
@@ -52,6 +58,10 @@ export interface ValidationIssue {
 export interface ValidationResult {
   status: EnvelopeStatus;
   issues: readonly ValidationIssue[];
+  /** 兼容窗口标记：v1 消息经缺失补全后执行；未升级为 false。 */
+  upgraded: boolean;
+  /** 校验通过并补全后的信封；非法 / 不可解析时为 null。 */
+  envelope: CommandEnvelope | null;
 }
 
 /** 命令终态闭集（契约 §6；worker 侧产出不含 accepted/running，那是 KV 状态机）。 */
@@ -90,6 +100,11 @@ export interface CommandStateRecord {
   error: CommandError | null;
   /** 可重试失败的软终态标记：`true` 表示该 `failed` 记录重投后可续跑；永久失败为 `false`。 */
   retryable: boolean;
+  /**
+   * 内部字段（不进命令信封 schema，与 `retryable` 同口径）：首条命令落盘时记录的主题 orgId，
+   * 供重投 / 回放时与主题 orgId 交叉核对（契约 §九（二）消费侧校验）。旧记录可缺省。
+   */
+  orgId?: string;
 }
 
 /**
@@ -147,6 +162,11 @@ export interface WorkerConfig {
   headerKvName?: string;
   /** 桶 backing 存储（生产 File；测试可注入 Memory）。 */
   stateStorage?: StorageType;
+  /**
+   * 部署注入的默认组织 orgId（三段旧主题兼容窗口兜底；测试期单组织豁免口径）。
+   * 四段新主题不读此值；三段旧主题缺它时判非法信封 TERM。
+   */
+  defaultOrgId?: string;
   /** 命令处理器 seam（I11 接桥）。 */
   handler: CommandHandler;
 }
@@ -167,8 +187,8 @@ export type IdempotencyDecision =
  * 创建失败＝已存在，直接读既有状态返回，**不覆盖**既有终态（契约 §6）。
  */
 export interface IdempotencyHook {
-  /** 投递前判定：终态回放 / 挂载在途 / 新跑一条。 */
-  preProcess(envelope: CommandEnvelope): Promise<IdempotencyDecision>;
+  /** 投递前判定：终态回放 / 挂载在途 / 新跑一条；`orgId` 取自命令主题，落盘进既有记录内部字段。 */
+  preProcess(envelope: CommandEnvelope, orgId?: string): Promise<IdempotencyDecision>;
   /** accepted → running 迁移（接管既有中间态时刷新）。 */
   markRunning(envelope: CommandEnvelope, record: CommandStateRecord): Promise<void>;
   /** 写入终态记录并 resolve 在途条目；返回落盘记录。 */
