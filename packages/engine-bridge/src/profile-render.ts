@@ -53,7 +53,7 @@ export interface RenderPreset {
   presetId: string;
   /** 预设展示名（进 `profileName` 与头部注释）。 */
   name: string;
-  /** 人设/指令文本；本条仅写入头部注释留痕，落 persona/instructions 插件行归后续装配 issue。 */
+  /** 人设/SOP 提示词；非空时渲染为顶层 `system-prompt` 同 id 覆盖行的 `personaPrefix`，空串/全空白不输出该段。 */
   systemPrompt: string;
   /** 预设选定的模型名（必须落在路由表某条 route 的 `models` 内）。 */
   model: string;
@@ -295,8 +295,12 @@ export function renderProfilePatch(
   const lines: string[] = [];
   lines.push('# B30-I25 · SDK profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）');
   lines.push(`# preset: ${yamlQuote(preset.presetId)} · org: ${yamlQuote(orgConfig.orgId)} · route: ${yamlQuote(route.route)} · model: ${yamlQuote(model)}`);
+  // systemPrompt：base 常驻的内置 system-prompt 插件行已存在，平台只以同 id 覆盖 `personaPrefix`，
+  // 不往 runtime 塞新插件；空串/全空白时不输出该段。
   if (preset.systemPrompt.trim() !== '') {
-    lines.push('# systemPrompt 留痕：具体 persona/instructions 插件行装配归后续 issue');
+    lines.push(`- id: ${yamlQuote('system-prompt')}`);
+    lines.push('  config:');
+    lines.push(`    personaPrefix: ${yamlQuote(preset.systemPrompt.trim())}`);
   }
 
   // 预设注册表：base bundle 默认 `disabled: true`，SDK 形态需要会话按 id 挂载预设，覆盖为 false。

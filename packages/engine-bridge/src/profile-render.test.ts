@@ -39,7 +39,9 @@ describe('renderProfilePatch · B30-I25 产物口径', () => {
       [
         '# B30-I25 · SDK profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）',
         '# preset: "ps_demo" · org: "org-1" · route: "echo" · model: "echo-model"',
-        '# systemPrompt 留痕：具体 persona/instructions 插件行装配归后续 issue',
+        '- id: "system-prompt"',
+        '  config:',
+        '    personaPrefix: "你是演示管家。"',
         '- id: "agent-preset-registry"',
         '  disabled: false',
         '',
@@ -49,6 +51,34 @@ describe('renderProfilePatch · B30-I25 产物口径', () => {
     expect(result.patchYamlText).not.toContain('dsh-agent-preset');
     expect(result.patchYamlText).not.toContain('agent-default-model');
     expect(result.patchYamlText).not.toContain('mcp-manager');
+  });
+
+  it('systemPrompt 为空串 / 全空白：不输出 system-prompt 整段，也不出现 personaPrefix', () => {
+    for (const systemPrompt of ['', '   ', '\t\n  ']) {
+      const result = renderProfilePatch(makePreset({ systemPrompt }), ORG, ROUTES);
+      const yaml = result.patchYamlText;
+      expect(yaml).not.toContain('- id: "system-prompt"');
+      expect(yaml).not.toContain('personaPrefix');
+      expect(yaml).not.toContain('system-prompt');
+    }
+  });
+
+  it('多行 SOP：换行转义为单行双引号标量内的 \\n，不产生 YAML block scalar 或真换行打断行结构', () => {
+    const sop = '你是演示管家。\n职责：\n1. 受理工单\n2. 跟进闭环';
+    const result = renderProfilePatch(makePreset({ systemPrompt: sop }), ORG, ROUTES);
+
+    expect(result.patchYamlText).toBe(
+      [
+        '# B30-I25 · SDK profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）',
+        '# preset: "ps_demo" · org: "org-1" · route: "echo" · model: "echo-model"',
+        '- id: "system-prompt"',
+        '  config:',
+        '    personaPrefix: "你是演示管家。\\n职责：\\n1. 受理工单\\n2. 跟进闭环"',
+        '- id: "agent-preset-registry"',
+        '  disabled: false',
+        '',
+      ].join('\n'),
+    );
   });
 
   it('常规 npm 插件：不写进行内，进 unrendered[] 并保留原因，产物不含其名/包名', () => {
@@ -136,7 +166,9 @@ describe('renderProfilePatch · B30-I25 产物口径', () => {
       [
         '# B30-I25 · SDK profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）',
         '# preset: "ps_demo" · org: "org-1" · route: "echo" · model: "echo-model"',
-        '# systemPrompt 留痕：具体 persona/instructions 插件行装配归后续 issue',
+        '- id: "system-prompt"',
+        '  config:',
+        '    personaPrefix: "你是演示管家。"',
         '- id: "agent-preset-registry"',
         '  disabled: false',
         '- insert:',
