@@ -10,6 +10,8 @@
  * 鉴权顺序（2026-12-09 裁决）：**先鉴权、后判 flag**——未授权一律 401，不泄露任何 flag 状态；
  * 已授权且 flag off、(orgId, sessionId) 未命中白名单 → 404 `COMMAND_BUS_DISABLED`。
  * orgId 入口校验（B33-F1）：鉴权之后、`busActive()` 之前，非法形态 400 `INVALID_ARGUMENT`，不发布。
+ * legacy 交回（B33-F7 / 契约 §十三 C8）：鉴权之后、orgId 校验与 flag/名单判定之前；
+ * legacy sid 只受鉴权约束，不参与命令面 flag/名单判定，随 legacy 通道下线一并收回。
  *
  * 路由现状锚点（G-3 F1/F3）：
  * - `POST /v1/sessions` 现状 404，本单**不造**该路由；真实建会话入口是 `POST /internal/sessions`；
@@ -195,10 +197,16 @@ export class CommandsController {
       return { handled: true, response: commandsError(auth.status, auth.code, auth.message) };
     }
 
+    // 含 `.`/`:` 的 sid 属 legacy 同步通道：交回既有路由，本门面不拦截、不报错、不发命令流。
+    // 只受鉴权约束，不参与命令面 flag/名单判定（契约 §十三 C8；随 legacy 通道下线一并收回）。
+    if (SESSION_ID_LEGACY_RE.test(sessionId)) {
+      return { handled: false };
+    }
+
     // orgId 入口校验（B33-F1）：鉴权之后、flag/白名单判定之前；与消费侧同形。
-    // legacy sid（含 `.`/`:`）属既有同步通道，本门面不接管，跳过 org 校验直接往下交回；
-    // 命令面（非 legacy sid）非法形态直接 400，不拼命令主题、不发布、不回 202。
-    if (!SESSION_ID_LEGACY_RE.test(sessionId) && !isValidOrgId(orgId)) {
+    // legacy 已在上方交回，不走本校验；命令面（非 legacy sid）非法形态直接 400，
+    // 不拼命令主题、不发布、不回 202。
+    if (!isValidOrgId(orgId)) {
       return {
         handled: true,
         response: commandsError(400, 'INVALID_ARGUMENT', 'orgId 非法（须为 2–32 位小写字母/数字/连字符）', {
@@ -212,10 +220,6 @@ export class CommandsController {
       return { handled: true, response: commandsError(404, 'COMMAND_BUS_DISABLED', '命令面未启用') };
     }
 
-    // 含 `.`/`:` 的 sid 属 legacy 同步通道：交回既有路由，本门面不拦截、不报错、不发命令流。
-    if (SESSION_ID_LEGACY_RE.test(sessionId)) {
-      return { handled: false };
-    }
     if (!SESSION_ID_PATTERN.test(sessionId)) {
       return {
         handled: true,
