@@ -5,8 +5,8 @@
  * 不执行引擎调用、不判命令该不该跑、不算幂等、不维护状态机、不重试、不拼会话上下文
  * （分别在 I06/I07 消费侧与 engine-bridge 执行侧）。
  *
- * 字段真值以冻结 schema 为唯一真相：`docs/design/schemas/b33-command-envelope.v1.json`；
- * `schemaVersion` 首版固定 `1.0`，不许动。
+ * 字段真值以冻结 schema 为唯一真相：`docs/design/schemas/b33-command-envelope.v2.json`；
+ * `schemaVersion` v2 固定 `2.0`，不许动。
  */
 
 import { generateUlid } from '@dsh/shared';
@@ -20,26 +20,29 @@ export type CommandVerb = 'turn' | 'close' | 'resume' | 'cancel';
 /** 信封分类：`valid` 带 `payload.dsh`；`degraded` 合法但无 `payload.dsh`；`invalid` 校验不过。 */
 export type EnvelopeStatus = 'valid' | 'degraded' | 'invalid';
 
+/** v2 `caller.kind` 触发源闭集（与 schema `caller.kind` enum 一致；字段真值在 schema JSON）。 */
+export type CallerKind = 'rest' | 'room-sense';
+
 export interface CommandCaller {
-  kind: string;
+  kind: CallerKind;
   id: string;
   scopes?: string[];
 }
 
-/** 命令信封（BD36 双层）；字段约束以冻结 schema 为准，本接口不另立字段表。 */
+/** 命令信封（BD36 双层）；v2 必填 `domain/type/deadlineMs/caller/payload`，字段约束以冻结 schema 为准。 */
 export interface CommandEnvelope {
   commandId: string;
   sessionId: string;
   verb: CommandVerb;
   issuedAt: string;
   producer: string;
-  schemaVersion: '1.0';
-  domain?: 'business';
-  type?: string;
-  deadlineMs?: number;
-  caller?: CommandCaller;
+  schemaVersion: '2.0';
+  domain: 'business';
+  type: string;
+  deadlineMs: number;
+  caller: CommandCaller;
   traceId?: string;
-  payload?: {
+  payload: {
     input?: string;
     presetId?: string;
     dsh?: Record<string, unknown>;
@@ -48,15 +51,15 @@ export interface CommandEnvelope {
 }
 
 /** 信封 schema 版本（冻结，破坏性变更才升版）。 */
-export const COMMAND_SCHEMA_VERSION = '1.0';
+export const COMMAND_SCHEMA_VERSION = '2.0';
 /** 发令组件名（与仓内 canonical 事件信封 producer 词表一致：platform-core）。 */
 export const COMMAND_PRODUCER = 'platform-core';
 /** 域闭集（B33 冻结为 business）。 */
 export const COMMAND_DOMAIN = 'business';
 
-/** 命令主题（契约 §3：`dsh.cmd.<sessionId>.<verb>`）。 */
-export function commandSubject(sessionId: string, verb: CommandVerb): string {
-  return `dsh.cmd.${sessionId}.${verb}`;
+/** 命令主题（契约 §3：`dsh.cmd.<orgId>.<sessionId>.<verb>`，四段）。 */
+export function commandSubject(orgId: string, sessionId: string, verb: CommandVerb): string {
+  return `dsh.cmd.${orgId}.${sessionId}.${verb}`;
 }
 
 /** 信封装配输入（HTTP 入参经控制器归一后传入）。 */
@@ -85,6 +88,14 @@ export class CommandEnvelopeError extends Error {
 }
 
 /**
+ * v2 `caller.kind`（触发源闭集）：门面 REST 入口当前一律记 `rest`；
+ * Room Sense 触发源待后续 Principal 接入后按主体类型透出（契约 §7.1）。
+ */
+function callerKind(): CallerKind {
+  return 'rest';
+}
+
+/**
  * 组一条 `turn` 命令信封并过冻结 schema 校验；校验不过抛 `CommandEnvelopeError`。
  *
  * 注意：门面不补造 `payload.dsh`（seam 原生 SessionEvent 归桥/worker 侧）；无 `dsh` 的合法
@@ -108,13 +119,13 @@ export function buildTurnEnvelope(input: TurnEnvelopeInput): CommandEnvelope {
     deadlineMs,
     producer: COMMAND_PRODUCER,
     caller: {
-      kind: input.principal.kind,
+      kind: callerKind(),
       id: input.principal.id,
       ...(input.principal.scopes.length > 0 ? { scopes: [...input.principal.scopes] } : {}),
     },
     schemaVersion: COMMAND_SCHEMA_VERSION,
     ...(input.traceId !== undefined && input.traceId !== '' ? { traceId: input.traceId } : {}),
-    ...(Object.keys(payload).length > 0 ? { payload } : {}),
+    payload,
   };
 
   const result = validateCommandEnvelope(envelope);

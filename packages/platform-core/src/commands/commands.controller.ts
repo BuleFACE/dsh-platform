@@ -33,15 +33,24 @@ import {
   type PrincipalTokenProvider,
 } from './principal.js';
 import {
+  acceptedCommandView,
+  InMemoryPublishedCommandRegistry,
   toCommandView,
   type CommandPublisher,
   type CommandStateStore,
+  type PublishedCommandRegistry,
 } from './store.js';
 
 export const COMMANDS_TURNS_PATH_RE = /^\/v1\/sessions\/([^/]+)\/turns$/;
 export const COMMANDS_QUERY_PATH_RE = /^\/v1\/commands\/([^/]+)$/;
 
-const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+/**
+ * 命令面可单段切分的 sid 字符集（base32 字母表不含 0/1/8/9；四段主题下 sid 必须可单段切分）。
+ * `.` / `:` 属 legacy 同步通道，不进命令面。
+ */
+const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+/** 含 `.` 或 `:` 的 sid：交回既有 legacy 路由，本门面不拦截、不报错、不发命令流。 */
+const SESSION_ID_LEGACY_RE = /[.:]/;
 
 /**
  * turns body `kind` 闭集 → 信封 `verb` 一一对应（契约 §7.1）：
@@ -96,6 +105,8 @@ export interface CommandsControllerOptions {
   maxBodyBytes?: number;
   /** 审计落口（默认不记录；模块装配接结构化日志）。 */
   audit?: (entry: CommandsOrgIdConflictAudit) => void;
+  /** 已发布命令台账（已发布未消费窗口的 accepted 视图判定；测试可注入替身，缺省进程内内存实现）。 */
+  published?: PublishedCommandRegistry;
 }
 
 function jsonResponse(status: number, payload: unknown): CommandsHttpResponse {
@@ -128,10 +139,12 @@ function asString(value: unknown): string | undefined {
 export class CommandsController {
   readonly maxBodyBytes: number;
   private readonly now: () => Date;
+  private readonly published: PublishedCommandRegistry;
 
   constructor(private readonly options: CommandsControllerOptions) {
     this.maxBodyBytes = options.maxBodyBytes ?? COMMANDS_MAX_BODY_BYTES;
     this.now = options.now ?? (() => new Date());
+    this.published = options.published ?? new InMemoryPublishedCommandRegistry();
   }
 
   async handleHttp(request: CommandsHttpRequest): Promise<CommandsControllerResult> {
@@ -185,6 +198,10 @@ export class CommandsController {
       return { handled: true, response: commandsError(404, 'COMMAND_BUS_DISABLED', '命令面未启用') };
     }
 
+    // 含 `.`/`:` 的 sid 属 legacy 同步通道：交回既有路由，本门面不拦截、不报错、不发命令流。
+    if (SESSION_ID_LEGACY_RE.test(sessionId)) {
+      return { handled: false };
+    }
     if (!SESSION_ID_PATTERN.test(sessionId)) {
       return {
         handled: true,
@@ -260,7 +277,7 @@ export class CommandsController {
       throw error;
     }
 
-    const subject = commandSubject(sessionId, envelope.verb);
+    const subject = commandSubject(orgId, sessionId, envelope.verb);
     try {
       await publisher.publish(subject, envelope, envelope.commandId);
     } catch (error) {
@@ -270,6 +287,7 @@ export class CommandsController {
         response: commandsError(503, 'UPSTREAM_UNAVAILABLE', '命令发布失败，稍后重试', { detail: message }),
       };
     }
+    this.published.markPublished(envelope.commandId);
 
     return {
       handled: true,
@@ -317,10 +335,15 @@ export class CommandsController {
       };
     }
     if (record === null) {
-      return {
-        handled: true,
-        response: commandsError(404, 'COMMAND_NOT_FOUND', `命令不存在或已过期: ${commandId}`),
-      };
+      // 已发布未消费窗口：KV 记录尚未落地，台账确认命令确已发布 → accepted 视图兜底；
+      // 台账无记录（不存在 / 已过在途窗口）→ 404。门面不写状态、不补造 resultRef.lastSequence。
+      if (!this.published.isPublished(commandId)) {
+        return {
+          handled: true,
+          response: commandsError(404, 'COMMAND_NOT_FOUND', `命令不存在或已过期: ${commandId}`),
+        };
+      }
+      return { handled: true, response: jsonResponse(200, acceptedCommandView(commandId)) };
     }
 
     return { handled: true, response: jsonResponse(200, toCommandView(commandId, record)) };
