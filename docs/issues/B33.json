@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-10T21:58+08:00",
+  "updated_at": "2026-12-10T23:59+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "9b1c1270",
+  "base_sha_now": "3426ae53",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -887,6 +887,71 @@
       "decision": "修路由，不摘 verb 闭集（用户裁决 2026-12-10）",
       "evidence": "真机手工实证：桥无 /v1/sessions/{sid}/resume 路由，真实入口 POST /v1/sessions {sessionId,resume:true}（http-server.ts:182-209）。同进程续聊 sid s-resume-proof-185150：resume 200 {resumed:true,eventCount:7}→turn2 答 4271（RESUME_CONTINUITY_OK）；DELETE 204 后跨 close resume 200 {resumed:true,eventCount:14}→turnNo:3 答 4271（CROSS_CLOSE_RESUME_OK）。总线现状：v1 resume 信封命令 01M9RESUME07HFITU7V8GS→failed UNSUPPORTED_VERB。结论：agentd 补路由加法，桥侧零改动"
     },
-    "wave_close_gate": "已通过（2026-12-10 21:58）：L01–L07 全合入，test 镜像 b30-9b1c127（run 48560411996）按消费者先行部署（agentd→engine-bridge→platform-core），真机三条全过：V2_CHAIN_OK（四段主题 seq=27 实证 + lastSequence=6 + accepted 视图 200）/ V1_COMPAT_OK（三段旧主题 v1 信封 succeeded，defaultOrgId 兜底）/ ORG_REJECT_OK（跨组织 failed ORG_MISMATCH + 桥 403）；另 DLQ_PRODUCER_OK。I12/I13 前置门开启。证据：docs/reviews/B33-波次收口-回执.md"
+    "wave_close_gate": "已通过（2026-12-10 21:58）：L01–L07 全合入，test 镜像 b30-9b1c127（run 48560411996）按消费者先行部署（agentd→engine-bridge→platform-core），真机三条全过：V2_CHAIN_OK（四段主题 seq=27 实证 + lastSequence=6 + accepted 视图 200）/ V1_COMPAT_OK（三段旧主题 v1 信封 succeeded，defaultOrgId 兜底）/ ORG_REJECT_OK（跨组织 failed ORG_MISMATCH + 桥 403）；另 DLQ_PRODUCER_OK。I12/I13 前置门开启。证据：docs/reviews/B33-波次收口-回执.md",
+    "convergence": {
+      "source": "docs/reviews/B33-命令面收敛-回执.md（F1–F6；用户 2026-12-10 评审结论派单，不占 issue 编号）",
+      "note": "命令面收敛波：四项改码（F1 组织名入口校验 / F2 空闲取消终态 cancelled / F3 死信保留原始编号 / F4 续聊预设接 agentPreset，含 r2 收口）+ 两项工程（F5 白名单真生效 / F6 回滚件更正）。纪律：一子智能体一 issue、≤0.5 人日、文件所有权互斥、PR 阶段零构建、台账回执随 PR 入仓、docs/design/** 零改动。契约依据：v2 §十三 C2/C4/C5/C6。",
+      "orders": {
+        "F1": {
+          "title": "门面组织名入口校验（C6）",
+          "status": "merged",
+          "pr": 331,
+          "merge_sha": "65cc75ff9203b55b5ad010e425426d4187fac8d1",
+          "receipt": "docs/reviews/B33-F1-回执.md",
+          "note": "org-id.ts ^[a-z0-9-]{2,32}$；鉴权后、busActive 前 400 INVALID_ARGUMENT；legacy sid 豁免（不组主题不校验）；消费侧二道防线保留"
+        },
+        "F2": {
+          "title": "空闲取消终态 cancelled（C2）",
+          "status": "merged",
+          "pr": 332,
+          "merge_sha": "21c265adeb74415264b2ea0ccc53972e95df2bae",
+          "receipt": "docs/reviews/B33-F2-回执.md",
+          "note": "只认 bridgeCode=NO_ACTIVE_RUN；SESSION_BUSY/其他 4xx 仍 failed；桥侧零改动"
+        },
+        "F3": {
+          "title": "死信保留原始消息编号（C4）",
+          "status": "merged",
+          "pr": 330,
+          "merge_sha": "bcfeae69caa75fe18032799cd8863cfc97bfab0f",
+          "receipt": "docs/reviews/B33-F3-回执.md",
+          "note": "Nats-Dlq-Origin-Sequence/Subject/Msg-Id；四旧头一字未改；五处 sendToDlq 全覆盖；不用 msgID 方案（去重会吃掉不同原因的死信）"
+        },
+        "F4": {
+          "title": "续聊预设接桥 agentPreset（C5）",
+          "status": "merged",
+          "pr": 333,
+          "merge_sha": "99a4931ee803f36aade69a5d35c93defcc24239c",
+          "receipt": "docs/reviews/B33-F4-回执.md",
+          "note": "映射=字段透传（不自造映射表）；本地 PRESET_ID_RE fail-fast 0 fetch；turn/close/cancel 忽略 presetId"
+        },
+        "F4-r2": {
+          "title": "续聊预设装载结果收口",
+          "status": "merged",
+          "pr": 334,
+          "merge_sha": "3426ae5341b6bcbc8ca2944f5af42fbfa908e382",
+          "receipt": "docs/reviews/B33-F4-r2-回执.md",
+          "note": "真机逼出：桥把装载结果回带在 200 体，agentd 旧体丢弃响应体导致未知预设静默 succeeded；r2 解析 200 体，mounted!==true 且非 skipped → UNKNOWN_PRESET"
+        },
+        "F5": {
+          "title": "白名单真生效（收紧）",
+          "status": "merged",
+          "pr": 329,
+          "merge_sha": "55b7b17619a7ee86d8d78e50c57cb6ebfd2a4efa",
+          "receipt": "docs/reviews/B33-F5-回执.md",
+          "note": "名单非空即边界（不论 flag）；on+空名单仍全开、off 语义与缺省 off 未动；行为变化：on+非空名单由全开收紧为仅名单内，无任何条目由拒变放"
+        },
+        "F6": {
+          "title": "回滚件更正 + df/pull 实测",
+          "status": "merged",
+          "pr": null,
+          "merge_sha": null,
+          "receipt": "docs/reviews/B33-F6-回执.md",
+          "note": "更正 B33-波次收口-回执 §二/§七；本地三 tag 已被回收、拉回后又被 kubelet GC；回滚=从 ACR 现拉，断网不可回滚"
+        }
+      },
+      "real_machine_gate": "已通过（2026-12-10）：test 镜像 b30-99a4931（run 48587537986）与 b30-3426ae5（run 48596851612）按消费者先行 agentd→engine-bridge→platform-core 部署，真机五条全过：① 大写/带点组织名 400 且命令流增量仅控制组 1 条；② 空闲取消 cancelled（NO_ACTIVE_RUN）；③ 死信头 Nats-Dlq-Origin-Sequence=39/Subject/Msg-Id 齐备且四旧头保留；④ resume 预设送达桥（桥日志按会话绑定 preset=headless）且未知预设 failed/UNKNOWN_PRESET；⑤ on+org-dsh-test:* 下 org-other-1 → 404 COMMAND_BUS_DISABLED、消息增量 0。证据：docs/reviews/B33-命令面收敛-回执.md §四",
+      "ownership_backfill": "L03(idempotency.ts)/L05(types.ts+idempotency.ts)/L07(engine-bridge/src/types.ts) 三处所有权扩展已由契约线在 #328 补登进 docs/reviews/总线契约-落地改动单.md §二，本波核对无遗漏；新规矩自本波起：所有权二次写入必须先报，不得自行扩展后再声明。",
+      "open_for_contract": "F5 落地后 §九\"判定\"行（on 全开）与代码不符且 §十三 C1–C6 未覆盖，建议契约线补 C7；§九 内\"off 未命中交回 legacy\"与\"off+未命中 404\"两行自相矛盾，一并待裁。"
+    }
   }
 }
