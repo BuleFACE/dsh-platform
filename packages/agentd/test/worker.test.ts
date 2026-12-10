@@ -70,6 +70,12 @@ async function ensureStream(tag: string): Promise<TestStream> {
   return { streamName, subjectPrefix: `dsh.cmd.${tag}` };
 }
 
+/** 三段旧主题发布：`dsh.cmd.<sid>.<verb>`（不带 orgId 段）。 */
+async function publishLegacy(targetJs: JetStreamClient, env: CommandEnvelope): Promise<void> {
+  const codec = StringCodec();
+  await targetJs.publish(`dsh.cmd.${env.sessionId}.${env.verb}`, codec.encode(JSON.stringify(env)));
+}
+
 function makeEnvelope(over: Partial<CommandEnvelope> = {}): CommandEnvelope {
   seq += 1;
   return {
@@ -375,5 +381,119 @@ describeLocal('agentd worker 骨架（本地 nats-server）', () => {
     const status = await kv.status();
     expect(status.ttl).toBe(STATE_KV_TTL_MS);
     expect(status.history).toBe(1);
+  });
+
+  it('三段旧主题兼容：orgId 取部署默认组织，记 upgraded，KV 落默认组织', async () => {
+    // `dsh.cmd.>` 与既有的标签前缀流主题重叠；旧主题用独立本地 server，避免 JetStream 流主题冲突。
+    const legacyServer = await startLocalNatsServer();
+    const legacyNc = await connect({ servers: legacyServer.url, waitOnFirstConnect: true, maxReconnectAttempts: 3 });
+    const legacyJs = legacyNc.jetstream();
+    const legacyJsm = await legacyNc.jetstreamManager();
+    const streamName = 'DSH_TEST_legacy';
+    await legacyJsm.streams.add({
+      name: streamName,
+      subjects: ['dsh.cmd.>'],
+      retention: RetentionPolicy.Limits,
+      storage: StorageType.Memory,
+      max_msgs: 10_000,
+      max_age: nanos(3_600_000),
+      num_replicas: 1,
+    });
+
+    const seen: CommandEnvelope[] = [];
+    const handler: CommandHandler = async (env) => {
+      seen.push(env);
+      return { status: 'succeeded', retryable: false };
+    };
+    const worker = new AgentdWorker(
+      {
+        natsUrl: legacyServer.url,
+        streamName,
+        durableName: 'd-legacy',
+        maxInflight: 2,
+        ackWaitBufferMs: ACK_WAIT_MS,
+        defaultOrgId: 'org-demo',
+        handler,
+      },
+    );
+    await worker.start();
+    const env = makeEnvelope({ sessionId: 's-legacy' });
+    await publishLegacy(legacyJs, env);
+    await waitFor(() => seen.length === 1, 3_000);
+    await worker.stop();
+
+    expect(seen[0]?.upgraded).toBe(true);
+    const kv = await legacyJs.views.kv(DEFAULT_STATE_KV_NAME);
+    const entry = await kv.get(env.commandId);
+    const record = JSON.parse(entry!.string()) as CommandStateRecord;
+    expect(record.orgId).toBe('org-demo');
+
+    await legacyNc.close();
+    await legacyServer.stop();
+  });
+
+  it('orgId 交叉核对不符：TERM + 告警，不进处理器', async () => {
+    const tag = 'orgmismatch';
+    const stream = await ensureStream(tag);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const spy = vi.fn<CommandHandler>(async () => ({ status: 'succeeded', retryable: false }));
+    const worker = new AgentdWorker(
+      {
+        natsUrl: server.url,
+        streamName: stream.streamName,
+        durableName: 'd-orgmismatch',
+        maxInflight: 2,
+        ackWaitBufferMs: ACK_WAIT_MS,
+        defaultOrgId: 'org-demo',
+        handler: spy,
+      },
+    );
+    await worker.start();
+
+    const env = makeEnvelope({ sessionId: `s-${tag}` });
+    // 预置既有记录：orgId=org-a（同 commandId 首条落盘口径）。
+    const kv = await js.views.kv(DEFAULT_STATE_KV_NAME);
+    const seed: CommandStateRecord = {
+      status: 'succeeded',
+      attempt: 1,
+      startedAt: null,
+      endedAt: null,
+      resultRef: { sessionId: env.sessionId, lastSequence: null },
+      error: null,
+      retryable: false,
+      orgId: 'org-a',
+    };
+    await kv.put(env.commandId, new TextEncoder().encode(JSON.stringify(seed)));
+
+    // 主题 orgId 段取流名标签（与既有记录 org-a 不符）。
+    const codec = StringCodec();
+    await js.publish(
+      `dsh.cmd.${tag}.${env.sessionId}.${env.verb}`,
+      codec.encode(JSON.stringify(env)),
+      { expect: { streamName: stream.streamName } },
+    );
+    await sleep(500);
+    expect(spy).not.toHaveBeenCalled();
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('orgId 交叉核对不符'))).toBe(true);
+    warnSpy.mockRestore();
+    await worker.stop();
+  });
+
+  it('消费者 filter_subject 保持 dsh.cmd.> 不变（四段仍在该前缀之下）', async () => {
+    const stream = await ensureStream('filter');
+    const worker = new AgentdWorker(
+      {
+        natsUrl: server.url,
+        streamName: stream.streamName,
+        durableName: 'd-filter',
+        maxInflight: 2,
+        ackWaitBufferMs: ACK_WAIT_MS,
+        handler: async () => ({ status: 'succeeded', retryable: false }),
+      },
+    );
+    await worker.start();
+    const info = await jsm.consumers.info(stream.streamName, 'd-filter');
+    expect(info.config.filter_subject).toBe('dsh.cmd.>');
+    await worker.stop();
   });
 });
