@@ -196,8 +196,9 @@ export class CommandsController {
     }
 
     // orgId 入口校验（B33-F1）：鉴权之后、flag/白名单判定之前；与消费侧同形。
-    // 非法形态直接 400，不拼命令主题、不发布、不回 202。
-    if (!isValidOrgId(orgId)) {
+    // legacy sid（含 `.`/`:`）属既有同步通道，本门面不接管，跳过 org 校验直接往下交回；
+    // 命令面（非 legacy sid）非法形态直接 400，不拼命令主题、不发布、不回 202。
+    if (!SESSION_ID_LEGACY_RE.test(sessionId) && !isValidOrgId(orgId)) {
       return {
         handled: true,
         response: commandsError(400, 'INVALID_ARGUMENT', 'orgId 非法（须为 2–32 位小写字母/数字/连字符）', {

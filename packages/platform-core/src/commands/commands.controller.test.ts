@@ -373,6 +373,27 @@ describe('B33-F1 门面 orgId 入口校验', () => {
     expect(harness.publisher.calls).toHaveLength(0);
     expect(harness.markPublishedCalls).toHaveLength(0);
   });
+
+  it('legacy sid（s-1.2）+ 无 x-org-id → 仍 handled:false 交回既有路由，不 400、不发布', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(harness, req({ path: '/v1/sessions/s-1.2/turns' }));
+    expect(result.handled).toBe(false);
+    expect(harness.publisher.calls).toHaveLength(0);
+    expect(harness.markPublishedCalls).toHaveLength(0);
+  });
+
+  it('legacy sid（s-1:2）+ 非法 orgId（Org.A）→ 仍 handled:false（legacy 通道不看组织）', async () => {
+    const harness = makeHarness({ flag: 'on' });
+    const result = await run(
+      harness,
+      req({
+        headers: { authorization: `Bearer ${API_KEY}`, 'x-org-id': 'Org.A' },
+        path: '/v1/sessions/s-1:2/turns',
+      }),
+    );
+    expect(result.handled).toBe(false);
+    expect(harness.publisher.calls).toHaveLength(0);
+  });
 });
 
 describe('POST /v1/sessions/:sid/turns（flag off 灰度）', () => {
