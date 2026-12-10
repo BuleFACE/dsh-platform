@@ -5,6 +5,7 @@
  * 1. 持久消费者 `agentd-worker` 过滤 `dsh.cmd.>`，显式 ACK；
  * 2. 按 `sessionId` 串行链分片，同 sid 严格串行，跨 sid 并行；
  * 3. 信封校验复用冻结 schema（`envelope.ts`）；非法信封 TERM 终止投递，不重投；
+ *    L04：TERM 路径与 max_deliver 用尽路径先把原报文入死信流（`dlq.ts`）；
  * 4. 并发上限 `AGENTD_MAX_INFLIGHT`（默认 16）：在飞数达上限不再抢新消息；
  * 5. 幂等：`commandId` 命中既有终态直接回旧结果（处理器不重调）；同 commandId 进程内单飞；
  *    状态落盘 `dsh_command_state` KV（桶级 ttl=24h，history=1）；
@@ -25,6 +26,7 @@ import {
   type NatsConnection,
 } from 'nats';
 import { parseCommandSubject, validateEnvelope } from './envelope.js';
+import { dlqSubjectFor, NatsDlqProducer, type DlqProducer, type DlqReason } from './dlq.js';
 import { SessionChains } from './session-chain.js';
 import {
   DEFAULT_STATE_KV_NAME,
@@ -77,6 +79,8 @@ export interface AgentdWorkerOptions {
   stateStore?: CommandStateStore;
   /** 测试注入会话头部只读端口；生产由 worker 按连接打开 `dsh_session_headers` 桶。 */
   headerStore?: SessionHeaderQuery;
+  /** 测试注入死信生产者；生产由 worker 按连接构造 `NatsDlqProducer`。 */
+  dlq?: DlqProducer;
 }
 
 /**
@@ -95,6 +99,7 @@ export class AgentdWorker {
   private readonly injectedStore: CommandStateStore | null;
   private headerStore: SessionHeaderQuery | null = null;
   private readonly injectedHeaderStore: SessionHeaderQuery | null;
+  private dlq: DlqProducer | null = null;
   private nc: NatsConnection | null = null;
   private consumer: Consumer | null = null;
   private stopping = false;
@@ -120,6 +125,7 @@ export class AgentdWorker {
     this.idempotency = options.idempotency ?? null;
     this.injectedStore = options.stateStore ?? null;
     this.injectedHeaderStore = options.headerStore ?? null;
+    this.dlq = options.dlq ?? null;
   }
 
   get activeCount(): number {
@@ -164,6 +170,9 @@ export class AgentdWorker {
       this.headerStore =
         this.injectedHeaderStore ??
         (await NatsSessionHeaderStore.open(this.requireConnection().jetstream(), this.config.headerKvName));
+    }
+    if (this.dlq === null) {
+      this.dlq = new NatsDlqProducer(this.requireConnection());
     }
     this.consumer = await this.ensureConsumer();
     this.loopDone = this.loop();
@@ -246,17 +255,21 @@ export class AgentdWorker {
     const subject = parseCommandSubject(msg.subject, this.config.defaultOrgId);
     if (subject === null) {
       // 主题形状非法（前缀 / 段数 / orgId 字符集 / 空段）：不可重试，TERM 终止投递。
+      // L04：TERM 之前先把原报文入死信流留痕复盘。
       console.warn(`[agentd] 非法命令主题 TERM: subject=${msg.subject}`);
+      this.sendToDlq(msg, 'invalid-subject');
       msg.term();
       return;
     }
 
     const result = validateEnvelope(raw);
     if (result.status === 'invalid' || result.envelope === null) {
-      // 非法信封不可重试：TERM 终止投递，不重投；issues 留痕排障。DLQ 口径见契约 §8。
+      // 非法信封不可重试：TERM 终止投递，不重投；issues 留痕排障。
+      // L04：TERM 之前先把原报文入死信流留痕复盘（契约 §8 DLQ 口径）。
       console.warn(
         `[agentd] 非法信封 TERM: issues=${result.issues.map((i) => `${i.path} ${i.message}`).join('; ')}`,
       );
+      this.sendToDlq(msg, 'invalid-envelope');
       msg.term();
       return;
     }
@@ -268,6 +281,10 @@ export class AgentdWorker {
     void this.runWithIdempotency(envelope, msg, subject.orgId).catch((error) => {
       // 链上未预期的兜底：尽量 NAK 让服务端重投；ACK/NAK 已发过的消息重复调用是 no-op。
       console.error(`[agentd] 命令处置异常: ${error instanceof Error ? error.message : String(error)}`);
+      // L04：最后一次投递（max_deliver 用尽）兜底入死信，避免异常路径丢消息不留痕。
+      if (msg.info.deliveryCount >= MAX_DELIVER) {
+        this.sendToDlq(msg, 'max-deliver-exceeded');
+      }
       try {
         msg.nak();
       } catch {
@@ -281,12 +298,13 @@ export class AgentdWorker {
     const decision = await idem.preProcess(envelope, orgId);
 
     // orgId 交叉核对（契约 §九（二）消费侧）：既有 KV 记录的 orgId 与主题不符 → 非法信封 TERM + 告警。
-    // 旧记录缺省 orgId（兼容旧写入）不参与核对。
+    // 旧记录缺省 orgId（兼容旧写入）不参与核对。L04：TERM 之前先把原报文入死信流。
     const storedOrgId = decision.record.orgId;
     if (storedOrgId !== undefined && storedOrgId !== orgId) {
       console.warn(
         `[agentd] orgId 交叉核对不符 TERM: commandId=${envelope.commandId} 主题 orgId=${orgId} KV orgId=${storedOrgId}`,
       );
+      this.sendToDlq(msg, 'org-mismatch');
       msg.term();
       return;
     }
@@ -319,12 +337,37 @@ export class AgentdWorker {
       await idem.settle(envelope, outcome, decision.record);
       idem.release(envelope.commandId);
       if (outcome.retryable) {
+        // L04：最后一次投递（max_deliver 用尽）之前先把原报文入死信；其余投递照常 NAK 重投。
+        if (msg.info.deliveryCount >= MAX_DELIVER) {
+          this.sendToDlq(msg, 'max-deliver-exceeded');
+        }
         msg.nak();
       } else {
         // succeeded / failed（不可重试）/ timeout：终态 ACK，不重试（契约 §8）。
         msg.ack();
       }
     });
+  }
+
+  /**
+   * 死信发布：原报文字节按映射主题入死信流；发布失败不改变终态处置（仅留痕告警）。
+   * 不携带 Nats-TTL：死信不吃逐消息 TTL，过期只靠流 max_age=7d。
+   */
+  private sendToDlq(msg: JsMsg, reason: DlqReason): void {
+    const producer = this.dlq;
+    if (producer === null) return;
+    void producer
+      .publish({
+        subject: dlqSubjectFor(msg.subject),
+        data: msg.data,
+        reason,
+        stream: this.config.streamName,
+        consumer: this.config.durableName,
+        deliveryCount: msg.info.deliveryCount,
+      })
+      .catch((error) => {
+        console.error(`[agentd] 死信发布失败: ${error instanceof Error ? error.message : String(error)}`);
+      });
   }
 
   private requireIdempotency(): IdempotencyHook {
