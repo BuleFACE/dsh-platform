@@ -586,6 +586,7 @@
       "status_note": "2026-12-11 代码 + 7 条单测就位；本地 agentd 121 用例全绿、lint/typecheck 零告警零错。状态=verify，不记已完成；真机复验归批次头出镜像后执行。遗留：四个 DLQ_* 错误码待契约线登记；MAX_DELIVER 与消费者 max_deliver 脱钩问题另批处理。｜GitHub 合并端点 404，改走 Git Data API 落仓，PR #349 仅作可见性；内容以 batch/33 头 dcb4228 为准。｜2026-12-11 真机复验通过（dsh23 192.168.66.10，镜像 b30-4416e4f，run 48688072718）：6 条命令全 202，两条（01M9HB1QAZHC30CHPK3SZHHY4Y / 01M9HB1QFDFXWMPQHV3GS1EM0A）dc=3 转死信；窗内门面直接 failed + DLQ_MAX_DELIVER_EXCEEDED，不再挂 accepted；KV failed/retryable=false/attempt=1，过 480s 窗仍 failed 同码；参数已还原、假桥已清。判据命中，转 completed（evidence_tier A）。边界：死信人工重放终态归属未测；MAX_DELIVER 脱钩仍在；四个 DLQ_* 码待登记。证据：docs/reviews/B33-I22-r3-真机复验-回执.md。｜GitHub 合并端点 404，docs PR 经 Git Data API 落仓，PR 仅作可见性；内容以 batch/33 头为准。",
       "pr": 349,
       "merge_sha": "dcb4228f355a2978833d56a482f9f948191fdc0f",
+      "docs_pr": 352,
       "receipts": [
         "docs/reviews/B33-I22-r3-回执.md",
         "docs/reviews/B33-I22-r3-真机复验-回执.md"
