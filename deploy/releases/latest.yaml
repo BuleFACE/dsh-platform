@@ -1,3 +1,6 @@
+# B33 发布清单（同步器唯一真源）。
+# B33 变更（2026-12-11）：main 6468e24（PR #362，batch/33 合入）→ dsh-image-build run 48772689667（run #59，workflow_dispatch 到 main）→ platform-core:v59 / engine-bridge:v59；agentd:v59 / dsh-runtime:v59 同批产出（不在本清单三组件内）；portal 仍 v6（门户仓未动）。
+#   断网不可回滚（F6 定）：回滚件本地不保，回滚一律从 ACR 现拉指定 tag。
 # B32 发布清单（同步器唯一真源）。
 # B32 变更（2026-12-09）：main 436394b（PR #274，batch/32 合入）→ dsh-image-build run 31 → platform-core:v31 / engine-bridge:v31；portal 仍 v6（门户仓未动）。
 #   I08b（BD36 双层信封）按设计转 B33，未含在本批镜像内。
@@ -23,14 +26,14 @@
 registry:
   host: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com
   namespace: dsh-agent
-batch: 32
+batch: 33
 components:
   platform-core:
-    tag: v31
-    digest: "sha256:0bdb266f8d056696f3745909e35b490e921d38e85e87fcd1eb9022526673964c"
+    tag: v59
+    digest: "sha256:d020bc12a0bd1978395916a3c2b6e99173e8a7312406bd72d62dac0e886366f3"
   engine-bridge:
-    tag: v31
-    digest: "sha256:ca9ac4015d14f98b984de5198a3c3439a358dea552d5f5db2e41bd751e47d6d5"
+    tag: v59
+    digest: "sha256:70d2e02948a16cba66f58da792642bff9a54e76e7d317ccfe45eadb6c80ba763"
   portal:
     tag: v6
     digest: "sha256:4a58d563c9370c5fcffe575dacac200659b4be040d71d039cf49e06325ca5bca"
