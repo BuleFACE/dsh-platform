@@ -463,7 +463,7 @@
         "B33-I11"
       ],
       "files": [
-        "docs/reviews/B33-I12-回执.md",
+        "docs/reviews/B33-I12-失败面-真机回执.md",
         "scripts/"
       ],
       "criteria": "deadline 超时→timeout；连续失败→DLQ；SESSION_EVENTS_TRIMMED→failed 不重试；三条各一份取证",
@@ -483,7 +483,6 @@
       ],
       "status_note": "I12 前必须合入 L01/L02/L03/L04/L05/L07（《总线契约-落地改动单》§一/§三）：DLQ 有生产者（L04）、cancelled 真语义（L05）、ORG_MISMATCH（L07）、四段主题与 v2 信封（L01–L03）。worker.ts 串行交接链 L03→L04→L05→L06，每棒单独 PR、合入后下一棒才开工。本轮（r6）仅完成失败面三条基线取证；DLQ 可见消息、cancelled 真语义、ORG_MISMATCH 攻击面演练待上述前置合入后补取。 2026-12-10 21:58 波次收口：前置 L01–L07 全部合入，真机三条判据全过（见 B33-波次收口-回执.md），I12 可开单。｜2026-12-11 失败面三条判据真机演练通过（dsh23，三臂仍 b30-4030852，未换镜像）：① deadlineMs=800 → `timeout` / `DEADLINE_EXCEEDED`，终态 ACK 不重投；② 假桥 500 `ENGINE_UNAVAILABLE` ×3 投递 → `failed(retryable=true)` 入 DLQ（seq=7，reason `max-deliver-exceeded`，三头齐全，秒级跑完不等 ack_wait）；③ 假桥 400 `SESSION_EVENTS_TRIMMED` → `failed(retryable=false)`，DC=1 ACK 不重投。判据 3 仅证消费侧映射与投递语义，上游 TRIMMED 判定未接进桥（边界见回执 §判据 3）。",
       "receipts": [
-        "docs/reviews/B33-I12-回执.md",
         "docs/reviews/B33-I12-失败面-真机回执.md"
       ],
       "real_machine": "已通过（2026-12-11，dsh23，b30-4030852）：判据 1 deadline→timeout（`DEADLINE_EXCEEDED`，num_ack_pending=0 / num_redelivered=0，DLQ 6→6）；判据 2 500×3→DLQ（`ENGINE_UNAVAILABLE`，attempt=3，retryable=true，DLQ seq=7 三头齐全 Origin-Sequence=60）；判据 3 TRIMMED→failed 不重投（retryable=false，DC=1，DLQ 不变）。边界：判据 3 的 400 由假桥按契约码回，真桥当前装配不产生该码，persistence 适配器接进桥属另案。环境已还原（ENGINE_BASEURL 回 engine-bridge:8100，假桥已杀并清理）；DLQ 终态 7 条、STREAM messages 7。证据：docs/reviews/B33-I12-失败面-真机回执.md。"
