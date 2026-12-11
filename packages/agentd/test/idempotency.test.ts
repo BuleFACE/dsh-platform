@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   IdempotencyService,
+  dlqErrorCode,
   isTerminal,
   makeAcceptedRecord,
   toTerminalRecord,
@@ -171,5 +172,62 @@ describe('幂等判定（内存假存储）', () => {
     const [a, b] = await Promise.all([svc.preProcess(env), svc.preProcess(env)]);
     const kinds = [a.kind, b.kind].sort().join(',');
     expect(kinds).toBe('attach,run');
+  });
+});
+
+describe('死信落定终态回写（B33-I22-r3）', () => {
+  it('记录不存在时兜底落一条 failed/retryable=false，error 带死信原因', async () => {
+    const store = new FakeStore();
+    const svc = new IdempotencyService(store);
+    const env = makeEnv();
+    await svc.settleDlqTerminal(env, 'max-deliver-exceeded');
+    const record = store.records.get(env.commandId)!;
+    expect(record.status).toBe('failed');
+    expect(record.retryable).toBe(false);
+    expect(isTerminal(record)).toBe(true);
+    expect(record.error?.code).toBe('DLQ_MAX_DELIVER_EXCEEDED');
+    expect(record.error?.message).toBe('max-deliver-exceeded');
+    expect(record.endedAt).not.toBeNull();
+  });
+
+  it('既有终态不被死信回写覆盖（终态保护）', async () => {
+    const store = new FakeStore();
+    const svc = new IdempotencyService(store);
+    const env = makeEnv();
+    await svc.preProcess(env);
+    await svc.markRunning(env, store.records.get(env.commandId)!);
+    await svc.settle(env, succeeded, store.records.get(env.commandId)!);
+
+    await svc.settleDlqTerminal(env, 'org-mismatch');
+    const record = store.records.get(env.commandId)!;
+    expect(record.status).toBe('succeeded');
+    expect(record.error).toBeNull();
+  });
+
+  it('可重试失败（非终态）被死信升级为永久 failed/retryable=false', async () => {
+    const store = new FakeStore();
+    const svc = new IdempotencyService(store);
+    const env = makeEnv();
+    await svc.preProcess(env);
+    await svc.markRunning(env, store.records.get(env.commandId)!);
+    await svc.settle(env, retryableFailed, store.records.get(env.commandId)!);
+    const soft = store.records.get(env.commandId)!;
+    expect(soft.status).toBe('failed');
+    expect(soft.retryable).toBe(true);
+
+    await svc.settleDlqTerminal(env, 'max-deliver-exceeded');
+    const hard = store.records.get(env.commandId)!;
+    expect(hard.status).toBe('failed');
+    expect(hard.retryable).toBe(false);
+    expect(isTerminal(hard)).toBe(true);
+    expect(hard.error?.code).toBe('DLQ_MAX_DELIVER_EXCEEDED');
+    expect(hard.error?.message).toBe('max-deliver-exceeded');
+  });
+
+  it('四条死信原因映射到约定错误码，message 保留 reason 原文', () => {
+    expect(dlqErrorCode('invalid-subject')).toBe('DLQ_INVALID_SUBJECT');
+    expect(dlqErrorCode('invalid-envelope')).toBe('DLQ_INVALID_ENVELOPE');
+    expect(dlqErrorCode('org-mismatch')).toBe('DLQ_ORG_MISMATCH');
+    expect(dlqErrorCode('max-deliver-exceeded')).toBe('DLQ_MAX_DELIVER_EXCEEDED');
   });
 });

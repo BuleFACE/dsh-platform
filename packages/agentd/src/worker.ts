@@ -300,6 +300,7 @@ export class AgentdWorker {
             `commandId=${envelope.commandId} deliveryCount=${msg.info.deliveryCount}`,
         );
         this.sendToDlq(msg, 'max-deliver-exceeded');
+        void this.writeDlqTerminal(envelope, 'max-deliver-exceeded');
         msg.term();
         return;
       }
@@ -317,6 +318,7 @@ export class AgentdWorker {
       // L04：最后一次投递（max_deliver 用尽）兜底入死信，避免异常路径丢消息不留痕。
       if (msg.info.deliveryCount >= MAX_DELIVER) {
         this.sendToDlq(msg, 'max-deliver-exceeded');
+        void this.writeDlqTerminal(envelope, 'max-deliver-exceeded');
       }
       try {
         msg.nak();
@@ -339,6 +341,7 @@ export class AgentdWorker {
       );
       this.orgLimiter.release(orgId);
       this.sendToDlq(msg, 'org-mismatch');
+      void this.writeDlqTerminal(envelope, 'org-mismatch');
       msg.term();
       return;
     }
@@ -378,6 +381,7 @@ export class AgentdWorker {
         // L04：最后一次投递（max_deliver 用尽）之前先把原报文入死信；其余投递照常 NAK 重投。
         if (msg.info.deliveryCount >= MAX_DELIVER) {
           this.sendToDlq(msg, 'max-deliver-exceeded');
+          void this.writeDlqTerminal(envelope, 'max-deliver-exceeded');
         }
         msg.nak();
       } else {
@@ -418,6 +422,30 @@ export class AgentdWorker {
       .catch((error) => {
         console.error(`[agentd] 死信发布失败: ${error instanceof Error ? error.message : String(error)}`);
       });
+  }
+
+  /**
+   * 死信落定后 best-effort 回写 KV 终态（B33-I22-r3）：`failed` / `retryable=false`，
+   * `error` 带死信原因，让门面 `GET /v1/commands/{cid}` 立刻看到终态，不必等在途窗过期 404。
+   *
+   * - 仅对拿得到 commandId 的路径调用（org-mismatch / max-deliver-exceeded ×3）；
+   *   非法主题、非法信封两条路径 envelope 不完整，跳过 KV 回写、不报错；
+   * - KV 回写失败只告警，**不阻止死信发布与 TERM**（死信留痕优先，行为不比现状差）；
+   * - 终态保护在 `IdempotencyService.settleDlqTerminal` 内，既有终态不被覆盖。
+   */
+  private async writeDlqTerminal(envelope: CommandEnvelope, reason: DlqReason): Promise<void> {
+    const idem = this.idempotency;
+    if (idem === null) return;
+    const service = idem as IdempotencyService;
+    if (typeof service.settleDlqTerminal !== 'function') return;
+    try {
+      await service.settleDlqTerminal(envelope, reason);
+    } catch (error) {
+      console.warn(
+        `[agentd] 死信终态回写失败（不阻死信与 TERM）: commandId=${envelope.commandId} ` +
+          `reason=${reason} ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 
   private requireIdempotency(): IdempotencyHook {
