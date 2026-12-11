@@ -788,7 +788,9 @@
       "receipts": [
         "docs/reviews/B33-封板说明.md"
       ],
-      "status_note": "2026-12-11 封板：PR #<待回填> 合并 <merge_sha 待回填>（双父 main 8259f4d + batch/33 2726711）；tag batch-33 → 6468e24；构建 run 48772689667（#59，workflow_dispatch → main）；platform-core/engine-bridge/agentd/dsh-runtime v59（索引 digest 见封板说明），portal 仍 v6；deploy/releases/latest.yaml 已切 batch 33 / v59 / v59 / v6。dsh23 滚动升级与真机复核未在本批执行，归下发后回执。"
+      "status_note": "2026-12-11 封板：PR #363 合并 3db3268（双父 main 8259f4d + batch/33 2726711 的批次合并 6468e24）；tag batch-33 → 6468e24；构建 run 48772689667（#59，workflow_dispatch → main）；platform-core/engine-bridge/agentd/dsh-runtime v59（索引 digest 见封板说明），portal 仍 v6；deploy/releases/latest.yaml 已切 batch 33 / v59 / v59 / v6。dsh23 滚动升级与真机复核未在本批执行，归下发后回执。",
+      "pr": 363,
+      "merge_sha": "3db3268aaed493661cd7ba94734bfe9861ae26f0"
     },
     {
       "id": "B33-W0-B",
