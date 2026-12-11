@@ -704,6 +704,7 @@
       "notes": "KNOWN-ISSUES 第 3 条；B32 遗留",
       "status_note": "2026-12-11 真机成套通过（dsh23，三臂 b30-4416e4f，13:23:48–13:24:03）：建会话 201 / turn1 201（4 事件）/ turn2 201（4 事件）/ 回放 200（20 事件）/ close 204 / resume resumed=true / 列表 200（41 条）/ 删除 204，末行「全周期试用链跑完，所有断言通过」；**注意：登记插件、登记 MCP 两步为 SKIP，实测 401 UNAUTHORIZED「缺少有效凭据」（部署未配置服务令牌，fail-closed），本轮未验**；且跑通用的是最小补丁后的脚本副本，原件在同环境第 2 步即 400（scope 含词表外取值 plugin:rw）。两段与 P1–P9 补丁清单见回执。清场已执行（撤 test 凭据 cred_i191796955783、删 draft 预设 ps_01M9HEK4G4Q5M7Q69AT50WYQ3D、删明文与 /tmp/i19），env 与三臂镜像复核未变。",
       "pr": 356,
+      "merge_sha": "7fe8422477d1f9cfe36bd88f41bb8a299a364dea",
       "receipts": [
         "docs/reviews/B33-I19-回执.md"
       ],
