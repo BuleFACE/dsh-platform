@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-11T08:25+08:00",
+  "updated_at": "2026-12-11T08:31+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "9f17eda",
+  "base_sha_now": "dcb4228",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -470,7 +470,7 @@
       "verify_cmd": "三条演练命令与输出入回执；DLQ 流可见消息",
       "evidence_tier": "A",
       "on_fail": "演练不通则回到 I06/I07 修，不带病进 W3",
-      "status": "pending",
+      "status": "completed",
       "notes": "",
       "scope": "deadline 超时→timeout；连续失败→DLQ；SESSION_EVENTS_TRIMMED→failed 不重试；三条各一份取证。新增范围：(a) DLQ 生产者缺口——packages/agentd/src/worker.ts:244-257 只 term()，无人发布死信，DSH_COMMANDS_DLQ 实测 0 条，I12 取证 DLQ 前必须先补生产者（对应 L04）；(b) cancel 语义分离——当前 cancel 复用 DELETE /v1/sessions/{sid}，语义是关会话不是断 turn，I12 前必须分离（对应 L05）。",
       "preconditions": [
@@ -481,7 +481,12 @@
         "L05 cancel 与 close 分离、cancel 不排串行链",
         "L07 桥侧 ORG_MISMATCH 组织一致性校验"
       ],
-      "status_note": "I12 前必须合入 L01/L02/L03/L04/L05/L07（《总线契约-落地改动单》§一/§三）：DLQ 有生产者（L04）、cancelled 真语义（L05）、ORG_MISMATCH（L07）、四段主题与 v2 信封（L01–L03）。worker.ts 串行交接链 L03→L04→L05→L06，每棒单独 PR、合入后下一棒才开工。本轮（r6）仅完成失败面三条基线取证；DLQ 可见消息、cancelled 真语义、ORG_MISMATCH 攻击面演练待上述前置合入后补取。 2026-12-10 21:58 波次收口：前置 L01–L07 全部合入，真机三条判据全过（见 B33-波次收口-回执.md），I12 可开单。"
+      "status_note": "I12 前必须合入 L01/L02/L03/L04/L05/L07（《总线契约-落地改动单》§一/§三）：DLQ 有生产者（L04）、cancelled 真语义（L05）、ORG_MISMATCH（L07）、四段主题与 v2 信封（L01–L03）。worker.ts 串行交接链 L03→L04→L05→L06，每棒单独 PR、合入后下一棒才开工。本轮（r6）仅完成失败面三条基线取证；DLQ 可见消息、cancelled 真语义、ORG_MISMATCH 攻击面演练待上述前置合入后补取。 2026-12-10 21:58 波次收口：前置 L01–L07 全部合入，真机三条判据全过（见 B33-波次收口-回执.md），I12 可开单。｜2026-12-11 失败面三条判据真机演练通过（dsh23，三臂仍 b30-4030852，未换镜像）：① deadlineMs=800 → `timeout` / `DEADLINE_EXCEEDED`，终态 ACK 不重投；② 假桥 500 `ENGINE_UNAVAILABLE` ×3 投递 → `failed(retryable=true)` 入 DLQ（seq=7，reason `max-deliver-exceeded`，三头齐全，秒级跑完不等 ack_wait）；③ 假桥 400 `SESSION_EVENTS_TRIMMED` → `failed(retryable=false)`，DC=1 ACK 不重投。判据 3 仅证消费侧映射与投递语义，上游 TRIMMED 判定未接进桥（边界见回执 §判据 3）。",
+      "receipts": [
+        "docs/reviews/B33-I12-回执.md",
+        "docs/reviews/B33-I12-失败面-真机回执.md"
+      ],
+      "real_machine": "已通过（2026-12-11，dsh23，b30-4030852）：判据 1 deadline→timeout（`DEADLINE_EXCEEDED`，num_ack_pending=0 / num_redelivered=0，DLQ 6→6）；判据 2 500×3→DLQ（`ENGINE_UNAVAILABLE`，attempt=3，retryable=true，DLQ seq=7 三头齐全 Origin-Sequence=60）；判据 3 TRIMMED→failed 不重投（retryable=false，DC=1，DLQ 不变）。边界：判据 3 的 400 由假桥按契约码回，真桥当前装配不产生该码，persistence 适配器接进桥属另案。环境已还原（ENGINE_BASEURL 回 engine-bridge:8100，假桥已杀并清理）；DLQ 终态 7 条、STREAM messages 7。证据：docs/reviews/B33-I12-失败面-真机回执.md。"
     },
     {
       "id": "B33-I13",
@@ -522,9 +527,9 @@
       "on_fail": "兜底若影响在途命令正常收尾或误杀正常留流消息，则退回重评",
       "status": "completed",
       "notes": "用户口头叫 I14；台账 I14 已被『反向请求应答器』占用，故顺延为 I22。代码面仅 packages/agentd/**；F7 冻结 commands.controller.ts 未碰；docs/design、deploy、.github 零改动；PR 阶段零构建。",
-      "status_note": "2026-12-11 代码兜底 + 三条单测就位；本地 114 用例全绿、lint/typecheck 过。真机复现证据（dsh23：max_deliver 3→2、PER_ORG 4→1，实验后已还原）与两条机制更正（TTL 逐条删除而非 max_deliver 删消息；KV NOT_FOUND 而非 accepted）见 docs/reviews/B33-I22-回执.md §一/§二。参数约束：默认 D=3、ack_wait=150s、TTL=300s 不满足 TTL ≥ D×ack_wait+处理余量（300<450），修复在默认参数下可能触达不到；需 TTL 提额 ≥460s 或压 max_deliver/ack_wait 二选一（均需报批）。状态=待真机复验，不记已完成。｜2026-12-11 已合入 batch/33（#341 → df0c9cf9，CI 五 job 全绿）。真机复验未执行：本次只换 platform-core（F7），agentd 仍 b30-3426ae5；待参数二选一拍板（TTL ≥460s 或压 D/ack_wait）后再部署 agentd 复验。｜2026-12-11 真机复验通过（dsh23，镜像 b30-4030852，run 48670339663）：6 条命令 HTTP 202，两条（s-i22r2-3/4）留流至 dc=3 转死信，reason=max-deliver-exceeded、Origin-Sequence/Subject/Msg-Id 三头齐全；临时参数 PER_ORG=1/INFLIGHT=8 已还原 4/4；消费者 max_deliver=3/ack_wait=150s 全程未动。判据五项全过，转 completed（evidence_tier A）。证据：docs/reviews/B33-I22-真机复验-回执.md §三/§四/§五。",
-      "pr": 341,
-      "merge_sha": "df0c9cf9e1355a29d9d1d2df080cec59632449df",
+      "status_note": "2026-12-11 代码兜底 + 三条单测就位；本地 114 用例全绿、lint/typecheck 过。真机复现证据（dsh23：max_deliver 3→2、PER_ORG 4→1，实验后已还原）与两条机制更正（TTL 逐条删除而非 max_deliver 删消息；KV NOT_FOUND 而非 accepted）见 docs/reviews/B33-I22-回执.md §一/§二。参数约束：默认 D=3、ack_wait=150s、TTL=300s 不满足 TTL ≥ D×ack_wait+处理余量（300<450），修复在默认参数下可能触达不到；需 TTL 提额 ≥460s 或压 max_deliver/ack_wait 二选一（均需报批）。状态=待真机复验，不记已完成。｜2026-12-11 已合入 batch/33（#341 → df0c9cf9，CI 五 job 全绿）。真机复验未执行：本次只换 platform-core（F7），agentd 仍 b30-3426ae5；待参数二选一拍板（TTL ≥460s 或压 D/ack_wait）后再部署 agentd 复验。｜2026-12-11 真机复验通过（dsh23，镜像 b30-4030852，run 48670339663）：6 条命令 HTTP 202，两条（s-i22r2-3/4）留流至 dc=3 转死信，reason=max-deliver-exceeded、Origin-Sequence/Subject/Msg-Id 三头齐全；临时参数 PER_ORG=1/INFLIGHT=8 已还原 4/4；消费者 max_deliver=3/ack_wait=150s 全程未动。判据五项全过，转 completed（evidence_tier A）。证据：docs/reviews/B33-I22-真机复验-回执.md §三/§四/§五。｜GitHub 合并端点 404，改走 Git Data API 落仓，PR #348 仅作可见性；内容以 batch/33 头 9f17eda 为准。",
+      "pr": 348,
+      "merge_sha": "9f17edaed3e4fb3abae50c2c417546f967946694",
       "receipts": [
         "docs/reviews/B33-I22-回执.md",
         "docs/reviews/B33-I22-真机复验-回执.md"
@@ -550,9 +555,9 @@
       "on_fail": "若 480s 取值影响在途命令正常收尾或引入新的堆积窗口问题，则退回重评",
       "status": "completed",
       "notes": "用户已批准的唯一参数变更；代码面仅 packages/platform-core/src/commands/{config,store,store.test}.ts；未碰 docs/design、deploy、.github、packages/agentd、commands.controller.ts；PR 阶段零构建、不连真机。契约 v2 未把 300s 定为不可改值，但 §二（二）分工表与 §十三 C1 两处 300s 引用需契约线勘误，本单不改契约文档。",
-      "status_note": "2026-12-11 常量提额 + 注释/断言同步入仓；本地 store.test 9 用例通过、eslint/typecheck 零告警零错，全包 1809 通过 / 7 skipped。状态=待真机复验，不记已完成；真机复验归批次头出镜像后执行。｜2026-12-11 真机复验通过：in-stream 头 Nats-TTL=480s（seq 51–56 齐全）、第 3 次投递（t0+300s）存活未被提前删、过 480s 窗门面查 COMMAND_NOT_FOUND，三处实证闭环；转 completed（evidence_tier A）。遗留两暗坑（MAX_DELIVER 与消费者实际 max_deliver 脱钩；转死信后门面不改写 accepted 状态）建议下批立 issue，见回执 §六。",
-      "pr": 346,
-      "merge_sha": "4030852ae81e304f719adde01cb38f624b9f8105",
+      "status_note": "2026-12-11 常量提额 + 注释/断言同步入仓；本地 store.test 9 用例通过、eslint/typecheck 零告警零错，全包 1809 通过 / 7 skipped。状态=待真机复验，不记已完成；真机复验归批次头出镜像后执行。｜2026-12-11 真机复验通过：in-stream 头 Nats-TTL=480s（seq 51–56 齐全）、第 3 次投递（t0+300s）存活未被提前删、过 480s 窗门面查 COMMAND_NOT_FOUND，三处实证闭环；转 completed（evidence_tier A）。遗留两暗坑（MAX_DELIVER 与消费者实际 max_deliver 脱钩；转死信后门面不改写 accepted 状态）建议下批立 issue，见回执 §六。｜代码 PR #346 → 4030852a；GitHub 合并端点 404，改走 Git Data API 落仓，PR #348 仅作可见性；内容以 batch/33 头 9f17eda 为准。",
+      "pr": 348,
+      "merge_sha": "9f17edaed3e4fb3abae50c2c417546f967946694",
       "receipts": [
         "docs/reviews/B33-I22-r2-回执.md",
         "docs/reviews/B33-I22-真机复验-回执.md"
@@ -579,7 +584,9 @@
       "on_fail": "若死信终态回写影响在途 attach 收尾、误覆盖正常终态，或 KV 故障波及死信留痕，则退回重评",
       "status": "verify",
       "notes": "代码面仅 packages/agentd/**；未碰 platform-core / engine-bridge / docs/design / deploy / .github；PR 阶段零构建、不连真机。单一写者复核：命令状态桶写操作全仓仅 agentd idempotency.ts create/put 两处，platform-core 只读，engine-bridge 写的是 dsh_session_headers 桶。新增四个 DLQ_* 错误码，需契约线登记（仓内无现成 DLQ 码表）。worker.ts:61 MAX_DELIVER=3 硬编码本批只记录不修。",
-      "status_note": "2026-12-11 代码 + 7 条单测就位；本地 agentd 121 用例全绿、lint/typecheck 零告警零错。状态=verify，不记已完成；真机复验归批次头出镜像后执行。遗留：四个 DLQ_* 错误码待契约线登记；MAX_DELIVER 与消费者 max_deliver 脱钩问题另批处理。",
+      "status_note": "2026-12-11 代码 + 7 条单测就位；本地 agentd 121 用例全绿、lint/typecheck 零告警零错。状态=verify，不记已完成；真机复验归批次头出镜像后执行。遗留：四个 DLQ_* 错误码待契约线登记；MAX_DELIVER 与消费者 max_deliver 脱钩问题另批处理。｜GitHub 合并端点 404，改走 Git Data API 落仓，PR #349 仅作可见性；内容以 batch/33 头 dcb4228 为准。",
+      "pr": 349,
+      "merge_sha": "dcb4228f355a2978833d56a482f9f948191fdc0f",
       "receipts": [
         "docs/reviews/B33-I22-r3-回执.md"
       ]
@@ -886,7 +893,10 @@
     "C08 勘误（2026-12-09）：I05 资源脚本 TTL 实现单位双错已由 I07 修正，契约 §2.3 已记勘误说明（不升 schemaVersion）；历史回执/台账中的旧提法保留原样",
     "B33-C02 会话分叉转 B34，尚未登记到候选表",
     "B33-C06 组织生命周期 REST 转 B34，尚未登记",
-    "I13 容量模型需要真机压测数据回填"
+    "I13 容量模型需要真机压测数据回填",
+    "agentd `MAX_DELIVER=3` 硬编码与消费者实际 `max_deliver` 脱钩：`worker.ts:61` 常量、`ensureConsumer()` 已存在不 update，运维 `set env`/改消费者都不生效，改小了兜底静默失效；下批候选",
+    "session-persistence-nats 的 TRIMMED 判定未接进桥：判据 3 上游半条真机不可达（真桥当前装配不产生 `SESSION_EVENTS_TRIMMED`），需先把 persistence 适配器接进桥（另案）",
+    "新增 `DLQ_*` 四个错误码待契约线登记：`DLQ_INVALID_SUBJECT` / `DLQ_INVALID_ENVELOPE` / `DLQ_ORG_MISMATCH` / `DLQ_MAX_DELIVER_EXCEEDED`（来自 #349）"
   ],
   "self_check": {
     "no_new_pvc": true,
