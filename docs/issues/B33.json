@@ -587,6 +587,7 @@
       "pr": 349,
       "merge_sha": "dcb4228f355a2978833d56a482f9f948191fdc0f",
       "docs_pr": 352,
+      "docs_merge_sha": "feca0f3bfb88f822e51f077f36e029cdde5c4819",
       "receipts": [
         "docs/reviews/B33-I22-r3-回执.md",
         "docs/reviews/B33-I22-r3-真机复验-回执.md"
