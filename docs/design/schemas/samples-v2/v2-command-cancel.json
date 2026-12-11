@@ -1,0 +1,16 @@
+{
+  "commandId": "01JC4ZAB7N4R8S2T6V0W3X5Y7Z",
+  "sessionId": "s-mfrggzdfmztw",
+  "verb": "cancel",
+  "domain": "business",
+  "type": "command.cancel",
+  "issuedAt": "2026-12-10T04:00:05.120Z",
+  "deadlineMs": 5000,
+  "caller": {
+    "kind": "room-sense",
+    "id": "rs:org-demo"
+  },
+  "payload": {},
+  "producer": "room-sense",
+  "schemaVersion": "2.0"
+}

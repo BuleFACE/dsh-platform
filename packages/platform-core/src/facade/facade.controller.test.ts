@@ -39,10 +39,6 @@ function makeConfig(): PlatformConfig {
       models: [{ id: 'dsh-default', displayName: 'DSH 默认', contextLength: 32768 }],
       warnings: [],
     },
-    scheduler: {
-      warmPool: { min: 0, max: 8, size: 8 },
-      sessionPod: { idleTtlSeconds: 900, maxSessionsPerUser: 4, globalMaxSessions: 8, queueMax: 8 },
-    },
     storage: { mongo: { uri: 'mongodb://127.0.0.1:27017/dsh', dbName: 'dsh' } },
     audit: {
       pg: { enabled: false, url: 'postgres://127.0.0.1:5432/dsh', poolMax: 5 },

@@ -6,6 +6,24 @@
 # 由 initContainer 以 root 拷到 profiles/sdk/，绕过目录 root 属主、node(1000) 不可写；node_modules 仍走 b32-pkg 嵌套挂载。
 # apply 顺序：先 headless-profile-configmap.yaml 与 sdk-profile-configmap.yaml（ConfigMap），再本文件。
 # 依据：BL-D01/D05、B31-I09b；回执 docs/reviews/B31-dsh-home-emptyDir-回执.md。
+# B33-W0-A 清障（2026-12-09）：两个镜像 tag 拉到发布口径 v31（原主容器 engine-bridge-test:b30-16ba833、
+#   initContainer engine-bridge:v23 均为脏 tag）；三处 hostPath 改为占位 __DSH_*_HOSTPATH__，
+#   由 deploy/k8s/dsh23/render-hostpaths.sh 渲染：不设环境变量时回落现网值（下方 3 行），
+#   换机用 DSH_RUNTIME_HOSTPATH / DSH_SHIM_HOSTPATH / DSH_B32PKG_HOSTPATH 覆盖。
+#   现网默认值（=渲染器默认，勿删）：
+#     DSH_RUNTIME_HOSTPATH=/home/raticat/b31-runtime/runtime/dsh
+#     DSH_SHIM_HOSTPATH=/home/raticat/dsh23-src/deploy/docker
+#     DSH_B32PKG_HOSTPATH=/home/raticat/b32-pkg
+#   hostPath type 保持 Directory 不变：新机缺目录仍会 ContainerCreating，这是刻意保留的显式失败
+#   （改 DirectoryOrCreate 会静默建空目录、运行到 profile 物化阶段才炸）。
+# B33-W0-C 回填（2026-12-09）：B32 ARM64 回执 v3（docs/reviews/B32-ARM64-清障-回执-补.md）里三处
+#   「现场手改、别人复现不了」的补丁入仓。本文件两处：
+#   ① F-1：文件尾追加 ClusterIP Service engine-bridge（8100→8100）。此前清单只有 Deployment，
+#      而 platform-core 的 DSH__ENGINE__BASEURL 指向 engine-bridge.dsh23.svc.cluster.local:8100，
+#      无 Service 即无 DNS → 建会话 500 ENGINE_UNAVAILABLE（现场 `TypeError: fetch failed`）。
+#   ② D4：DSH_GITEA_BASE_URL 由写死的现网 x86 地址改为占位 __DSH_GITEA_BASE_URL__，
+#      由 render-hostpaths.sh 注入，默认值仍是原写死值 → 不设变量时输出与改前逐字一致。
+#      clone 失败会 fail-closed（materializeProfile 不拉起常驻进程），所以此项是硬依赖，不是可选件。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,7 +57,10 @@ spec:
         - name: DSH_SDK_PROFILE
           value: sdk
         - name: DSH_GITEA_BASE_URL
-          value: http://192.168.66.10:3300
+          # 占位，由 render-hostpaths.sh 渲染；默认 http://192.168.66.10:3300（=改前写死值）。
+          # 换环境/ARM64 时置 DSH_GITEA_BASE_URL=http://<gitea 或 git-standin 的集群内地址>:3300。
+          # 仅测试脚手架可用 deploy/k8s/dsh23/git-standin.yaml（生产必须接真实 Gitea）。
+          value: __DSH_GITEA_BASE_URL__
         - name: DSH_GITEA_REPO
           value: dsh-user-1/dsh-config
         - name: DSH_GITEA_TOKEN
@@ -86,7 +107,7 @@ spec:
             secretKeyRef:
               key: INTERNAL_TOKEN
               name: dsh-tokens
-        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge-test:b30-16ba833
+        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v31
         imagePullPolicy: IfNotPresent
         name: engine-bridge
         ports:
@@ -143,7 +164,7 @@ spec:
           && mkdir -p /app-dsh-home/profiles/sdk && cp -f /sdk-src/package.json /sdk-src/cordis.yml
           /sdk-src/cordis.patch.yml /app-dsh-home/profiles/sdk/
           && chown -R 1000:1000 /app-dsh-home/profiles
-        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v23
+        image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/engine-bridge:v31
         imagePullPolicy: IfNotPresent
         name: home-perm-seed
         resources: {}
@@ -168,7 +189,7 @@ spec:
       terminationGracePeriodSeconds: 30
       volumes:
       - hostPath:
-          path: /home/raticat/b31-runtime/runtime/dsh
+          path: __DSH_RUNTIME_HOSTPATH__
           type: Directory
         name: dsh-runtime
       - emptyDir:
@@ -178,7 +199,7 @@ spec:
           sizeLimit: 1Gi
         name: dsh-home
       - hostPath:
-          path: /home/raticat/dsh23-src/deploy/docker
+          path: __DSH_SHIM_HOSTPATH__
           type: Directory
         name: shim-script
       - configMap:
@@ -190,6 +211,33 @@ spec:
           name: dsh-sdk-profile
         name: sdk-src
       - hostPath:
-          path: /home/raticat/b32-pkg
+          path: __DSH_B32PKG_HOSTPATH__
           type: Directory
         name: b32-pkg
+---
+# B33-W0-C · F-1：engine-bridge ClusterIP Service（补清单缺陷）
+# 依据：B32 ARM64 回执 v3 §5 D3 / §六 步骤 9——清单只有 Deployment，platform-core 的
+#   DSH__ENGINE__BASEURL=http://engine-bridge.dsh23.svc.cluster.local:8100 解析不到 →
+#   POST /internal/sessions 500 ENGINE_UNAVAILABLE，platform-core 日志 `TypeError: fetch failed`；
+#   现场用 `kubectl expose` 补建后才通，属清单缺陷而非运行时问题。
+# 口径：只加对象，不改 Deployment 任何字段（含 selector/template/labels）。
+#   selector 与 Deployment 的 spec.selector.matchLabels 同为 app=engine-bridge，两边改名须同步。
+#   port 8100 → targetPort 8100（容器 containerPort 8100，protocol TCP 一致），Service 名与
+#   DSH__ENGINE__BASEURL / ENGINE_BRIDGE_SERVICE 占位指向的名字逐字一致，改名即断 DNS。
+# 无占位符：render-hostpaths.sh 渲染后本段应逐字不变。
+apiVersion: v1
+kind: Service
+metadata:
+  name: engine-bridge
+  namespace: dsh23
+  labels:
+    app: engine-bridge
+spec:
+  type: ClusterIP
+  selector:
+    app: engine-bridge
+  ports:
+    - name: http
+      port: 8100
+      targetPort: 8100
+      protocol: TCP

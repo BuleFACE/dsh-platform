@@ -1,10 +1,11 @@
 # 门户 LibreChat 二开 Deployment + Service（3080）。
-# 镜像占位：__REGISTRY__/__NAMESPACE__/dsh-portal-librechat:__IMAGE_TAG__，由 overlay 替换。
+# 镜像占位：__REGISTRY__/__NAMESPACE__/portal:__IMAGE_TAG__，由 overlay 替换。
+# ACR 实测仓库名为 dsh-agent/portal（dsh-portal-librechat 为 NAME_UNKNOWN，B32 ARM64 预检取证）。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: portal
-  namespace: dsh-platform
+  namespace: dsh23
   labels:
     dsh/app: portal
 spec:
@@ -20,7 +21,7 @@ spec:
       terminationGracePeriodSeconds: 20
       containers:
         - name: portal
-          image: "__REGISTRY__/__NAMESPACE__/dsh-portal-librechat:__IMAGE_TAG__"
+          image: "__REGISTRY__/__NAMESPACE__/portal:__IMAGE_TAG__"
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 3080
@@ -107,7 +108,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: portal
-  namespace: dsh-platform
+  namespace: dsh23
   labels:
     dsh/app: portal
 spec:

@@ -1,0 +1,26 @@
+{
+  "name": "@deepseek-ai/dsh-agentd",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DSH agentd worker（B33-I07）：JetStream 消费 dsh.cmd.>、按 sessionId 串行、inflight 上限 16、终态 ACK / 失败 NAK、SIGTERM drain；commandId 幂等 + 结果落盘 dsh_command_state KV；REST 门面归 I08",
+  "type": "commonjs",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "require": "./dist/index.js",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "lint": "eslint src --max-warnings=0",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "nats": "2.29.3"
+  }
+}

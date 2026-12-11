@@ -1,0 +1,9 @@
+data: {"id":"chatcmpl-1796807608-yv4r2c","object":"chat.completion.chunk","created":1796807608,"model":"dsh-default","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1796807608-yv4r2c","object":"chat.completion.chunk","created":1796807608,"model":"dsh-default","choices":[{"index":0,"delta":{"content":"The user is asking for a baseline probe reply - just the single word \"OK\"."},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1796807608-yv4r2c","object":"chat.completion.chunk","created":1796807608,"model":"dsh-default","choices":[{"index":0,"delta":{"content":"OK"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1796807608-yv4r2c","object":"chat.completion.chunk","created":1796807608,"model":"dsh-default","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]

@@ -76,6 +76,36 @@ function asString(value: unknown): string | undefined {
 }
 
 /**
+ * L07 读取请求携带的组织 id（`X-Org-Id` 头；契约 v2 §九（二）组织一致性校验）。
+ * 去两端空白；缺头/空串返回 undefined，走兼容窗口放行口径。
+ */
+function readOrgIdHeader(req: http.IncomingMessage): string | undefined {
+  const provided = typeof req.headers['x-org-id'] === 'string' ? req.headers['x-org-id'] : undefined;
+  if (provided === undefined) return undefined;
+  const trimmed = provided.trim();
+  return trimmed === '' ? undefined : trimmed;
+}
+
+/**
+ * L07 执行类路由统一组织一致性校验：不符抛 `403 ORG_MISMATCH` 且不执行；
+ * 缺请求头 / 会话未登记归属走兼容窗口放行并记告警，不 fail-closed 打断现网。
+ */
+function assertOrgAffiliation(req: http.IncomingMessage, runner: EngineRunner, sessionId: string): void {
+  const requestOrgId = readOrgIdHeader(req);
+  const outcome = runner.checkOrgAffiliation(sessionId, requestOrgId);
+  if (outcome.status === 'deny') {
+    throw new BridgeHttpError(403, 'ORG_MISMATCH', `会话 ${sessionId} 组织归属与请求 orgId 不符`);
+  }
+  if (outcome.reason === 'missing-request') {
+    console.warn(`[bridge] 组织归属校验：请求未携带 X-Org-Id，兼容窗口放行 session=${sessionId}`);
+  } else if (outcome.reason === 'missing-record') {
+    console.warn(
+      `[bridge] 组织归属校验：会话未登记组织归属，兼容窗口放行 session=${sessionId} requestOrg=${requestOrgId}`,
+    );
+  }
+}
+
+/**
  * 解析会话 `resume` 标志（B32-I07）：
  * - 布尔原样接受；字符串仅接受 `"true"` / `"false"`；省略按 false；
  * - 数字、对象、数组、`"yes"` 等其他形态一律 400 `INVALID_RESUME`，不静默降级。
@@ -172,6 +202,10 @@ async function handle(
     const cwd = asString(body.cwd);
     const env = body.env && typeof body.env === 'object' ? (body.env as Record<string, string>) : undefined;
     const agentPreset = asString(body.agentPreset);
+    // L07 归属登记：取值顺序 `X-Org-Id` 头 → body `orgId` → body.metadata.orgId，头为准。
+    const bodyMetadata =
+      body.metadata && typeof body.metadata === 'object' ? (body.metadata as Record<string, unknown>) : undefined;
+    const orgId = readOrgIdHeader(req) ?? asString(body.orgId) ?? asString(bodyMetadata?.orgId);
     if (sessionId !== undefined && !SESSION_ID_RE.test(sessionId)) {
       throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
     }
@@ -180,7 +214,7 @@ async function handle(
       throw new BridgeHttpError(400, 'INVALID_PRESET_ID', 'agentPreset 含非法字符');
     }
     const resume = parseResumeFlag(body.resume);
-    const record = runner.openSession({ sessionId, cwd, env, agentPreset, resume });
+    const record = runner.openSession({ sessionId, cwd, env, agentPreset, resume, orgId });
     // 通道休眠时响应体与既有契约完全一致；仅在通道启用时回带装载结果（mounted/dormant/unwired/failed）。
     if (agentPreset !== undefined && presetChannel.enabled) {
       // 续接与否**不取 record.resumed**：runner 的 resumed 只表示「客户端带了已知 id」，
@@ -257,6 +291,8 @@ async function handle(
     if (!SESSION_ID_RE.test(sid)) {
       throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
     }
+    // L07 组织一致性校验：不符直接 403 ORG_MISMATCH，不进入执行链（不起子进程、不占在途锁）。
+    assertOrgAffiliation(req, runner, sid);
     const body = await parseJsonBody(req, config.maxBodyBytes);
     const turn = body as TurnRequest;
     if (typeof turn.input !== 'string' || turn.input.trim() === '') {
@@ -328,6 +364,8 @@ async function handle(
     if (!SESSION_ID_RE.test(sid)) {
       throw new BridgeHttpError(400, 'INVALID_SESSION_ID', 'sessionId 含非法字符');
     }
+    // L07 组织一致性校验：不符直接 403 ORG_MISMATCH，不触达在途 run。
+    assertOrgAffiliation(req, runner, sid);
     const result = await runner.cancelSession(sid);
     sendJson(res, 202, { sessionId: sid, ...result });
     return;
@@ -377,6 +415,8 @@ async function handle(
   const deleteMatch = path.match(/^\/v1\/sessions\/([A-Za-z0-9._-]+)$/);
   if (req.method === 'DELETE' && deleteMatch) {
     const sid = deleteMatch[1] as string;
+    // L07 组织一致性校验：不符直接 403 ORG_MISMATCH，不收尾在途 run。
+    assertOrgAffiliation(req, runner, sid);
     if (!runner.getSession(sid)) {
       // 未知会话：404 NOT_FOUND；适配器侧按幂等放行，重复关闭可据此观测桥内已清空
       throw new BridgeHttpError(404, 'NOT_FOUND', `桥会话不存在: ${sid}`);

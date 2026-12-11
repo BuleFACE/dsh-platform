@@ -45,6 +45,30 @@ jobs:
       - name: Runtime dependency guard（登记的运行期依赖必须留在 dependencies，不得落回 devDependencies）
         run: node scripts/ci/check-runtime-deps.mjs
 
+  envelope-schema:
+    name: envelope-schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      # B33-I02 / G-4 门：BD36 命令信封 v1 的 JSON Schema 必须能校验六条样例
+      # （valid / degraded / invalid 各型），实际结果与期望不符即失败。
+      # 零三方依赖脚本；不装 pnpm、不构建镜像、不登录 ACR、不 push registry。
+      - name: Command envelope v1 schema gate（G-4）
+        run: node scripts/ci/validate-command-envelope.mjs
+
+      # B33-L01：v2 命令信封 schema 双版本校验（samples-v2/ 独立目录），
+      # 与 v1 步骤并存、互不替换；样例未登记或结果与期望不符即失败。
+      - name: Command envelope v2 schema gate（samples-v2）
+        run: node scripts/ci/validate-command-envelope.mjs --schema docs/design/schemas/b33-command-envelope.v2.json --samples docs/design/schemas/samples-v2
+
   lint:
     name: lint
     runs-on: ubuntu-latest

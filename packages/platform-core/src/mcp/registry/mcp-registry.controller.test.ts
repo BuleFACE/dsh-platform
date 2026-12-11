@@ -9,11 +9,13 @@
  *   ④ 响应脱敏：token、Authorization、私钥键打码，序列化响应不含明文（断言）。
  */
 
+import type { IncomingMessage } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import {
   McpRegistryController,
   matchMcpRegistryRoute,
   staticMcpTokenAuth,
+  readMcpRegistryBody,
   type McpConnectionTester,
   type McpRegistryControllerOptions,
   type McpRegistryHttpRequest,
@@ -381,5 +383,37 @@ describe('test · 连接测试', () => {
     const res = await controller.handleHttp(req({ method: 'POST', path: '/v1/mcp/servers/mcp_missing/test' }));
     expect(res.status).toBe(404);
     expect(JSON.parse(res.body).error.code).toBe('MCP_SERVER_NOT_FOUND');
+  });
+});
+
+/* ───────────────────────────── B33-I03 · body 读取优先级 ───────────────────────────── */
+
+function fakeMcpReq(init: { body?: unknown; chunks?: string[] }): IncomingMessage {
+  const req: Record<string | symbol, unknown> = {};
+  if ('body' in init) req.body = init.body;
+  req[Symbol.asyncIterator] = async function* iterate() {
+    for (const chunk of init.chunks ?? []) yield Buffer.from(chunk, 'utf8');
+  };
+  return req as unknown as IncomingMessage;
+}
+
+describe('B33-I03 · readMcpRegistryBody：已解析过就直接用，没解析才读流', () => {
+  it('express.json 已解析成对象 → 重新序列化，不再读空流（流是空的）', async () => {
+    const text = await readMcpRegistryBody(fakeMcpReq({ body: { name: 'e2e-mcp' } }), 1024);
+    expect(JSON.parse(text as string)).toEqual({ name: 'e2e-mcp' });
+  });
+
+  it('已解析成字符串（text/plain）→ 原样回，不二次 JSON 编码', async () => {
+    expect(await readMcpRegistryBody(fakeMcpReq({ body: 'a=1' }), 1024)).toBe('a=1');
+  });
+
+  it('未解析（无 body）→ 读流拼起来', async () => {
+    const text = await readMcpRegistryBody(fakeMcpReq({ chunks: ['{"name":', '"x"}'] }), 1024);
+    expect(text).toBe('{"name":"x"}');
+  });
+
+  it('已解析但序列化后超限 → null（调用方回 400）', async () => {
+    const body = { blob: 'y'.repeat(1025) };
+    expect(await readMcpRegistryBody(fakeMcpReq({ body }), 1024)).toBeNull();
   });
 });

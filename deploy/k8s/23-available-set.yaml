@@ -68,7 +68,8 @@ spec:
     spec:
       containers:
         - name: nats
-          image: nats:2.15-alpine
+          # 2.15 是基线，2.10 为历史欠账，2026-12-10 现场已升 2.15.3；JetStream 数据格式升级后不可回滚。
+          image: nats:2.15.3-alpine
           args: ["-js", "-sd", "/data", "-p", "4222"]
           ports: [{ containerPort: 4222 }]
           volumeMounts: [{ name: data, mountPath: /data }]

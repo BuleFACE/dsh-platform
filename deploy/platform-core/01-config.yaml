@@ -6,7 +6,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: platform-core-config
-  namespace: dsh-platform
+  namespace: dsh23
   labels:
     dsh/app: platform-core
 data:
@@ -20,7 +20,11 @@ data:
   # adapter: mock（本地造假引擎）| dsh-bridge（引擎 Pod 内桥）
   DSH__ENGINE__ADAPTER: "dsh-bridge"
   # resolver: static（直接用 baseUrl）| scheduler（调度器 allocate/release）
-  DSH__ENGINE__RESOLVER: "scheduler"
+  # 占位说明（B33-W0-C / D2）：__DSH_ENGINE_RESOLVER__ 由 deploy/k8s/dsh23/render-hostpaths.sh 渲染，
+  #   默认 scheduler（= 改前值，有调度器的老环境字节不变）。没部署调度器的新机/ARM64 单机置
+  #   DSH_ENGINE_RESOLVER=static，此时必须同时给 DSH__ENGINE__BASEURL（下一行，渲染后为
+  #   http://<engine-bridge Service>:8100）。取舍与报错特征见 deploy/k8s/dsh23/README.md §4。
+  DSH__ENGINE__RESOLVER: "__DSH_ENGINE_RESOLVER__"
   # 调度器 Service 地址（集群内 DNS；命名空间/服务名按既有 deploy/scheduler 清单）。
   # 占位说明：__SCHEDULER_SERVICE__ 由部署 overlay 替换为 <service>.<namespace>，禁止写死测试/生产 IP。
   DSH__ENGINE__SCHEDULERURL: "http://__SCHEDULER_SERVICE__:8200"
@@ -75,7 +79,7 @@ data:
   DSH__IDENTITY__ENABLED: "true"
   DSH__IDENTITY__PG__POOLMAX: "5"
   DSH__IDENTITY__ES256_KID: "dsh-1"
-  DSH__AUTH__PORTALURL: "http://portal.dsh-platform.svc.cluster.local:3080"
+  DSH__AUTH__PORTALURL: "http://portal.dsh23.svc.cluster.local:3080"
   DSH__AUTH__MAXTOKENAGESECONDS: "300"
   # 服务凭据白名单（JSON）：收敛不放大，只列每个 clientId 允许的 scope
   DSH__IDENTITY__CLIENTSCOPES: "{\"svc-demo\":[\"event:write\"]}"
@@ -90,7 +94,7 @@ data:
   # ---- butler（I46：/mcp 工具面、/v1/ticker/fire、唤醒循环）----
   # 注意：这一组是 BUTLER_* 前缀（I46 直接读 process.env），envFrom 注入后即可见。
   BUTLER_ENABLED: "true"
-  BUTLER_NATS_URL: "nats://nats.dsh-platform.svc.cluster.local:4222"
+  BUTLER_NATS_URL: "nats://nats.dsh23.svc.cluster.local:4222"
   BUTLER_TICKER_ENABLED: "true"
   BUTLER_TICKER_INTERVAL_MS: "15000"
   BUTLER_MAX_CONCURRENT_ORGS: "4"
@@ -103,7 +107,7 @@ data:
   # ---- events（I35：/v1/events 人工注入入口，缺省开）----
   DSH__EVENTS__ENABLED: "true"
   # 与 C7/butler 同一条 NATS；显式写出来，免得靠回落链在别的部署里撞 127.0.0.1:4222
-  DSH__EVENTS__NATS__URL: "nats://nats.dsh-platform.svc.cluster.local:4222"
+  DSH__EVENTS__NATS__URL: "nats://nats.dsh23.svc.cluster.local:4222"
   DSH__EVENTS__UID: "u-events-writer"
   DSH__EVENTS__ORGID: "org-a"
   DSH__EVENTS__CONNECT_TIMEOUT_MS: "10000"

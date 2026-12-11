@@ -1,0 +1,13 @@
+{
+  "requestId": "01JC4ZC5P9Q3R7S1T4V6W8X0Y2",
+  "commandId": "01JC4Z9K3M8Q2V7T5R1W6X0Y4B",
+  "sessionId": "s-mfrggzdfmztw",
+  "kind": "approval",
+  "tier": "write",
+  "prompt": "是否允许写入 /workspace/out/report.md？",
+  "deadlineMs": 110000,
+  "defaultAction": "deny",
+  "domain": "business",
+  "type": "interaction.request",
+  "traceId": "b7c1e0d2"
+}

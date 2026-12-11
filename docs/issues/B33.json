@@ -1,6 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
+  "updated_at": "2026-12-11T19:12+08:00",
+  "progress_log": "docs/reviews/B33-推进日志.md",
+  "base_sha_now": "6e273f3",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -8,7 +11,7 @@
   "base_sha": "b2b377e0",
   "pr_target": "batch/33",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 21,
+  "total_issues": 29,
   "status_legend": {
     "pending": "未开始",
     "in_progress": "进行中",
@@ -17,18 +20,119 @@
     "blocked": "阻塞"
   },
   "waves": {
-    "0": { "id": "W0", "theme": "清障与口径", "members": ["I01", "I02", "I03", "I04"], "status": "pending", "note": "4 条并行，文件互斥：docs / engine-bridge / platform-core / deploy" },
-    "1": { "id": "W1", "theme": "命令面骨架", "members": ["I05", "I06", "I07", "I08", "I09", "I10"], "status": "pending", "note": "I05 定契约后 I06→I07→I08 串行；I09→I10 串行且都在 engine-bridge" },
-    "2": { "id": "W2", "theme": "真机打通", "members": ["I11", "I12", "I13"], "status": "pending", "note": "I11 首跳全链，I12/I13 依赖 I11" },
-    "3": { "id": "W3", "theme": "Room Sense", "members": ["I14", "I15", "I16", "I17"], "status": "pending", "note": "I14 与 I15/I16 可并行；I17 依赖 I15/I16" },
-    "4": { "id": "W4", "theme": "收口", "members": ["I18", "I19", "I20", "I21"], "status": "pending", "note": "I18/I19 可并行，I20 收口，I21 封板" }
+    "0": {
+      "id": "W0",
+      "theme": "清障与口径",
+      "members": [
+        "I01",
+        "I02",
+        "I03",
+        "I04",
+        "W0-A",
+        "W0-B",
+        "W0-C",
+        "W0-D"
+      ],
+      "status": "in_progress",
+      "note": "4 条并行，文件互斥：docs / engine-bridge / platform-core / deploy；追加项 W0-A 待验证（#283）、W0-B 镜像侧完成（#287）、W0-C 进行中（#285）、W0-D 口径已定（不占编号，双实例并存只记录不动手）；I01/I02 待验证（#289），I03/I04 待验证（#290/#288）；四门 G-1/G-2/G-3/G-4 全过（G-2 于 2026-12-09 真机不重启路径跑完）→ W1 已开闸，I05 已派单"
+    },
+    "1": {
+      "id": "W1",
+      "theme": "命令面骨架",
+      "members": [
+        "I05",
+        "I06",
+        "I07",
+        "I08",
+        "I09",
+        "I10"
+      ],
+      "status": "in_progress",
+      "note": "I05 待验证（契约+脚本+单测+命令样例入仓）；I06→I07→I08 串行；I09→I10 串行且都在 engine-bridge；I09 待验证（#317，files 字段已纠错，暖池真实归属 packages/scheduler + deploy/scheduler）；I10 待验证（#320，按 on_fail 降级 warn 模式并登记）；I09/I10 已完成（波次收口真机复验通过）"
+    },
+    "2": {
+      "id": "W2",
+      "theme": "真机打通",
+      "members": [
+        "I11",
+        "I12",
+        "I13",
+        "I22"
+      ],
+      "status": "pending",
+      "note": "I11 首跳全链，I12/I13 依赖 I11"
+    },
+    "3": {
+      "id": "W3",
+      "theme": "Room Sense",
+      "members": [
+        "I14",
+        "I15",
+        "I16",
+        "I17"
+      ],
+      "status": "pending",
+      "note": "I14 与 I15/I16 可并行；I17 依赖 I15/I16"
+    },
+    "4": {
+      "id": "W4",
+      "theme": "收口",
+      "members": [
+        "I18",
+        "I19",
+        "I20",
+        "I21"
+      ],
+      "status": "pending",
+      "note": "I18/I19 可并行，I20 收口，I21 封板"
+    }
   },
-  "critical_path": ["I05", "I06", "I07", "I08", "I11", "I12", "I18", "I21"],
+  "critical_path": [
+    "I05",
+    "I06",
+    "I07",
+    "I08",
+    "I11",
+    "I12",
+    "I18",
+    "I21"
+  ],
   "gates": {
-    "G-1": { "name": "NATS 能力门", "criteria": "测试机建临时流 B33_GATE(b33.gate.>, max_age=1h)，走通 publish/consume/KV put-get/TTL 后删除，出回执", "on_fail": "参数不符则重定命令面参数，W1 顺延" },
-    "G-2": { "name": "引擎门", "criteria": "v31 真机复测 idle 5min 摘除 / 池上限 16 / 心跳 120s / session/resume 成功一次", "on_fail": "引擎参数变化则重算 I13 容量模型" },
-    "G-3": { "name": "门面基线门", "criteria": "抓 POST /v1/chat/completions、POST /v1/sessions、GET /v1/sessions/{sid}/agui/* 现状样本入仓", "on_fail": "样本不可复现则先修观测，不进 W1" },
-    "G-4": { "name": "信封冻结门", "criteria": "BD36 双层信封 schema 定稿（payload.dsh 字段集 + 无即降级规则），JSON Schema 入仓并通过 3 条样例", "on_fail": "schema 定不下来则 I02 与 I05 同批重设计" }
+    "G-1": {
+      "name": "NATS 能力门",
+      "criteria": "测试机建临时流 B33_GATE(b33.gate.>, max_age=1h)，走通 publish/consume/KV put-get/TTL 后删除，出回执",
+      "on_fail": "参数不符则重定命令面参数，W1 顺延",
+      "result": "门已过（真机）",
+      "result_evidence": "scripts/ci/b33-g1-nats-gate.mjs 在 ns dsh23 platform-core Pod 内跑（NATS_URL=nats://nats:4222）：connect / stream.create(B33_GATE, b33.gate.>, max_age=1h, file, replicas=1) / publish(seq=1,2,3) / publish.dedupe(duplicate=true) / consume(3/3) / kv.put-get / kv.ttl(桶 ttl=2s，3.5s 后 get=null) / cleanup 全 PASS，exit 0；allow_msg_ttl 记 SKIP（服务端 2.10.29 返 400）。见 docs/reviews/B33-G1-回执.md",
+      "limitation": "L1：逐消息 TTL（allow_msg_ttl）不可用，命令面过期只能靠 KV 桶级 ttl=24h"
+    },
+    "G-2": {
+      "name": "引擎门",
+      "criteria": "v31 真机复测 idle 5min 摘除 / 池上限 16 / 心跳 120s / session/resume 成功一次",
+      "on_fail": "引擎参数变化则重算 I13 容量模型",
+      "result": "门已过（真机，2026-12-09，不重启路径）",
+      "result_evidence": "ns dsh23/engine-bridge-858dbcdbf6-6kz24（image engine-bridge:v31、node v24.23.0、restarts=0）现场取证：池上限 16 与心跳 120s 以运行态镜像内构建产物判定（/app/dist/sdk-host.js:32 DEFAULT_MAX_PROCESSES=16、:34 DEFAULT_HEARTBEAT_TIMEOUT_MS=120_000；Pod env 无 POOL/IDLE/HEARTBEAT 覆盖；/app/dist/main.js:39-44 装配未传池参数）；idle 摘除实测（turn 12:00:04 结束 references 归零 → /proc 枚举常驻子进程 pid 954 于 12:01:53、12:02:40 在，12:06:50 消失，理论窗口 12:05:04–12:05:09 与 sweep=5s 一致）；session/resume 实测（platform-core POST /v1/sessions/{id}/resume=201 resumed:true status:ready；engine-bridge /v1/sessions 带 resume:true=200 resumed:true eventCount:0）。未执行 rollout restart，Pod 全程 restarts=0。见 docs/reviews/B33-G2-回执.md",
+      "not_observed": "池上限 16 的第 17 键 POOL_FULL 与心跳 120s 的失活强杀两条行为观测未做（需 17 个不同池键或故障注入），按用户口径以运行态配置判定"
+    },
+    "G-3": {
+      "name": "门面基线门",
+      "criteria": "抓 POST /v1/chat/completions、POST /v1/sessions、GET /v1/sessions/{sid}/agui/* 现状样本入仓",
+      "on_fail": "样本不可复现则先修观测，不进 W1",
+      "result": "门已过（真机）",
+      "result_evidence": "scripts/ci/b33-g3-capture.sh 在测试机跑一轮（flag off）：POST /v1/chat/completions=201(SSE)、POST /v1/sessions=404、POST /internal/sessions=201、agui snapshot/events/stream=200/200/200、DELETE /internal/sessions/{sid}=204，curlFailures=0；样本入仓 docs/reviews/assets/B33-G3/（16 文件，已脱敏）。见 docs/reviews/B33-G3-回执.md",
+      "field_notes": [
+        "F1：POST /v1/sessions 现状 404，真实入口是 POST /internal/sessions（需 userId）",
+        "F2：agui/* 只认 DSH__C7__INTERNAL_TOKEN；session.controller.d.ts 注释写与 archive 同一套，与实现不符",
+        "F3：GET /v1/sessions 台账与 C7 真相源不同步（无持久 registry，重启后未重开即 404），属既有现状"
+      ]
+    },
+    "G-4": {
+      "name": "信封冻结门",
+      "criteria": "BD36 双层信封 schema 定稿（payload.dsh 字段集 + 无即降级规则），JSON Schema 入仓并通过 3 条样例",
+      "on_fail": "schema 定不下来则 I02 与 I05 同批重设计",
+      "result": "门已过，待真机",
+      "result_evidence": "node scripts/ci/validate-command-envelope.mjs → 3/3 样例符合预期（valid/degraded/invalid 各一）；负向自测把 seq 改成字符串后 rc=1 报 invalid；CI job envelope-schema 跑同一条命令。见 docs/reviews/B33-I02-回执.md §一/§四"
+    }
   },
   "storage_constraints": {
     "pvc": "none",
@@ -45,38 +149,801 @@
     "C": "纯文档或纯删除，diff 可判定"
   },
   "issues": [
-    { "id": "B33-I01", "title": "设计基线回写（C07 五项）", "wave": 0, "depends_on": [], "files": ["docs/baseline/概要与详细设计说明书-v1.9.md", "docs/engine-api-contract.md", "docs/手册/常见坑.md"], "criteria": "5.12 改为复用 platform sdk-host 链路；6.4 方法表按 0.2.3-alpha.3 重写；补密级到 read-only/workspace-write/danger-full-access 映射表；engine-api-contract 删除 spawn headless 过期写法；手册补 stdout 污染/反向请求无人应答/resume 失败分支三条。仅这四处变化", "verify_cmd": "git diff --numstat 只命中上述文件；四节标题齐全；无其他正文改动", "evidence_tier": "C", "on_fail": "出现第五处改动则退回另开 issue", "status": "pending", "notes": "C07 问答记录明确要求回写，未回写前不得派 I14–I17" },
-    { "id": "B33-I02", "title": "BD36 双层信封落地", "wave": 0, "depends_on": [], "files": ["packages/engine-bridge/src/"], "criteria": "canonical 事件体新增 payload.dsh（含 seq/time/data，turn_end 保留）；无 payload.dsh 的老事件读侧显式降级为不可 seam 回放，不补造；单测覆盖有/无 payload.dsh 两分支；真机段④待镜像重建后复跑", "verify_cmd": "单测两分支通过；grep payload.dsh 命中写入点；I08b 段④ 回执待补", "evidence_tier": "B", "on_fail": "若改桥影响 BD34 单写手则退回，先改设计", "status": "pending", "notes": "B32-I08b 留置项；代码合入后需 Actions 构建测试镜像才能跑真机" },
-    { "id": "B33-I03", "title": "B32-D1 两处写面缺陷", "wave": 0, "depends_on": [], "files": ["packages/platform-core/src/"], "criteria": "POST /v1/plugins 正常解析 body（不再 400 body 不能为空）；POST /v1/mcp/servers 路由注册（不再 404）；两者负例仍返回 400", "verify_cmd": "本地起服务：正常体 2xx；空体 400；mcp/servers 非 404；附 curl 输出", "evidence_tier": "B", "on_fail": "若路由归属别的模块则改文件面后重派", "status": "pending", "notes": "KNOWN-ISSUES 第 5 条" },
-    { "id": "B33-I04", "title": "portal 调度单副本断言", "wave": 0, "depends_on": [], "files": ["deploy/k8s/dsh23/portal.yaml"], "criteria": "Deployment env 加 SCHEDULES_SINGLE_PROCESS=true；重建 Pod 后启动日志无 scheduler NOT started；GET / 仍 200", "verify_cmd": "kubectl -n dsh23 logs portal | grep schedules；curl -o /dev/null -w %{http_code} http://127.0.0.1:30180/", "evidence_tier": "B", "on_fail": "若门户仍有其他启动错误则单独登记，不夹带", "status": "pending", "notes": "KNOWN-ISSUES 第 6 条；replicas=1 已核实" },
-    { "id": "B33-I05", "title": "命令信封与资源定义", "wave": 1, "depends_on": ["B33-I02"], "files": ["docs/reviews/B33-命令面契约.md", "deploy/k8s/dsh23/nats-resources.yaml"], "criteria": "信封 JSON Schema v1 定稿（commandId/sessionId/verb/domain/type/issuedAt/deadlineMs/caller/payload/traceId）；subject 规约；流与 KV 参数；幂等语义；3 个样例通过 schema 校验；资源创建脚本幂等", "verify_cmd": "node 校验脚本 3 样例全过；重复执行资源脚本无报错", "evidence_tier": "B", "on_fail": "G-1 未过则参数重定，不硬推", "status": "pending", "notes": "G-1/G-4 门通过后开工" },
-    { "id": "B33-I06", "title": "agentd worker 骨架", "wave": 1, "depends_on": ["B33-I05"], "files": ["packages/agentd/"], "criteria": "订阅 dsh.cmd.>；按 sessionId 串行链；AGENTD_MAX_INFLIGHT 默认 16；终态 ACK、失败 NAK；SIGTERM 停止拉取并 drain；单测跑内存 nats-server", "verify_cmd": "pnpm -F @deepseek-ai/dsh-agentd test 全绿；inflight 上限用例通过", "evidence_tier": "B", "on_fail": "内存 nats 起不来则改用测试机临时流，仍算 B 档", "status": "pending", "notes": "不含任何 IM 交互代码" },
-    { "id": "B33-I07", "title": "幂等与结果 KV", "wave": 1, "depends_on": ["B33-I06"], "files": ["packages/agentd/src/idempotency/", "packages/platform-core/src/commands/"], "criteria": "同 commandId 二次投递不重复执行；dsh_command_state 三态可查（accepted/running/终态）；KV create 冲突路径有单测；resultRef.lastSequence 取自 header", "verify_cmd": "重复投递用例：执行次数=1、返回同一状态；create 冲突用例通过", "evidence_tier": "B", "on_fail": "KV create 语义与预期不符则回 G-1 复测，不改设计", "status": "pending", "notes": "" },
-    { "id": "B33-I08", "title": "REST 命令化门面", "wave": 1, "depends_on": ["B33-I07"], "files": ["packages/platform-core/src/session/"], "criteria": "DSH_COMMAND_BUS=on：POST /v1/sessions/{sid}/turns 返回 202+commandId；off：与 v31 响应字节级一致（用 G-3 样本回归）；GET /v1/commands/{id} 三态；白名单按 caller.id", "verify_cmd": "G-3 样本逐条对比；两 flag 状态下 curl 输出留证", "evidence_tier": "B", "on_fail": "flag off 有差异则整条退回，不允许以新行为替代基线", "status": "pending", "notes": "" },
-    { "id": "B33-I09", "title": "暖池残留清除（C04）", "wave": 1, "depends_on": [], "files": ["packages/engine-bridge/src/"], "criteria": "删除 warm-pool 死代码与失效配置；构建与单测绿；diff 只删不增（注释除外）", "verify_cmd": "git diff --numstat 新增行仅注释；pnpm build/test 绿", "evidence_tier": "C", "on_fail": "若残留仍被引用则保留并登记理由，不强删", "status": "pending", "notes": "dsh23 无 scheduler/暖池，纯代码清理" },
-    { "id": "B33-I10", "title": "legacy headless 硬守卫（C05）", "wave": 1, "depends_on": ["B33-I09"], "files": ["packages/engine-bridge/src/config.ts", "packages/engine-bridge/src/main.ts"], "criteria": "DSH_LEGACY_HEADLESS=1 启动即 fail-fast 并打印迁移指引；未设置时路径与 v31 完全一致", "verify_cmd": "设 flag 启动退出码非 0 且日志含指引；不设启动正常", "evidence_tier": "B", "on_fail": "若现网仍有调用方使用则改 warn 模式并登记", "status": "pending", "notes": "选择守卫而非下线：可逆、风险低" },
-    { "id": "B33-I11", "title": "agentd 部署与全链", "wave": 2, "depends_on": ["B33-I08", "B33-I10"], "files": ["deploy/k8s/dsh23/agentd.yaml", "docs/reviews/B33-I11-回执.md"], "criteria": "Deployment 1 副本 Running；发一条 turn 命令 → 引擎执行 → DSH_SESSIONS 可读 → dsh_command_state=succeeded；回执含命令、状态、事件序列", "verify_cmd": "kubectl -n dsh23 get pods；nats 命令发布 + 状态查询 + 会话事件读取三段输出", "evidence_tier": "A", "on_fail": "任一环失败停在当轮，不合并下一波", "status": "pending", "notes": "首次真机，必须现场取证" },
-    { "id": "B33-I12", "title": "失败面演练", "wave": 2, "depends_on": ["B33-I11"], "files": ["docs/reviews/B33-I12-回执.md", "scripts/"], "criteria": "deadline 超时→timeout；连续失败→DLQ；SESSION_EVENTS_TRIMMED→failed 不重试；三条各一份取证", "verify_cmd": "三条演练命令与输出入回执；DLQ 流可见消息", "evidence_tier": "A", "on_fail": "演练不通则回到 I06/I07 修，不带病进 W3", "status": "pending", "notes": "" },
-    { "id": "B33-I13", "title": "容量核算", "wave": 2, "depends_on": ["B33-I11"], "files": ["docs/reviews/B33-I13-容量核算.md"], "criteria": "16 池上限下 N 房间×M 智能体的最坏并发与排队时延；5 分钟空窗重建成本；给出房间数上限与拒绝策略建议", "verify_cmd": "模型计算 + 真机一轮压测数据对照", "evidence_tier": "B", "on_fail": "数据不足则只给区间并标注不确定", "status": "pending", "notes": "" },
-    { "id": "B33-I14", "title": "反向请求应答器", "wave": 3, "depends_on": ["B33-I11"], "files": ["packages/engine-bridge/src/"], "criteria": "approval/request 按三档分级（read-only 自动放行、写操作 fail-closed）；user-question/ask 超时返回明确的无人应答标记；两者写审计", "verify_cmd": "单测三分支；真机一次 approval 与一次 user-question 取证", "evidence_tier": "B", "on_fail": "分级表定不下来则先只做 fail-closed，读放行后补", "status": "pending", "notes": "C07 的 B2 结论：必须单独立项" },
-    { "id": "B33-I15", "title": "房间绑定与 sessionId 派生", "wave": 3, "depends_on": ["B33-I11"], "files": ["packages/platform-core/src/room-sense/"], "criteria": "(roomId, agentId) → sid 稳定派生并可持久化；重复绑定幂等；绑定表可查", "verify_cmd": "同输入两次派生同 sid；重复绑定只一条记录", "evidence_tier": "B", "on_fail": "若需新存储表则先确认存储口径不变", "status": "pending", "notes": "C07 的 A2：平台不新增绑定接口" },
-    { "id": "B33-I16", "title": "room.context.get MCP 工具", "wave": 3, "depends_on": ["B33-I15"], "files": ["packages/platform-core/src/mcp/"], "criteria": "工具注册可见；返回最近 N 条摘要；摘要走 tool result，不进入 user 消息", "verify_cmd": "工具列表命中；一次调用返回结构校验；会话历史中无伪造 user 消息", "evidence_tier": "B", "on_fail": "若 MCP 注册面仍 404（B32-D1）则等 I03 合入", "status": "pending", "notes": "C07 的 B4：无上下文注入旁路" },
-    { "id": "B33-I17", "title": "旁听与插话策略", "wave": 3, "depends_on": ["B33-I15", "B33-I16"], "files": ["packages/platform-core/src/room-sense/policy.ts"], "criteria": "触发条件、静默窗口、频控阈值可配；默认只读；超阈值拒绝并审计", "verify_cmd": "配置变更生效；超频用例被拒并落审计", "evidence_tier": "B", "on_fail": "阈值无数据支撑则给保守默认并标注待调", "status": "pending", "notes": "" },
-    { "id": "B33-I18", "title": "Matrix 房间端到端联调", "wave": 4, "depends_on": ["B33-I12", "B33-I13", "B33-I14", "B33-I17"], "files": ["docs/reviews/B33-I18-回执.md"], "criteria": "一房间一智能体：旁听→触发→回帖全链；连续两条消息不重复插话；审计可见", "verify_cmd": "房间消息记录 + 命令状态 + 会话事件三段取证", "evidence_tier": "A", "on_fail": "不通则回 W3 对应 issue，不带病封板", "status": "pending", "notes": "D4 范围待用户确认（默认 1 房间 1 智能体）" },
-    { "id": "B33-I19", "title": "05 脚本后六步端到端", "wave": 4, "depends_on": ["B33-I11"], "files": ["docs/reviews/B33-I19-回执.md"], "criteria": "turn / close / 回放 / resume / 列表 / 删除 六步全绿", "verify_cmd": "05-trial-full-cycle.sh 后六步输出全绿并留证", "evidence_tier": "A", "on_fail": "失败步骤单独登记，不写已完成", "status": "pending", "notes": "KNOWN-ISSUES 第 3 条；B32 遗留" },
-    { "id": "B33-I20", "title": "回执与台账收口", "wave": 4, "depends_on": ["B33-I18", "B33-I19"], "files": ["docs/reviews/", "docs/issues/B33.json", "docs/issues/B33.md"], "criteria": "全部回执入仓；手册与 KNOWN-ISSUES 同步；B33.json 状态与实际一致；deploy/ 无新增 PVC/PV", "verify_cmd": "grep -r 'PersistentVolumeClaim' deploy/ 为空；json 与回执对账", "evidence_tier": "C", "on_fail": "有任何未验证项写明，不抹平", "status": "pending", "notes": "" },
-    { "id": "B33-I21", "title": "封板发布", "wave": 4, "depends_on": ["B33-I20"], "files": ["deploy/releases/latest.yaml"], "criteria": "tag batch-33；镜像构建全绿；清单切版；测试机部署；真机核验；回执", "verify_cmd": "tag 存在；Actions run 绿；rollout status success；/v1/sessions 200", "evidence_tier": "A", "on_fail": "任一步失败回退上一 tag", "status": "pending", "notes": "沿用 B32 的 merge commit + tag + 清单流程" }
+    {
+      "id": "B33-I01",
+      "title": "设计基线回写（C07 五项）",
+      "wave": 0,
+      "depends_on": [],
+      "files": [
+        "docs/baseline/概要与详细设计说明书-v1.9.md",
+        "docs/engine-api-contract.md",
+        "docs/手册/常见坑.md"
+      ],
+      "criteria": "5.12 改为复用 platform sdk-host 链路；6.4 方法表按 0.2.3-alpha.3 重写；补密级到 read-only/workspace-write/danger-full-access 映射表；engine-api-contract 删除 spawn headless 过期写法；手册补 stdout 污染/反向请求无人应答/resume 失败分支三条。仅这四处变化",
+      "verify_cmd": "git diff --numstat 只命中上述文件；四节标题齐全；无其他正文改动",
+      "evidence_tier": "C",
+      "on_fail": "出现第五处改动则退回另开 issue",
+      "status": "verify",
+      "status_note": "C07 十一条结论已回写设计正文 v2.7（逐处标 C07 编号）；5.12/6.4 本仓无对应章节，等价内容落 B32 设计 3.1/3.7 与 engine-api-contract §4（后者 B33-C07-R1 已落）；仓内无 docs/手册/，三条坑并入设计 3.4/3.8/风险 9。见 docs/reviews/B33-I01-回执.md",
+      "notes": "C07 问答记录明确要求回写，未回写前不得派 I14–I17；2026-12-09 文档回写完成但未真机复核，状态=待验证，不记已完成"
+    },
+    {
+      "id": "B33-I02",
+      "title": "BD36 双层信封落地",
+      "wave": 0,
+      "depends_on": [],
+      "files": [
+        "packages/engine-bridge/src/"
+      ],
+      "criteria": "canonical 事件体新增 payload.dsh（含 seq/time/data，turn_end 保留）；无 payload.dsh 的老事件读侧显式降级为不可 seam 回放，不补造；单测覆盖有/无 payload.dsh 两分支；真机段④待镜像重建后复跑",
+      "verify_cmd": "单测两分支通过；grep payload.dsh 命中写入点；I08b 段④ 回执待补",
+      "evidence_tier": "B",
+      "on_fail": "若改桥影响 BD34 单写手则退回，先改设计",
+      "status": "verify",
+      "status_note": "G-4 门已过待真机：schema docs/design/schemas/b33-command-envelope.v1.json + 3 样例（valid/degraded/invalid）+ 零依赖校验器 scripts/ci/validate-command-envelope.mjs 入仓，CI 新增 envelope-schema job；写侧/读侧代码按硬边界未改，单列待派 issue（与 I08b-4 同批，需重建镜像）。见 docs/reviews/B33-I02-回执.md",
+      "notes": "B32-I08b 留置项；代码合入后需 Actions 构建测试镜像才能跑真机；2026-12-09 只交付设计+schema+门，代码改动未落，状态=待验证"
+    },
+    {
+      "id": "B33-I03",
+      "title": "B32-D1 两处写面缺陷",
+      "wave": 0,
+      "depends_on": [],
+      "files": [
+        "packages/platform-core/src/",
+        "packages/platform-core/test/e2e/rest-write-faces.e2e.test.ts"
+      ],
+      "criteria": "POST /v1/plugins 正常解析 body（不再 400 body 不能为空）；POST /v1/mcp/servers 路由注册（不再 404）；两者负例仍返回 400；未配置服务令牌 fail-closed 401 而非 404",
+      "verify_cmd": "HTTP 层 e2e（真 Nest app + fetch）：合法体 2xx、空体 400、mcp/servers 非 404；同一用例在改前源码上 5 failed、改后 10 passed；真机 dsh23 复跑待验证",
+      "evidence_tier": "B",
+      "on_fail": "若路由归属别的模块则改文件面后重派",
+      "status": "verify",
+      "notes": "KNOWN-ISSUES 第 5 条；2026-12-09 代码合入、单测与 HTTP 层 e2e 全绿，真机 dsh23 已于 2026-12-09 复跑通过（x86/amd64，镜像 platform-core-test:b30-6bc8f4b；ARM64 未观测），状态=待验证",
+      "status_note": "PR #290 合入 batch/33（lint / runtime-deps / typecheck / test 四作业绿）。根因两条：① 两个 node 薄壳只从原始流读 body，Nest Express 适配器在模块中间件之前已装 express.json() 把 body 消费掉，薄壳读到空串 → 400「body 不能为空」；② McpRegistryModule 只注册仓储/测试端口 provider，createMcpRegistryNodeHandler 写好却从未被中间件 apply，请求落进 Express 默认 404。修法：两个薄壳改「已解析 body 优先、未解析才读流」（超限 400），mcp-registry 补控制器 provider + 目录边界中间件挂载、服务令牌未配置 fail-closed 401；权限词表 11 词未动、无新依赖。见 docs/reviews/B33-I03-回执.md。**2026-12-09 真机补验（x86 dsh23 / amd64，platform-core-test:b30-6bc8f4b，imageID sha256:0cc3208…）**：同令牌同机对比——改前 v31 合法体 400「body 不能为空」、mcp 404；改后合法体 201、空体 400、mcp POST 201、GET 200、缺令牌 401；验后已回滚 v31、restarts=0。**ARM64 口径未观测**（182.92.11.47 不可达）。见 docs/reviews/B33-VERIFY-BACKLOG-回执.md"
+    },
+    {
+      "id": "B33-I04",
+      "title": "portal 调度单副本断言",
+      "wave": 0,
+      "depends_on": [],
+      "files": [
+        "deploy/portal/01-config.yaml",
+        "deploy/portal/03-portal.yaml",
+        "deploy/portal/check-portal-single.sh",
+        "docs/reviews/B32-KNOWN-ISSUES.md"
+      ],
+      "criteria": "非敏感 env 只写 01-config.yaml 一处（SCHEDULES_SINGLE_PROCESS: \"true\"）；03-portal.yaml replicas 保持 1；check-portal-single.sh 断言 replicas=1、键在 ConfigMap、不在 Deployment env: 重复定义；真机 rollout 后日志无 scheduler NOT started、POST /api/schedules 不再 503、GET / 仍 200",
+      "verify_cmd": "bash -n deploy/portal/check-portal-single.sh；bash deploy/portal/check-portal-single.sh（rc=0；负向 replicas=2 / 删键各 rc=1）；真机 kubectl -n dsh23 logs deploy/portal | grep schedules；curl -o /dev/null -w %{http_code} http://127.0.0.1:30180/",
+      "evidence_tier": "B",
+      "on_fail": "若门户仍有其他启动错误则单独登记，不夹带",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I04-回执.md"
+      ],
+      "notes": "KNOWN-ISSUES 第 6 条；replicas=1 已核实；台账原 files 写的 deploy/k8s/dsh23/portal.yaml 是过期路径（仓内不存在），已订正为 deploy/portal/**；真机 rollout 未跑，状态=待验证",
+      "status_note": "PR #288（4 文件，CI lint / runtime-deps / typecheck / test 全绿）。落点：portal-config ConfigMap（deploy/portal/01-config.yaml）增 SCHEDULES_SINGLE_PROCESS: \"true\" 一处，Deployment 经 envFrom 注入；新增 deploy/portal/check-portal-single.sh 三条断言（replicas=1 / 键只在 ConfigMap / 不在 03-portal.yaml env: 双写），正负向均自证；B32-KNOWN-ISSUES 第 6 条状态改「已修待真机验」。见 docs/reviews/B33-I04-回执.md。**2026-12-09 真机 rollout 已过**（x86 dsh23）：先渲染占位符建 portal-config CM（17 键，SCHEDULES_SINGLE_PROCESS=true），注入后补 JSON patch 收敛回 envFrom 形态；改前 scheduler NOT started×1 / PERMANENTLY unavailable×1 / POST /api/schedules=503 / GET /=200；改后 [schedules] engine started、POST /api/schedules=401（No auth token，不再 503）、GET /=200、restarts=0，中断约 1s。见 docs/reviews/B33-VERIFY-BACKLOG-回执.md"
+    },
+    {
+      "id": "B33-W0-A",
+      "title": "ARM64 清障（清单/脚本/回执，追加项）",
+      "wave": 0,
+      "depends_on": [],
+      "files": [
+        "deploy/platform-core/00-namespace.yaml",
+        "deploy/platform-core/01-config.yaml",
+        "deploy/platform-core/02-secret.yaml",
+        "deploy/platform-core/03-data-pvc.yaml",
+        "deploy/platform-core/04-platform-core.yaml",
+        "deploy/portal/01-config.yaml",
+        "deploy/portal/02-secret.yaml",
+        "deploy/portal/03-portal.yaml",
+        "deploy/k8s/dsh23/engine-bridge.yaml",
+        "deploy/k8s/dsh23/render-hostpaths.sh",
+        "deploy/vm/arm64-bootstrap.sh",
+        "deploy/docker/build-portal-arm64.sh",
+        "docs/reviews/B32-ARM64-清障-回执.md"
+      ],
+      "criteria": "8 个清单 namespace 并入 dsh23（engine-bridge 本已在 dsh23），含 platform-core/portal 的跨 ns DNS 引用；portal 镜像仓库名 dsh-portal-librechat→portal；engine-bridge 主容器与 initContainer 镜像 tag 均拉齐 v31；三处 hostPath 改占位（默认渲染=现网值，可 env 覆盖）；arm64-bootstrap.sh 幂等（k3s 已装即跳过、INSTALL_K3S_SKIP_SELINUX_RPM、kubelet cgroup-driver=systemd、registries.yaml 凭据取自 acr.env、创建 imagePullSecret）；build-portal-arm64.sh 原生 ARM64 构建且只推 portal-test:*-arm64-test；三脚本 bash -n 通过",
+      "verify_cmd": "python yaml.safe_load_all 逐 doc 断言 metadata.namespace==dsh23；bash -n 三脚本；bash deploy/k8s/dsh23/render-hostpaths.sh --out 后三行 hostPath 与改前逐字一致；--check-paths 在缺目录机器 rc=1；真机 kubectl apply --dry-run=client -f 逐文件（待验证）",
+      "evidence_tier": "C",
+      "on_fail": "真机预检出现新阻塞另开条目，不夹带门户 v7 / R1 等需批准的改动",
+      "status": "verify",
+      "notes": "来源 docs/reviews/B32-ARM64真机部署-回执.md（分支 test/b32-arm64-20261209）；未上真机，不得记已完成。遗留：portal 真 arm64 镜像待门户仓出 v7；闭包原生模块待真机取证；dsh-runtime 仍只构 amd64（R1 未批）",
+      "status_note": "PR #283 合入 batch/33；仅完成静态校验（9 份清单 yaml.safe_load_all / 三脚本 bash -n / 渲染器默认值与改前逐字一致），真机未 apply、未拉镜像（本机无 kubectl）"
+    },
+    {
+      "id": "B33-I05",
+      "title": "命令信封与资源定义",
+      "wave": 1,
+      "depends_on": [
+        "B33-I02"
+      ],
+      "files": [
+        "docs/design/B33-命令面契约.md",
+        "scripts/ci/ensure-b33-command-resources.mjs",
+        "scripts/ci/ensure-b33-command-resources.test.mjs",
+        "docs/design/schemas/samples/command-<verb>.json"
+      ],
+      "criteria": "信封 JSON Schema v1 定稿（commandId/sessionId/verb/domain/type/issuedAt/deadlineMs/caller/payload/traceId）；subject 规约；流与 KV 参数；幂等语义；3 个样例通过 schema 校验；资源创建脚本幂等",
+      "verify_cmd": "node 校验脚本 3 样例全过；重复执行资源脚本无报错",
+      "evidence_tier": "B",
+      "on_fail": "G-1 未过则参数重定，不硬推",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I05-回执.md"
+      ],
+      "status_note": "I05 契约九章定稿（docs/design/B33-命令面契约.md）；资源幂等脚本三态（created/unchanged/updated）+ 纯函数单测 11 用例全绿；3 条命令样例（turn/close/resume）过 I02 校验器，负例仍报 invalid。真机未建流（归 I11），状态=待验证，不记已完成。｜I19 轮台账回填（2026-12-11）：真机建流三资源（stream/KV/consumer）全通＝I11 真机 Step1，镜像 `platform-core-test:b30-e0a1fa9`、run 48424187823；2026-12-11 dsh23 现场在三臂 `b30-4416e4f` 下复核资源仍在用（同会话回放 20 事件、会话台账 41 条）",
+      "notes": "原计划的 deploy/k8s/dsh23/nats-resources.yaml 不再产出：流/KV 配置无法用 k8s 清单表达，改由幂等脚本 ensure-b33-command-resources.mjs 承担（I11 由 agentd 的 initContainer 调用）。启动提示词见 docs/reviews/B33-I05-启动提示词.md；开工条件已满足（G-2 于 2026-12-09 真机通过）",
+      "start_prompt": "docs/reviews/B33-I05-启动提示词.md"
+    },
+    {
+      "id": "B33-I06",
+      "title": "agentd worker 骨架",
+      "wave": 1,
+      "depends_on": [
+        "B33-I05"
+      ],
+      "files": [
+        "packages/agentd/"
+      ],
+      "criteria": "订阅 dsh.cmd.>；按 sessionId 串行链；AGENTD_MAX_INFLIGHT 默认 16；终态 ACK、失败 NAK；SIGTERM 停止拉取并 drain；单测跑内存 nats-server",
+      "verify_cmd": "pnpm -F @deepseek-ai/dsh-agentd test 全绿；inflight 上限用例通过",
+      "evidence_tier": "B",
+      "on_fail": "内存 nats 起不来则改用测试机临时流，仍算 B 档",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I06-回执.md"
+      ],
+      "status_note": "worker 骨架入仓（packages/agentd/）：持久消费者 agentd-worker 过滤 dsh.cmd.>、显式 ACK；按 sessionId 串行链（同 sid 严格串行、跨 sid 并行）；inflight 上限 AGENTD_MAX_INFLIGHT 默认 16；非法信封 TERM 不重投；可重试失败 NAK 退避（max_deliver=3，超限进 DLQ）；SIGTERM 停止拉取 → drain 在途 → 关连。单测 14 条本地内存 nats-server 全绿（含 inflight 上限、同 sid 串行两条必判据）。未上真机，状态=待验证；幂等 KV create 语义归 I07（仅留 IdempotencyHook 接入点与 TODO），REST 门面归 I08，不含 IM 代码。｜I19 轮台账回填（2026-12-11）：durable 消费者 `agentd-worker` 就绪（filter `dsh.cmd.>`，`max_deliver=3` / `max_ack_pending=4` / `ack_wait=150s`），且命令确被消费：`01M9HB1Q1XG21BD3KNCZD479SP` 被 agentd 消费后 KV 转 `succeeded`（`attempt=2`，`resultRef.lastSequence=120`）",
+      "notes": "不含任何 IM 交互代码"
+    },
+    {
+      "id": "B33-I07",
+      "title": "幂等与结果 KV",
+      "wave": 1,
+      "depends_on": [
+        "B33-I06"
+      ],
+      "files": [
+        "packages/agentd/src/idempotency/",
+        "packages/platform-core/src/commands/"
+      ],
+      "criteria": "同 commandId 二次投递不重复执行；dsh_command_state 三态可查（accepted/running/终态）；KV create 冲突路径有单测；resultRef.lastSequence 取自 header",
+      "verify_cmd": "重复投递用例：执行次数=1、返回同一状态；create 冲突用例通过",
+      "evidence_tier": "B",
+      "on_fail": "KV create 语义与预期不符则回 G-1 复测，不改设计",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I07-回执.md"
+      ],
+      "status_note": "agentd 消费侧幂等与结果 KV 入仓（packages/agentd/src/idempotency.ts + worker 同层挂载，未另起消费循环）：commandId 命中既有终态直接回放旧结果（处理器不被再次调用）；同 commandId 进程内单飞，后到者等待同一在途结果；状态机 accepted/running/succeeded/failed/timeout；KV create 语义冲突不覆盖、既有终态不被回写覆盖；结果落盘 dsh_command_state 桶（桶级 ttl=24h、history=1）；永久 failed 落盘带 error.code/message，可重试失败重投可续到终态。单测 7 条（内存假存储）+ 集成 5 条（本地内存 nats-server 2.10.29，不连测试机），合计 26 条全绿；lint --max-warnings=0、tsc build 无告警无错。未上真机，状态=待验证；resultRef.lastSequence 待 I11 接桥后从 dsh_session_headers 回填；REST 门面归 I08。｜I19 轮台账回填（2026-12-11）：KV 状态机三态实测：`01M9HB1QAZHC30CHPK3SZHHY4Y` = `failed`/`DLQ_MAX_DELIVER_EXCEEDED`/`retryable=false`；`01M9H6WAG7DXG7GFKXB7KKK0F5` = `timeout`/`DEADLINE_EXCEEDED`/`attempt=1`；`01M9HB1Q1XG21BD3KNCZD479SP` = `succeeded`/`attempt=2`（依据 `docs/reviews/B33-I22-r3-真机复验-回执.md`、`docs/reviews/B33-I12-失败面-真机回执.md`）",
+      "notes": "不含任何 IM 交互代码；未碰 platform-core/engine-bridge/deploy/workflows/latest.yaml；新增代码/脚本/文档无逐消息 TTL 开关字段（开关标识符 grep 命中 0）"
+    },
+    {
+      "id": "B33-I08",
+      "title": "REST 命令化门面",
+      "wave": 1,
+      "depends_on": [
+        "B33-I07"
+      ],
+      "files": [
+        "packages/platform-core/src/commands/",
+        "packages/platform-core/src/app.module.ts",
+        "docs/reviews/B33-I08-回执.md"
+      ],
+      "criteria": "DSH_COMMAND_BUS=on：POST /v1/sessions/{sid}/turns 返回 202+commandId；off：与 v31 响应字节级一致（用 G-3 样本回归）；GET /v1/commands/{id} 三态；白名单按 caller.id",
+      "verify_cmd": "G-3 样本逐条对比；两 flag 状态下 curl 输出留证",
+      "evidence_tier": "B",
+      "on_fail": "flag off 有差异则整条退回，不允许以新行为替代基线",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I08-回执.md",
+        "docs/reviews/B33-I08-r2-回执.md"
+      ],
+      "base_sha": "a78db8598b9caac2132f25666584e1075aa744fa",
+      "head_sha": "18ef35aa3f97b3041cb44ae5bd8990b2c48c6eb0",
+      "pr_url": "https://github.com/BuleFACE/dsh-platform/pull/300",
+      "status_note": "命令面门面入仓（packages/platform-core/src/commands/）：POST /v1/sessions/{sid}/turns 组 command.turn 信封发 dsh.cmd.<sid>.turn（Msg-Id=commandId）回 202；GET /v1/commands/{id} 只读 dsh_command_state KV 状态视图；DSH_COMMAND_BUS 取值 off|on、默认 off、非法值拒启动（fail-closed），灰度按 orgId+sessionId 白名单（env 列表，不引配置中心）；鉴权集中在单一 principal 模块（静态 Bearer→固定 service）。本地 commands 71 条单测 + platform-core 全量 1744 passed；lint --max-warnings=0、tsc build、runtime-deps、envelope-schema 6/6 全绿。未上真机，状态=待验证；resume 复用既有链路，close/cancel 未开 REST 入口；legacy 通道一行未动，下线/守卫归 I10，lastSequence 回填归 I11。【I08-r2 复核修订单 2026-12-09】六条裁决落字：①鉴权顺序反转——先鉴权后判 flag，未授权一律 401、不泄露 flag 状态，已授权 off 非白名单 → 404 COMMAND_BUS_DISABLED；②令牌来源抽可注入 provider 接缝，临时复用 DSH__FACADE__APIKEY（吊销半径相同、生产前拆独立令牌、不加新配置键），键名只在 provider 一处；③对外视图剔除 retryable，KV 记录内部保留不变；④orgId 头/体冲突以头为准并记 commands.org_id_conflict 结构化审计；⑤不补造 payload.dsh，本单只开 turn，close/cancel REST 入口 TODO 归 I09/I10；⑥镜像打包 docs/design/schemas/，I11 必过项加容器内 validator 自检通过。｜I19 轮台账回填（2026-12-11）：门面 `202`+commandId 与 GET 三态视图：I12/I22 各次发布的 202 commandId 均有后续 GET 状态；`DSH_COMMAND_BUS` on/off 与白名单四判据真机见 `docs/reviews/B33-F7-真机复验-回执.md`（#343→`3172ed5`、#344）",
+      "notes": "裁决口径（2026-12-09）：白名单维度为 orgId+sessionId（非立项书旧文 caller.id）；契约 §7.1 两态表。 close/cancel REST 入口未在本单补，TODO 归 I09/I10。"
+    },
+    {
+      "id": "B33-I09",
+      "title": "暖池残留清除（C04）",
+      "wave": 1,
+      "depends_on": [],
+      "files": [
+        "packages/scheduler/",
+        "deploy/scheduler/",
+        "packages/platform-core/src/config/config.loader.ts",
+        "packages/platform-core/src/config/config.loader.test.ts",
+        "packages/platform-core/src/config/deploy-keys.test.ts",
+        "packages/platform-core/src/facade/facade.controller.test.ts",
+        "packages/platform-core/src/facade/facade-auth.guard.test.ts",
+        "deploy/README.md",
+        "deploy/compose/README.md",
+        "deploy/engine/01-secret.yaml",
+        "pnpm-lock.yaml"
+      ],
+      "criteria": "删除 warm-pool 死代码与失效配置；构建与单测绿；diff 只删不增（注释除外）",
+      "verify_cmd": "git diff --numstat 新增行仅注释；pnpm build/test 绿",
+      "evidence_tier": "C",
+      "on_fail": "若残留仍被引用则保留并登记理由，不强删",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I09-回执.md"
+      ],
+      "notes": "原 files 字段（engine-bridge/src）经实测纠错：warm 在 engine-bridge 零命中，真实归属＝整包删 packages/scheduler/（26 文件）＋整目录删 deploy/scheduler/（10 文件）＋platform-core 死配置投影 5 文件＋pnpm-lock 去 importer。PR #317 已合（merge 98aff87f），全 PR +214/−4546，代码侧新增仅 7 行 markdown/YAML 注释，CI 五 job 全绿。按 on_fail 保留仍被引用项：SchedulerResolver/createResolver 客户端链路（engine.module.ts 装配）、engine.schedulerUrl/schedulerToken、admin /v1/status /v1/release、resolver.test.ts 夹具；历史脚本残留（check-runtime-deps.mjs:43 惰性登记、scripts/k8s/warmpool_*.py、scripts/sim/*、prod kustomization 注释）待禁区释放后处理。deploy/k8s/dsh23/engine-bridge.yaml:187 的 schedulerName: default-scheduler 是 K8s 原生调度器，非暖池残留，勿删。回执 docs/reviews/B33-I09-回执.md。真机复验归波次收口。 2026-12-10 波次收口：含本改动的 platform-core-test:b30-9b1c127 真机 Running，三条判据全过，转已完成。"
+    },
+    {
+      "id": "B33-I10",
+      "title": "legacy headless 硬守卫（C05）",
+      "wave": 1,
+      "depends_on": [
+        "B33-I09"
+      ],
+      "files": [
+        "packages/engine-bridge/src/config.ts",
+        "packages/engine-bridge/src/main.ts"
+      ],
+      "criteria": "DSH_LEGACY_HEADLESS=1 启动即 fail-fast 并打印迁移指引；未设置时路径与 v31 完全一致",
+      "verify_cmd": "设 flag 启动退出码非 0 且日志含指引；不设启动正常",
+      "evidence_tier": "B",
+      "on_fail": "若现网仍有调用方使用则改 warn 模式并登记",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I10-回执.md"
+      ],
+      "notes": "选择守卫而非下线：可逆、风险低。PR #320 已合（merge ef92c2bd），CI 五 job 全绿，engine-bridge 36 文件/409 passed（新增守卫 17 例）。按 on_fail 降级为 warn 模式：仓内 deploy/compose/scripts 全量检索无一处设置 DSH_LEGACY_HEADLESS，两套在跑桥（dsh23 v31、dsh-b31 b30-975a2dc）env 均不含该键，但无法全量枚举外部调用方启动 env，证据不足以判无人使用；fail-fast 抛出分支保留为收口翻转接缝（确认无调用方后只翻 level）。两条路径编译产物探针实证：flag=1 打告警+四条迁移指引后继续 listen；未设置与基线逐字一致。回执 docs/reviews/B33-I10-回执.md。legacy one-shot 代码路径本单未删，下线归后续批次。 2026-12-10 波次收口：含本守卫的 engine-bridge-test:b30-9b1c127 真机 Running（flag 未设置路径与基线一致），转已完成；fail-fast 翻转接缝保留待确认无调用方后收口。"
+    },
+    {
+      "id": "B33-I11",
+      "title": "agentd 部署与全链",
+      "wave": 2,
+      "depends_on": [
+        "B33-I08",
+        "B33-I10"
+      ],
+      "files": [
+        "deploy/k8s/dsh23/agentd.yaml",
+        "deploy/docker/agentd.Dockerfile",
+        "packages/agentd/src/bridge/",
+        "packages/platform-core/src/commands/",
+        "docs/reviews/B33-I11-回执.md"
+      ],
+      "criteria": "Deployment 1 副本 Running；发一条 turn 命令 → 引擎执行 → DSH_SESSIONS 可读 → dsh_command_state=succeeded；回执含命令、状态、事件序列",
+      "verify_cmd": "kubectl -n dsh23 get pods；nats 命令发布 + 状态查询 + 会话事件读取三段输出",
+      "evidence_tier": "A",
+      "on_fail": "任一环失败停在当轮，不合并下一波",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I11-回执.md",
+        "docs/reviews/B33-I11-r2-回执.md",
+        "docs/reviews/B33-I11-r3-回执.md"
+      ],
+      "blocked_at": "无阻塞（2026-12-10 r6 真机轮：第六环三条判据 + 失败面三条取证完成）",
+      "next": "I12 派单前置：先合入 L01/L02/L03/L04/L05/L07（《总线契约-落地改动单》），再派 I12 失败面演练；I13 容量实测前置 L06。",
+      "status_note": "2026-12-10 真机手工实证：Step1 三资源全通；Step2 以 platform-core-test:b30-e0a1fa9（run 48424187823）部署，off/on 双态全绿（off 下 legacy 201、GET /v1/sessions 200、POST /v1/sessions 404 全保持，白名单外 404；on 下新路由 202 且老路由不变）；Step3 因无镜像无清单，手工把 dist 放 /app/packages/agentd/dist 起 agentd（durable agentd-worker 就绪）；Step4 门面→命令流→消费→KV→REST 五环全通，但终态 succeeded 来自 createPlaceholderHandler 占位实现，resultRef.lastSequence=null、DSH_SESSIONS 无对应事件——引擎执行这一环未通，判据未达成。｜合并口径（2026-12-10）：I11-r2 已把 agentd 占位 handler 换成 engine-bridge 真实调用并补两处门面校验（代码 + 单测入仓，本地全绿）；I11 保持 in_progress，待真机轮验证「引擎真跑过 + DSH_SESSIONS 有事件 + lastSequence 非 null」三条同时成立才转 verify。｜2026-12-10 r6 真机轮：I11-r3 三处修正已在 prod 镜像 agentd-test:b30-99ad2fc 生效；第六环三条判据（引擎真跑过 + DSH_SESSIONS 有事件 + lastSequence 非 null）同时成立；失败面三条（桥 4xx 不可重试 / 超时 DEADLINE_EXCEEDED / 桥不可达可重试）已在干净状态取证。I11 转 verify。｜I19 轮台账回填（2026-12-11）：真机三条件同时成立：引擎真跑过（2026-12-11 `s-4krgxij9` 两轮 turn 各 4 条事件）、`DSH_SESSIONS` 有事件（同会话回放 20 条）、`lastSequence` 非 null（`01M9HB1Q1XG21BD3KNCZD479SP` `resultRef.lastSequence=120`）→ 转 `completed`",
+      "notes": "首次真机，必须现场取证；2026-12-10 已完成 Step1–5，硬断点在引擎接线",
+      "manual_evidence": "docs/reviews/B33-I11-回执.md；docs/reviews/B33-I11-r6-回执.md。\n第六环（2026-12-10，镜像 agentd-test:b30-99ad2fc / run 48495822596，Pod agentd-66cb4f6f85-* Running，batch/33 头 99ad2fc2）：① 命令 01M9FE07QJG4Y3S84AC2PWT6HE（sid s-i11-r6-ok-153435）门面 202 → 0s running（startedAt 07:34:36.020Z），约 3s 后 succeeded，resultRef={\"sessionId\":\"s-i11-r6-ok-153435\",\"lastSequence\":6,\"state\":\"ok\"}；② KV header.s-i11-r6-ok-153435 → lastSequence:6，writerId=bridge-engine-bridge-858dbcdbf6-6kz24-1，writerEpoch:1；③ DSH_SESSIONS 该会话 7 条事件：run.started/user.message/step.started/thinking.delta/text.delta/step.finished/run.finished 各 1。\n失败面三条（干净状态单进程取证，轮前两个手工 agentd 残留进程已不在）：① 桥 4xx：命令 01M9FKTDY5746R10MV63WAK99C（sid s-i11-fail-b4xx-171617），终态 failed/attempt 1，error={\"code\":\"MISSING_INPUT\",\"message\":\"bridge 响应 400\"}，KV retryable:false；② 超时：命令 01M9FKKYB7R58H5TKFDGER961T（sid s-i11-fail-timeout-171244），status=timeout，error={\"code\":\"DEADLINE_EXCEEDED\",\"message\":\"deadline exceeded after 1ms\"}，startedAt==endedAt；③ 桥不可达：命令 01M9FKP09QNH5K7DA8S9C8SDS1（sid s-i11-fail-unreach-171352）attempt 1→3，每轮 error={\"code\":\"ENGINE_UNAVAILABLE\",\"message\":\"fetch failed\"}，终态 failed attempt 3，KV retryable:true；同型第二次 01M9FKQ4280ENR4M1FPGWC1SB1；复原 AGENTD_ENGINE_BASEURL=http://engine-bridge:8100 并 rollout 后，冒烟命令 01M9FKSYTWZTSQEQ07RTKYBBWN succeeded、lastSequence:6、state:\"ok\"、retryable:false。"
+    },
+    {
+      "id": "B33-I11-r2",
+      "title": "agentd 接 engine-bridge 真实调用 + 门面两处校验",
+      "wave": 2,
+      "depends_on": [
+        "B33-I11",
+        "B33-I08"
+      ],
+      "files": [
+        "packages/agentd/src/bridge/engine-bridge-client.ts",
+        "packages/agentd/src/bridge/session-header-store.ts",
+        "packages/agentd/src/bridge/handler.ts",
+        "packages/agentd/src/main.ts",
+        "packages/agentd/src/worker.ts",
+        "packages/agentd/src/types.ts",
+        "packages/platform-core/src/commands/commands.controller.ts",
+        "packages/platform-core/src/commands/store.ts",
+        "deploy/docker/agentd.Dockerfile",
+        "deploy/k8s/dsh23/agentd.yaml",
+        "docs/reviews/B33-I11-r2-回执.md"
+      ],
+      "criteria": "占位 handler 换真实桥接：turn→POST /internal/sessions/{sid}/turns（NDJSON 读到终态即停），close/cancel→DELETE /internal/sessions/{id}；X-Internal-Token 鉴权、缺令牌 fail-closed；lastSequence 从 dsh_session_headers 回填，读不到 null + state=unavailable；失败映射三分支；门面 kind 闭集 400、commandId ULID 400；agentd 部署件布局对齐 schema 路径",
+      "verify_cmd": "agentd/platform-core vitest 全绿；handler 三分支映射、lastSequence 读到/读不到两路径、kind 缺/非法 400、ULID 合法不误杀用例通过；eslint --max-warnings=0、tsc build、runtime-deps、envelope-schema rc=0；未连真机、未构建镜像",
+      "evidence_tier": "B",
+      "on_fail": "真机暴露新阻塞另开条目，不夹带；失败面真机演练归 I12",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I11-r2-回执.md"
+      ],
+      "pr_url": "https://github.com/BuleFACE/dsh-platform/pull/306",
+      "head_sha": "ea313e8f3b477709c632d07bb8e62ab16fc35ed2",
+      "status_note": "代码与单测入仓；未上真机（未满足 I11 三条件），状态=待验证。失败映射只做代码与单测，真机演练归 I12。｜I19 轮台账回填（2026-12-11）：引擎接线真机生效：命令→agentd→桥 `/v1`→引擎→结果回填，`01M9HB1Q1XG21BD3KNCZD479SP` 的 `resultRef` 含 `lastSequence=120`（`docs/reviews/B33-I22-真机复验-回执.md`）；I19 轮 `s-4krgxij9` 再次成套复现（turn1/turn2 201、回放 20 事件）",
+      "notes": "不含 IM 代码；未碰 latest.yaml、在役镜像 tag、.github/workflows/**、冻结 schema json"
+    },
+    {
+      "id": "B33-I11-r3",
+      "title": "agentd 三处真机缺陷修正：桥路径 /v1、Pod 级优雅停机、头部桶键 header. 前缀",
+      "wave": 2,
+      "depends_on": [
+        "B33-I11-r2"
+      ],
+      "files": [
+        "packages/agentd/src/bridge/engine-bridge-client.ts",
+        "packages/agentd/src/bridge/session-header-store.ts",
+        "packages/agentd/test/bridge.client.test.ts",
+        "packages/agentd/test/bridge.handler.test.ts",
+        "packages/agentd/test/session-header-store.test.ts",
+        "deploy/k8s/dsh23/agentd.yaml",
+        "docs/reviews/B33-I11-r3-回执.md"
+      ],
+      "criteria": "桥路径改 POST /v1/sessions/{sid}/turns、DELETE /v1/sessions/{sid}；terminationGracePeriodSeconds 上移 Pod 级；头部桶键改 header.<sessionId>；单测断言同步；agentd build+test 全绿",
+      "verify_cmd": "pnpm --filter @deepseek-ai/dsh-agentd run build / test；本地 lint rc=0；未连真机、未构建镜像、未 dispatch workflow",
+      "evidence_tier": "B",
+      "on_fail": "真机再暴露问题另开条目，不夹带；失败面演练归 I12",
+      "status": "completed",
+      "receipts": [
+        "docs/reviews/B33-I11-r3-回执.md"
+      ],
+      "status_note": "三处真机已确认缺陷的代码修正与单测入仓；状态=待验证。改完仍需重建 agentd 镜像并重跑第六环（引擎执行 → DSH_SESSIONS 有事件 + lastSequence 非 null）。｜I19 轮台账回填（2026-12-11）：三处修正被后续真机链覆盖复验：桥路径 `/v1`（I22/I22-r2 三臂 `b30-4030852` 起 turn 全绿）、Pod 级优雅停机、`header.` 前缀（2026-12-11 dsh23 现场 `KV_dsh_session_headers` messages=2437，头部写桶带前缀在用）",
+      "notes": "不含 IM 代码；未碰 latest.yaml、在役镜像 tag、.github/workflows/**、冻结 schema json、engine-bridge 与 platform-core 源码",
+      "manual_evidence": "docs/reviews/B33-I11-r3-回执.md",
+      "next": "批次头 dispatch 构建 agentd-test 镜像 → 真机轮重跑六环；I12 失败面演练"
+    },
+    {
+      "id": "B33-I12",
+      "title": "失败面演练",
+      "wave": 2,
+      "depends_on": [
+        "B33-I11"
+      ],
+      "files": [
+        "docs/reviews/B33-I12-失败面-真机回执.md",
+        "scripts/"
+      ],
+      "criteria": "deadline 超时→timeout；连续失败→DLQ；SESSION_EVENTS_TRIMMED→failed 不重试；三条各一份取证",
+      "verify_cmd": "三条演练命令与输出入回执；DLQ 流可见消息",
+      "evidence_tier": "A",
+      "on_fail": "演练不通则回到 I06/I07 修，不带病进 W3",
+      "status": "completed",
+      "notes": "",
+      "scope": "deadline 超时→timeout；连续失败→DLQ；SESSION_EVENTS_TRIMMED→failed 不重试；三条各一份取证。新增范围：(a) DLQ 生产者缺口——packages/agentd/src/worker.ts:244-257 只 term()，无人发布死信，DSH_COMMANDS_DLQ 实测 0 条，I12 取证 DLQ 前必须先补生产者（对应 L04）；(b) cancel 语义分离——当前 cancel 复用 DELETE /v1/sessions/{sid}，语义是关会话不是断 turn，I12 前必须分离（对应 L05）。",
+      "preconditions": [
+        "L01 schema v2 转正 + CI 双版本校验",
+        "L02 门面 v2 装配 + 四段主题 + sid 守卫",
+        "L03 消费侧双版本/四段解析",
+        "L04 死信名收编 + DLQ 补生产者",
+        "L05 cancel 与 close 分离、cancel 不排串行链",
+        "L07 桥侧 ORG_MISMATCH 组织一致性校验"
+      ],
+      "status_note": "I12 前必须合入 L01/L02/L03/L04/L05/L07（《总线契约-落地改动单》§一/§三）：DLQ 有生产者（L04）、cancelled 真语义（L05）、ORG_MISMATCH（L07）、四段主题与 v2 信封（L01–L03）。worker.ts 串行交接链 L03→L04→L05→L06，每棒单独 PR、合入后下一棒才开工。本轮（r6）仅完成失败面三条基线取证；DLQ 可见消息、cancelled 真语义、ORG_MISMATCH 攻击面演练待上述前置合入后补取。 2026-12-10 21:58 波次收口：前置 L01–L07 全部合入，真机三条判据全过（见 B33-波次收口-回执.md），I12 可开单。｜2026-12-11 失败面三条判据真机演练通过（dsh23，三臂仍 b30-4030852，未换镜像）：① deadlineMs=800 → `timeout` / `DEADLINE_EXCEEDED`，终态 ACK 不重投；② 假桥 500 `ENGINE_UNAVAILABLE` ×3 投递 → `failed(retryable=true)` 入 DLQ（seq=7，reason `max-deliver-exceeded`，三头齐全，秒级跑完不等 ack_wait）；③ 假桥 400 `SESSION_EVENTS_TRIMMED` → `failed(retryable=false)`，DC=1 ACK 不重投。判据 3 仅证消费侧映射与投递语义，上游 TRIMMED 判定未接进桥（边界见回执 §判据 3）。",
+      "receipts": [
+        "docs/reviews/B33-I12-失败面-真机回执.md"
+      ],
+      "real_machine": "已通过（2026-12-11，dsh23，b30-4030852）：判据 1 deadline→timeout（`DEADLINE_EXCEEDED`，num_ack_pending=0 / num_redelivered=0，DLQ 6→6）；判据 2 500×3→DLQ（`ENGINE_UNAVAILABLE`，attempt=3，retryable=true，DLQ seq=7 三头齐全 Origin-Sequence=60）；判据 3 TRIMMED→failed 不重投（retryable=false，DC=1，DLQ 不变）。边界：判据 3 的 400 由假桥按契约码回，真桥当前装配不产生该码，persistence 适配器接进桥属另案。环境已还原（ENGINE_BASEURL 回 engine-bridge:8100，假桥已杀并清理）；DLQ 终态 7 条、STREAM messages 7。证据：docs/reviews/B33-I12-失败面-真机回执.md。"
+    },
+    {
+      "id": "B33-I13",
+      "title": "容量核算",
+      "wave": 2,
+      "depends_on": [
+        "B33-I11"
+      ],
+      "files": [
+        "docs/reviews/B33-I13-容量核算.md"
+      ],
+      "criteria": "16 池上限下 N 房间×M 智能体的最坏并发与排队时延；5 分钟空窗重建成本；给出房间数上限与拒绝策略建议",
+      "verify_cmd": "模型计算 + 真机一轮压测数据对照",
+      "evidence_tier": "B",
+      "on_fail": "数据不足则只给区间并标注不确定",
+      "status": "verify",
+      "notes": "docs-only 模型计算（evidence_tier B）：未改代码、未拉/构建镜像、未写盘、未真机压测；max_ack_pending × per-org 留流抢占机理、上限与调参建议见回执；五项待真机压测校验项见回执 §〇。",
+      "preconditions": [
+        "L06 AGENTD_MAX_INFLIGHT_PER_ORG 组织子上限护栏先合入：契约 §五有该 env，现代码无（全仓无 PER_ORG 常量）；含\"全员等审批\"场景的容量实测归 I13，护栏与单测归 L06。"
+      ],
+      "status_note": "AGENTD_MAX_INFLIGHT_PER_ORG 契约有、代码无；I13 开工前 L06 必须就位，容量实测必须带着组织护栏跑（含全员等审批占用）。 2026-12-10 21:58 波次收口：前置 L06 合入（per-org 护栏 + env 接线，b30-9b1c127 真机在跑），I13 可开单。 2026-12-11 04:11 I13 模型计算回填：dsh23 现值 G=4 / P=4 / K=1 / A=150s / D=3 代入 → 单实例在飞 C=min(G,K×P)=4；被挤窗口 A=150s；最坏 (D−1)×A=300s；跨组织公平性最坏 0。结论：单持久消费者跨 dsh.cmd.> 全部组织，未 ACK 为消费者级计数，某组织满额留流不 ACK 会挤占其他组织名额；dsh23 现网 K=1 且 P=G=4，留流路径不可达，K≥2 或 P<G 才进入窗口。调参优先 P<G 且 G≥P×K_expected+1，其次 max_ack_pending 与 G 解耦为 G+R（R≥P）。缺陷线索（留流分支不查 deliveryCount，D 用尽后疑静默消失、KV 停 accepted）已登记建议另开 issue，推断待真机。回执 docs/reviews/B33-I13-容量核算.md；状态=待真机压测验证，不记已完成。"
+    },
+    {
+      "id": "B33-I22",
+      "title": "命令静默消失兜底（留流至 max_deliver 转死信）",
+      "wave": 2,
+      "depends_on": [
+        "B33-I13"
+      ],
+      "files": [
+        "packages/agentd/src/worker.ts",
+        "packages/agentd/test/worker.test.ts",
+        "docs/reviews/B33-I22-回执.md"
+      ],
+      "criteria": "留流分支 deliveryCount >= MAX_DELIVER 时走与既有 catch / retryable 路径同套 sendToDlq('max-deliver-exceeded') + term()；未用尽维持留流 return；两态日志可区分；补三条单测（<D 留流不入死信 / ≥D 入死信带三对头后 TERM / 释放后跨组织与同组织回归）；台账回执随 PR 入仓",
+      "verify_cmd": "本地 vitest worker.test.ts 三新用例通过；eslint src 零告警；tsc build 零错；真机复验由批次头出镜像后用户执行",
+      "evidence_tier": "A",
+      "on_fail": "兜底若影响在途命令正常收尾或误杀正常留流消息，则退回重评",
+      "status": "completed",
+      "notes": "用户口头叫 I14；台账 I14 已被『反向请求应答器』占用，故顺延为 I22。代码面仅 packages/agentd/**；F7 冻结 commands.controller.ts 未碰；docs/design、deploy、.github 零改动；PR 阶段零构建。",
+      "status_note": "2026-12-11 代码兜底 + 三条单测就位；本地 114 用例全绿、lint/typecheck 过。真机复现证据（dsh23：max_deliver 3→2、PER_ORG 4→1，实验后已还原）与两条机制更正（TTL 逐条删除而非 max_deliver 删消息；KV NOT_FOUND 而非 accepted）见 docs/reviews/B33-I22-回执.md §一/§二。参数约束：默认 D=3、ack_wait=150s、TTL=300s 不满足 TTL ≥ D×ack_wait+处理余量（300<450），修复在默认参数下可能触达不到；需 TTL 提额 ≥460s 或压 max_deliver/ack_wait 二选一（均需报批）。状态=待真机复验，不记已完成。｜2026-12-11 已合入 batch/33（#341 → df0c9cf9，CI 五 job 全绿）。真机复验未执行：本次只换 platform-core（F7），agentd 仍 b30-3426ae5；待参数二选一拍板（TTL ≥460s 或压 D/ack_wait）后再部署 agentd 复验。｜2026-12-11 真机复验通过（dsh23，镜像 b30-4030852，run 48670339663）：6 条命令 HTTP 202，两条（s-i22r2-3/4）留流至 dc=3 转死信，reason=max-deliver-exceeded、Origin-Sequence/Subject/Msg-Id 三头齐全；临时参数 PER_ORG=1/INFLIGHT=8 已还原 4/4；消费者 max_deliver=3/ack_wait=150s 全程未动。判据五项全过，转 completed（evidence_tier A）。证据：docs/reviews/B33-I22-真机复验-回执.md §三/§四/§五。｜GitHub 合并端点 404，改走 Git Data API 落仓，PR #348 仅作可见性；内容以 batch/33 头 9f17eda 为准。",
+      "pr": 348,
+      "merge_sha": "9f17edaed3e4fb3abae50c2c417546f967946694",
+      "receipts": [
+        "docs/reviews/B33-I22-回执.md",
+        "docs/reviews/B33-I22-真机复验-回执.md"
+      ],
+      "real_machine": "已通过（2026-12-11，dsh23，b30-4030852，run 48670339663）：留流→死信全链，6 条 HTTP 202；两条（s-i22r2-3/4）deliveryCount=3 转死信，reason=max-deliver-exceeded，三头齐全（Origin-Sequence=53/54、Origin-Subject、Origin-Msg-Id=01M9H4WYMDBCHNSBRH8P8W8SN1 / 01M9H4WYQKFDB564PF4R5008F3）；旧 4 条 invalid-envelope 未受影响。参数临时 PER_ORG=1/INFLIGHT=8，已还原 4/4；消费者 max_deliver=3/ack_wait=150s/max_ack_pending=4 未动。证据：docs/reviews/B33-I22-真机复验-回执.md §三/§四。"
+    },
+    {
+      "id": "B33-I22-r2",
+      "title": "命令在途 TTL 提额 300s→480s（满足 TTL ≥ D×ack_wait+余量）",
+      "wave": 2,
+      "depends_on": [
+        "B33-I22"
+      ],
+      "files": [
+        "packages/platform-core/src/commands/config.ts",
+        "packages/platform-core/src/commands/store.ts",
+        "packages/platform-core/src/commands/store.test.ts",
+        "docs/reviews/B33-I22-r2-回执.md"
+      ],
+      "criteria": "COMMAND_MSG_TTL_VALUE 常量 300s→480s（3×150s+30s 余量）；config.ts doc 注释同步取值依据；store.ts 两处字面量注释同步（逻辑零变化，PUBLISHED_TTL_MS 随常量 parse 自动跟随）；store.test.ts 两处断言与文件头注释、用例标题改 480s，断言不放宽；回执/台账/日志随 PR 入仓",
+      "verify_cmd": "本地 vitest run src/commands/store.test.ts 通过；eslint src --max-warnings=0 零告警；tsc -p tsconfig.build.json 零错；全包 vitest 回归通过；真机复验归批次头（max_deliver 临时降 2 跑留流 → 死信一条 + reason max-deliver-exceeded + 三头齐全）",
+      "evidence_tier": "A",
+      "on_fail": "若 480s 取值影响在途命令正常收尾或引入新的堆积窗口问题，则退回重评",
+      "status": "completed",
+      "notes": "用户已批准的唯一参数变更；代码面仅 packages/platform-core/src/commands/{config,store,store.test}.ts；未碰 docs/design、deploy、.github、packages/agentd、commands.controller.ts；PR 阶段零构建、不连真机。契约 v2 未把 300s 定为不可改值，但 §二（二）分工表与 §十三 C1 两处 300s 引用需契约线勘误，本单不改契约文档。",
+      "status_note": "2026-12-11 常量提额 + 注释/断言同步入仓；本地 store.test 9 用例通过、eslint/typecheck 零告警零错，全包 1809 通过 / 7 skipped。状态=待真机复验，不记已完成；真机复验归批次头出镜像后执行。｜2026-12-11 真机复验通过：in-stream 头 Nats-TTL=480s（seq 51–56 齐全）、第 3 次投递（t0+300s）存活未被提前删、过 480s 窗门面查 COMMAND_NOT_FOUND，三处实证闭环；转 completed（evidence_tier A）。遗留两暗坑（MAX_DELIVER 与消费者实际 max_deliver 脱钩；转死信后门面不改写 accepted 状态）建议下批立 issue，见回执 §六。｜代码 PR #346 → 4030852a；GitHub 合并端点 404，改走 Git Data API 落仓，PR #348 仅作可见性；内容以 batch/33 头 9f17eda 为准。",
+      "pr": 348,
+      "merge_sha": "9f17edaed3e4fb3abae50c2c417546f967946694",
+      "receipts": [
+        "docs/reviews/B33-I22-r2-回执.md",
+        "docs/reviews/B33-I22-真机复验-回执.md"
+      ],
+      "real_machine": "已通过（2026-12-11，dsh23，b30-4030852）：in-stream 头 Nats-TTL=480s（seq 51–56 齐全）；第 3 次投递（t0+300s）存活未被提前删；过 480s 窗门面查 COMMAND_NOT_FOUND（STREAM 9→3）。三处实证闭环。证据：docs/reviews/B33-I22-真机复验-回执.md §三/§五。"
+    },
+    {
+      "id": "B33-I22-r3",
+      "title": "死信落定终态回写：DLQ 那一刻把命令状态 KV 置 failed/retryable=false",
+      "wave": 2,
+      "depends_on": [
+        "B33-I22-r2"
+      ],
+      "files": [
+        "packages/agentd/src/worker.ts",
+        "packages/agentd/src/idempotency.ts",
+        "packages/agentd/test/worker.test.ts",
+        "packages/agentd/test/idempotency.test.ts",
+        "docs/reviews/B33-I22-r3-回执.md"
+      ],
+      "criteria": "有 commandId 的三类死信路径（org-mismatch、max-deliver-exceeded ×3）落定那一刻回写 dsh_command_state：status=failed、retryable=false、error 带死信原因；非法主题/非法信封两条路径拿不到 commandId，跳过 KV 回写不报错；走既有终态保护（isTerminal 判定，既有终态不覆盖）；KV 回写失败只告警，不阻止死信发布与 TERM/NAK；死信发布与投递语义不变；补单测（终态落盘/终态保护/可重试失败升级/错误码映射/worker 三路径）；回执台账随 PR 入仓",
+      "verify_cmd": "本地 agentd vitest run 全绿；eslint src --max-warnings=0 零告警；tsc -p tsconfig.build.json 零错；全包 vitest 回归以 CI 为准；真机复验归下一棒换镜像后执行（窗内查死信命令应直接回 failed + error，不再挂 accepted）",
+      "evidence_tier": "A",
+      "on_fail": "若死信终态回写影响在途 attach 收尾、误覆盖正常终态，或 KV 故障波及死信留痕，则退回重评",
+      "status": "completed",
+      "notes": "代码面仅 packages/agentd/**；未碰 platform-core / engine-bridge / docs/design / deploy / .github；PR 阶段零构建、不连真机。单一写者复核：命令状态桶写操作全仓仅 agentd idempotency.ts create/put 两处，platform-core 只读，engine-bridge 写的是 dsh_session_headers 桶。新增四个 DLQ_* 错误码，需契约线登记（仓内无现成 DLQ 码表）。worker.ts:61 MAX_DELIVER=3 硬编码本批只记录不修。",
+      "status_note": "2026-12-11 代码 + 7 条单测就位；本地 agentd 121 用例全绿、lint/typecheck 零告警零错。状态=verify，不记已完成；真机复验归批次头出镜像后执行。遗留：四个 DLQ_* 错误码待契约线登记；MAX_DELIVER 与消费者 max_deliver 脱钩问题另批处理。｜GitHub 合并端点 404，改走 Git Data API 落仓，PR #349 仅作可见性；内容以 batch/33 头 dcb4228 为准。｜2026-12-11 真机复验通过（dsh23 192.168.66.10，镜像 b30-4416e4f，run 48688072718）：6 条命令全 202，两条（01M9HB1QAZHC30CHPK3SZHHY4Y / 01M9HB1QFDFXWMPQHV3GS1EM0A）dc=3 转死信；窗内门面直接 failed + DLQ_MAX_DELIVER_EXCEEDED，不再挂 accepted；KV failed/retryable=false/attempt=1，过 480s 窗仍 failed 同码；参数已还原、假桥已清。判据命中，转 completed（evidence_tier A）。边界：死信人工重放终态归属未测；MAX_DELIVER 脱钩仍在；四个 DLQ_* 码待登记。证据：docs/reviews/B33-I22-r3-真机复验-回执.md。｜GitHub 合并端点 404，docs PR 经 Git Data API 落仓，PR 仅作可见性；内容以 batch/33 头为准。",
+      "pr": 349,
+      "merge_sha": "dcb4228f355a2978833d56a482f9f948191fdc0f",
+      "docs_pr": 352,
+      "docs_merge_sha": "feca0f3bfb88f822e51f077f36e029cdde5c4819",
+      "receipts": [
+        "docs/reviews/B33-I22-r3-回执.md",
+        "docs/reviews/B33-I22-r3-真机复验-回执.md"
+      ],
+      "real_machine": "已通过（2026-12-11，dsh23 192.168.66.10，镜像 b30-4416e4f，run 48688072718）：6 条命令全 202，两条（01M9HB1QAZHC30CHPK3SZHHY4Y / 01M9HB1QFDFXWMPQHV3GS1EM0A）留流至 dc=3 转死信；09:26:51 窗内门面直接 failed + DLQ_MAX_DELIVER_EXCEEDED，不再挂 accepted；KV failed/retryable=false/attempt=1，09:30:36 过 480s 窗仍 failed 同码；DLQ 7→9（seq8 Origin-Sequence=65 / b-3，seq9 =66 / b-4，reason max-deliver-exceeded，Delivery-Count=3，三头齐全）。参数 PER_ORG 已还原 4/4，假桥已清，消费者与流配置全程未动。证据：docs/reviews/B33-I22-r3-真机复验-回执.md §三/§四/§六。"
+    },
+    {
+      "id": "B33-I14",
+      "title": "反向请求应答器",
+      "wave": 3,
+      "depends_on": [
+        "B33-I11"
+      ],
+      "files": [
+        "packages/engine-bridge/src/"
+      ],
+      "criteria": "approval/request 按三档分级（read-only 自动放行、写操作 fail-closed）；user-question/ask 超时返回明确的无人应答标记；两者写审计",
+      "verify_cmd": "单测三分支；真机一次 approval 与一次 user-question 取证",
+      "evidence_tier": "B",
+      "on_fail": "分级表定不下来则先只做 fail-closed，读放行后补",
+      "status": "pending",
+      "notes": "C07 的 B2 结论：必须单独立项",
+      "prerequisites": [
+        "docs/reviews/B33-Room Sense 事件契约-v0.md 由草案转定稿（草案 2026-12-09 已入仓，四条待用户裁决）"
+      ]
+    },
+    {
+      "id": "B33-I15",
+      "title": "房间绑定与 sessionId 派生",
+      "wave": 3,
+      "depends_on": [
+        "B33-I11"
+      ],
+      "files": [
+        "packages/platform-core/src/room-sense/"
+      ],
+      "criteria": "(roomId, agentId) → sid 稳定派生并可持久化；重复绑定幂等；绑定表可查",
+      "verify_cmd": "同输入两次派生同 sid；重复绑定只一条记录",
+      "evidence_tier": "B",
+      "on_fail": "若需新存储表则先确认存储口径不变",
+      "status": "pending",
+      "notes": "C07 的 A2：平台不新增绑定接口"
+    },
+    {
+      "id": "B33-I16",
+      "title": "room.context.get MCP 工具",
+      "wave": 3,
+      "depends_on": [
+        "B33-I15"
+      ],
+      "files": [
+        "packages/platform-core/src/mcp/"
+      ],
+      "criteria": "工具注册可见；返回最近 N 条摘要；摘要走 tool result，不进入 user 消息",
+      "verify_cmd": "工具列表命中；一次调用返回结构校验；会话历史中无伪造 user 消息",
+      "evidence_tier": "B",
+      "on_fail": "若 MCP 注册面仍 404（B32-D1）则等 I03 合入",
+      "status": "pending",
+      "notes": "C07 的 B4：无上下文注入旁路"
+    },
+    {
+      "id": "B33-I17",
+      "title": "旁听与插话策略",
+      "wave": 3,
+      "depends_on": [
+        "B33-I15",
+        "B33-I16"
+      ],
+      "files": [
+        "packages/platform-core/src/room-sense/policy.ts"
+      ],
+      "criteria": "触发条件、静默窗口、频控阈值可配；默认只读；超阈值拒绝并审计",
+      "verify_cmd": "配置变更生效；超频用例被拒并落审计",
+      "evidence_tier": "B",
+      "on_fail": "阈值无数据支撑则给保守默认并标注待调",
+      "status": "pending",
+      "notes": ""
+    },
+    {
+      "id": "B33-I18",
+      "title": "Matrix 房间端到端联调",
+      "wave": 4,
+      "depends_on": [
+        "B33-I12",
+        "B33-I13",
+        "B33-I14",
+        "B33-I17"
+      ],
+      "files": [
+        "docs/reviews/B33-I18-回执.md"
+      ],
+      "criteria": "一房间一智能体：旁听→触发→回帖全链；连续两条消息不重复插话；审计可见",
+      "verify_cmd": "房间消息记录 + 命令状态 + 会话事件三段取证",
+      "evidence_tier": "A",
+      "on_fail": "不通则回 W3 对应 issue，不带病封板",
+      "status": "pending",
+      "notes": "D4 范围待用户确认（默认 1 房间 1 智能体）；范围经用户 2026-12-11 裁定，以组织级管家+员工智能体为准（一组织一个管家智能体 + 若干员工智能体），待契约单同步；本条状态不变。"
+    },
+    {
+      "id": "B33-I19",
+      "title": "05 脚本后六步端到端",
+      "wave": 4,
+      "depends_on": [
+        "B33-I11"
+      ],
+      "files": [
+        "docs/reviews/B33-I19-回执.md"
+      ],
+      "criteria": "turn / close / 回放 / resume / 列表 / 删除 六步全绿",
+      "verify_cmd": "05-trial-full-cycle.sh 后六步输出全绿并留证",
+      "evidence_tier": "A",
+      "on_fail": "失败步骤单独登记，不写已完成",
+      "status": "completed",
+      "notes": "KNOWN-ISSUES 第 3 条；B32 遗留",
+      "status_note": "2026-12-11 真机成套通过（dsh23，三臂 b30-4416e4f，13:23:48–13:24:03）：建会话 201 / turn1 201（4 事件）/ turn2 201（4 事件）/ 回放 200（20 事件）/ close 204 / resume resumed=true / 列表 200（41 条）/ 删除 204，末行「全周期试用链跑完，所有断言通过」；**注意：登记插件、登记 MCP 两步为 SKIP，实测 401 UNAUTHORIZED「缺少有效凭据」（部署未配置服务令牌，fail-closed），本轮未验**；且跑通用的是最小补丁后的脚本副本，原件在同环境第 2 步即 400（scope 含词表外取值 plugin:rw）。两段与 P1–P9 补丁清单见回执。清场已执行（撤 test 凭据 cred_i191796955783、删 draft 预设 ps_01M9HEK4G4Q5M7Q69AT50WYQ3D、删明文与 /tmp/i19），env 与三臂镜像复核未变。",
+      "pr": 356,
+      "merge_sha": "7fe8422477d1f9cfe36bd88f41bb8a299a364dea",
+      "receipts": [
+        "docs/reviews/B33-I19-回执.md"
+      ],
+      "real_machine": "已通过（2026-12-11，dsh23 192.168.66.10，三臂 b30-4416e4f，13:23:48–13:24:03）：建会话 201 / turn1 201（4 事件）/ turn2 201（4 事件）/ 回放 200（20 事件）/ close 204 / resume resumed=true / 列表 200（41 条）/ 删除 204，末行「全周期试用链跑完，所有断言通过」；登记插件、登记 MCP 两步 SKIP（401 UNAUTHORIZED「缺少有效凭据」，部署未配置服务令牌，fail-closed，本轮未验）；跑通用最小补丁后的脚本副本，原件第 2 步即 400（scope 含词表外取值 plugin:rw）。清场已执行（撤 test 凭据 cred_i191796955783、删 draft 预设 ps_01M9HEK4G4Q5M7Q69AT50WYQ3D、删明文与 /tmp/i19），env 与三臂镜像复核未变。证据：docs/reviews/B33-I19-回执.md。"
+    },
+    {
+      "id": "B33-I20",
+      "title": "回执与台账收口",
+      "wave": 4,
+      "depends_on": [
+        "B33-I18",
+        "B33-I19"
+      ],
+      "files": [
+        "docs/reviews/",
+        "docs/issues/B33.json",
+        "docs/issues/B33.md"
+      ],
+      "criteria": "全部回执入仓；手册与 KNOWN-ISSUES 同步；B33.json 状态与实际一致；deploy/ 无新增 PVC/PV",
+      "verify_cmd": "grep -r 'PersistentVolumeClaim' deploy/ 为空；json 与回执对账",
+      "evidence_tier": "C",
+      "on_fail": "有任何未验证项写明，不抹平",
+      "status": "completed",
+      "notes": "收口检查清单见 `conv-docs/B33-I20-收口检查清单.md`（工作区附件，未入仓；A/B/C 分组逐项勾核，写权仍在批负责人）。",
+      "receipts": [
+        "docs/reviews/B33-I20-收口核对结果.md"
+      ],
+      "status_note": "2026-12-11 收口核对完成（清单 A–G 逐段，见 docs/reviews/B33-I20-收口核对结果.md）：A 全核（total_issues 24→29 已修、base_sha_now 归位、F6 merge_sha 补 8348688c）；B 除 B7（契约 §十二 缺 C7–C13 变更记录行，属契约线）外全核；C 全核（doc_debt 4→3 逐条带去向；DSH_INTERACT 仍未建；命令面缺省仍 off）；D 部分核（D3 的 DLQ/流精确计数未取到，记未核）；E 全核（B33.md 4 个控制字符已清、JSON 往返无损）；F 核（11 条 completed 回执回填，F5 第 3 项移交契约线）；G 达成，开口 B7。",
+      "pr": 361,
+      "merge_sha": "d1be75782f1010bec3b883fe82b06313b40d9f87"
+    },
+    {
+      "id": "B33-I21",
+      "title": "封板发布",
+      "wave": 4,
+      "depends_on": [
+        "B33-I20"
+      ],
+      "files": [
+        "deploy/releases/latest.yaml"
+      ],
+      "criteria": "tag batch-33；镜像构建全绿；清单切版；测试机部署；真机核验；回执",
+      "verify_cmd": "tag 存在；Actions run 绿；rollout status success；/v1/sessions 200",
+      "evidence_tier": "A",
+      "on_fail": "任一步失败回退上一 tag",
+      "status": "pending",
+      "notes": "沿用 B32 的 merge commit + tag + 清单流程"
+    },
+    {
+      "id": "B33-W0-B",
+      "title": "ARM64 运行时镜像双臂（R1，追加项）",
+      "wave": 0,
+      "depends_on": [
+        "B33-W0-A"
+      ],
+      "files": [
+        ".github/workflows/build.yml",
+        "scripts/ci/verify-manifest-arch.py",
+        "docs/design/B33-R1-运行时镜像双臂.md",
+        "docs/reviews/B33-R1-回执.md"
+      ],
+      "criteria": "dsh-runtime 由 platforms=linux/amd64 单臂改为原生分架构两 job（amd64→ubuntu-latest、arm64→ubuntu-24.04-arm，不装 QEMU），各按 push-by-digest 推单平台镜像；runtime-index 用 docker buildx imagetools create 合成 manifest list，最终 tag 口径不变（main→v<run_number>、dispatch 勾选→<image>-test:b30-<sha7>）；索引内 Platform: linux/amd64 与 linux/arm64 各一条共两条；再直连 Distribution API 拉 arm64 子清单 config（manifests/<tag> → manifests/<arm64 digest> → blobs/<config digest>）断言 os=linux、architecture=arm64；不改 dsh-runtime.Dockerfile 安装逻辑、不动 deploy/releases/latest.yaml、不动 ns dsh23 运行态",
+      "verify_cmd": "workflow_dispatch（ref=issue 分支，勾 push_test_image）→ run #43/48251429915 绿；scripts/ci/verify-manifest-arch.py 输出 index platforms=['linux/amd64','linux/arm64'] 且 arm64 config os=linux architecture=arm64（rc=0）；git diff 只命中 build.yml、校验脚本与本条文档",
+      "evidence_tier": "B",
+      "on_fail": "arm64 托管 runner 不可用则回退 QEMU（matrix runner 换 ubuntu-latest + 补 setup-qemu）；ACR 拒 push-by-digest 则改推 <tag>-amd64/-arm64 临时 tag 后合成；依赖装不上属依赖变更，R1 未批只登记不改 Dockerfile",
+      "status": "completed",
+      "status_note": "镜像侧完成；ARM64 真机未拉未跑、release tag 待 main 构建、消费侧仅设计",
+      "notes": "run #43 产出 dsh-runtime-test:b30-3b4f699（index digest sha256:dd055b5f…c2922ef34674），amd64 2m27s / arm64 2m32s / 索引 35s。踩坑两条已固化：docker 28 containerd image store 下 docker image inspect 对多架构 tag 只给索引描述符（Architecture 为空），ACR /v2/ 不吃 Basic 须走 Bearer 质询换 token。消费侧（engine-bridge initContainer 从镜像 copy 到 emptyDir / 或 sidecar）只出设计不出实现，见 docs/design/B33-R1-运行时镜像双臂.md §五，另开 issue 落地；现网 engine-bridge 仍挂 hostPath /home/raticat/b31-runtime/runtime/dsh，镜像产出不会自动生效"
+    },
+    {
+      "id": "B33-W0-C",
+      "title": "ARM64 三处现场补丁入仓（清单/渲染器/文档，追加项）",
+      "wave": 0,
+      "depends_on": [],
+      "files": [
+        "deploy/k8s/dsh23/engine-bridge.yaml",
+        "deploy/k8s/dsh23/git-standin.yaml",
+        "deploy/k8s/dsh23/README.md",
+        "deploy/k8s/dsh23/render-hostpaths.sh",
+        "deploy/platform-core/01-config.yaml",
+        "docs/reviews/B32-ARM64-清障-回执-补.md"
+      ],
+      "criteria": "① F-1：engine-bridge.yaml 尾部追加 ClusterIP Service（name engine-bridge、ns dsh23、selector app=engine-bridge、port 8100→targetPort 8100/TCP），Deployment 零字段改动；② D4：DSH_GITEA_BASE_URL 改占位 __DSH_GITEA_BASE_URL__ 并入 render-hostpaths.sh（默认 http://192.168.66.10:3300，不设变量时与改前逐字一致），新增 git-standin.yaml（Deployment+Service、gitea/gitea:1.24.1 多架构、/data 与 /run 均 emptyDir、readinessProbe /api/v1/version、文件头与注解标「仅测试脚手架，不用于生产」），README 与回执给替身↔真实 Gitea 替换步骤（改 DSH_GITEA_BASE_URL / DSH_GITEA_REPO / Secret DSH_GITEA_TOKEN，git ls-remote 验证后回收替身）；③ D2：DSH__ENGINE__RESOLVER 改占位 __DSH_ENGINE_RESOLVER__（默认 scheduler），渲染器加 --platform-core-out，README 补 scheduler/static 取选、static 必须同时给 BASEURL、缺 scheduler 报错特征与「切 static 仍要 scheduler token Secret 键」；④ 三份清单 yaml.safe_load_all 通过且逐 doc ns=dsh23；render-hostpaths.sh bash -n 过；不构建镜像、不改 build.yml/Dockerfile、不新增 PVC/PV、不动 latest.yaml、不改 packages/",
+      "verify_cmd": "python3 yaml.safe_load_all 逐 doc 断言 metadata.namespace==dsh23；bash -n deploy/k8s/dsh23/render-hostpaths.sh；改前基线（git show e7c301f:… + 旧默认值）与新渲染器默认输出 diff 无 ^< 行；传 5 个变量后三处 hostPath/DSH_GITEA_BASE_URL/DSH__ENGINE__RESOLVER 同步变；真机首轮：kubectl get svc engine-bridge 有 CLUSTER-IP 且 endpoints 非空、建会话 201、git ls-remote 通、turn 无「SDK 常驻进程子进程句柄不可用」（待验证）",
+      "evidence_tier": "C",
+      "on_fail": "真机首轮暴露新阻塞另开条目不夹带；替身在 arm64 起不来则先测试机手工实证再改清单",
+      "status": "in_progress",
+      "notes": "来源 B32 ARM64 真机回执 v3（飞书 file token FXYZbXcl7onOlgxi69XcULad6rd，未入仓）§五 D2/D3/D4、§六 步骤 9、§七 #3/#4、§八 R1。基于 batch/33 @ 1f77ac18 重建（R1 #286/#287 已合入，台账/日志保留双方条目）。未上真机（本机无 kubectl，未做 apply --dry-run=client），不得记已完成。遗留：git-standin 在 arm64 的 s6/权限未取证；gitea CLI 的 su-exec 提权路径未取证；替身仅测试，生产必须接真实 Gitea。**2026-12-09 补验（x86 dsh23 现场）**：① endpoints 7 个 Service 均有地址（ARM64 口径未观测）；② git-standin 在 arm64 的 s6/权限 **未观测**（目标机不可达，x86 集群无该负载）；③ 宿主容器 dsh-gitea 内 /sbin/su-exec 存在、root 运行、su-exec git id → uid=1000(git)，**通过**；④ 置 DSH__ENGINE__RESOLVER=static 后 POST /internal/sessions 三变体全 201，撤键后 env/image 已复原，**通过**。见 docs/reviews/B33-VERIFY-BACKLOG-回执.md"
+    }
+  ],
+  "w0_extra": [
+    {
+      "id": "W0-D",
+      "title": "NATS 口径清障（不占 issue 编号，2026-12-09）",
+      "wave": 0,
+      "status": "已作废（2026-12-10，C10）",
+      "decision": "【2026-12-10 作废】原「禁依赖逐消息 TTL、脚本/契约/评审不得出现 allow_msg_ttl」是向 2.10.29 妥协的临时结论：当时现场 server 2.10.29 不支持流级 per-message TTL 开关（建流 400，G-1 L1）；2026-12-10 现场已升 2.15.3，字段可用，属环境补齐不是设计反复。新口径：命令流 DSH_COMMANDS 开 allow_msg_ttl=true，发布侧带 Nats-TTL=300s；DLQ/KV 不开 per-msg TTL。本条旧结论与下述 open_item/evidence 作为 2.10 时代历史事实保留，不改写",
+      "open_item": "主机上另有 docker 容器 dsh-nats（nats-server v2.15.3，占 0.0.0.0:4222）不在集群调用路径（集群走 nats://nats:4222 → ClusterIP 10.43.141.160）；双实例并存单列为待清障项，本轮只记录不动手（不停容器、不改端口）",
+      "evidence": "docs/reviews/B33-G1-回执.md §四 L1 + 现场流清单（DSH_SESSIONS max_age=0、ORG_EVENTS max_age=7d，两者 allow_msg_ttl 字段缺失；ensure-nats-stream initContainer 每轮报 drifted=allow_msg_ttl）；2026-12-10 六流 allow_msg_ttl 全部 UNDEFINED 取证见 B33-C10-回执.md §四"
+    },
+    {
+      "id": "VERIFY-BACKLOG",
+      "title": "真机补验清单（不占 issue 编号，先入台账不排期）",
+      "wave": 0,
+      "status": "部分补验完成（2026-12-09，x86 现场）",
+      "items": [
+        "I03：需重建 platform-core 镜像才能验（PR 阶段不构建，须批次头手动触发 -test 镜像）；验 POST /v1/plugins 正常解析、POST /v1/mcp/servers 不再 404、负例仍 400/401",
+        "I04：只需 kubectl rollout restart deploy/portal -n dsh23，再看日志无 scheduler NOT started、/api/schedules 不 503、/ 返 200",
+        "W0-C 四项：kubectl get endpoints engine-bridge 非空 / git-standin 在 arm64 的 s6 与权限 / gitea CLI su-exec 提权路径 / static 解析器下建会话返 201",
+        "结论 2026-12-09：I03 x86 通过（400→201、404→201，空体 400、缺令牌 401，镜像 platform-core-test:b30-6bc8f4b）+ ARM64 未观测；I04 真机 rollout 通过（engine started / 503→401 / GET / 200 / restarts=0）；W0-C ① x86 旁证非空（ARM64 未观测）、② 未观测、③ 通过、④ static 201 通过（env 已复原）；portal v8 构建失败（runner 磁盘满），无 digest，latest.yaml 未切"
+      ],
+      "deferred": [
+        {
+          "id": "D-1",
+          "item": "I03 ARM64 口径复跑（POST /v1/plugins 400→201、POST /v1/mcp/servers 404→201 在 ARM64 182.92.11.47 上取证）",
+          "blocked_by": "ARM64 目标机 182.92.11.47 不可达（ICMP 与 22/2222/80/443 全 False），访问凭据缺；用户 2026-12-09 已定「先欠着」",
+          "next_owner": "用户给新地址/端口/凭据后由批次负责人补验",
+          "do_not_nag": true
+        },
+        {
+          "id": "D-2",
+          "item": "W0-C ② git-standin 在 arm64 的 s6 与权限取证",
+          "blocked_by": "同 D-1（ARM64 不可达）；x86 集群内无该负载",
+          "next_owner": "同上",
+          "do_not_nag": true
+        },
+        {
+          "id": "D-3",
+          "item": "portal v8 构建重触发（librechat-dsh portal-image-build，run 48244277833 因 runner 磁盘满失败）并做双臂 digest 校验",
+          "blocked_by": "用户 2026-12-09 已定「先欠着」；仓库侧 timeout 120→300 已在 main",
+          "next_owner": "用户点头后重触发；latest.yaml 切换另等点头",
+          "do_not_nag": true
+        }
+      ]
+    },
+    {
+      "id": "RUNTIME-PIN",
+      "title": "dsh23 platform-core 运行态钉 -test 镜像（运行态事实，不是发布；2026-12-09 用户批准常驻）",
+      "wave": 0,
+      "status": "已生效（仅集群运行态）",
+      "fact": "kubectl -n dsh23 deploy/platform-core 镜像 = crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core-test:b30-6bc8f4b；imageID = platform-core-test@sha256:0cc3208107c1346d0ceb9256e6c3a577348ec9d63747a5925e3333cca7145b98（amd64）；Pod platform-core-556b54d7cd-bznvn 1/1 Running、restarts=0；rollout 20s",
+      "verify_after_pin": "POST /v1/plugins 合法体 201（pluginId plg_01M9DFY9142MQAZ0DWCHC7J15R）；GET /v1/mcp/servers 200（items:[]）；POST /internal/sessions 201（sessionId s-n7av7dls，status ready）；POST /v1/plugins 缺令牌 401",
+      "boundary": "deploy/releases/latest.yaml 未动（batch 32：platform-core v31 / engine-bridge v31 / portal v6）；仓内清单镜像字段未改——只改集群运行态；v31 镜像在 ACR 与节点缓存均保留，可一条 set image 回滚",
+      "rollback": "kubectl -n dsh23 set image deploy/platform-core platform-core=crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/platform-core:v31",
+      "receipt": "docs/reviews/B33-运行态镜像钉定-回执.md"
+    },
+    {
+      "id": "C09",
+      "title": "命令面死信主题移出命令前缀（契约+脚本勘误）",
+      "wave": 1,
+      "status": "verify",
+      "decision": "DLQ 主题由 dsh.cmd.dlq.> 改为 dsh.dlq.cmd.>；命令流 dsh.cmd.> 保持不动。NATS 同一账号内流主题不得重叠：尾部通配 dsh.cmd.> 会吃掉 dsh.cmd.dlq.>，真机实测建流返回 subjects overlap with an existing stream（同一路径两次一致）；命令流不收窄为四段 dsh.cmd.*.*，以免未来加第五段漏收。",
+      "evidence": "docs/reviews/B33-C09-回执.md；契约 §2.1 对齐表 + §3.1 死信主题边界；scripts/ci/ensure-b33-command-resources.mjs（+ .test.mjs，12 用例全绿，含结构性防回退断言）",
+      "boundary": "未碰 deploy/**、latest.yaml、.github/workflows/**、冻结 schema json；未连测试机、未动 dsh23 既有流与桶；agentd 源码经 grep 实证不持有死信主题常量（DLQ 由服务端 max_deliver 路由），本单 agentd 侧零代码改动",
+      "receipt": "docs/reviews/B33-C09-回执.md"
+    },
+    {
+      "id": "C10",
+      "title": "NATS 口径改回 2.15 基线，落实 per-msg TTL（命令流）",
+      "wave": 1,
+      "status": "verify",
+      "pr_url": "https://github.com/BuleFACE/dsh-platform/pull/303",
+      "decision": "NATS 基线定 2.15；命令流 DSH_COMMANDS 开 allow_msg_ttl=true，门面 publish 带 Nats-TTL=300s（5 分钟未消费即作废，防堆积后过期命令补跑）；DSH_COMMANDS_DLQ 与 KV 一律不开 per-msg TTL（DLQ 不吃 per-msg TTL，否则死信自消失无法复盘）。W0-D「禁依赖逐消息 TTL」作废：2.10.29 不支持该字段（建流 400），2026-12-10 现场已升 2.15.3，属环境补齐不是设计反复。部署清单 NATS 镜像钉 nats:2.15.3-alpine。",
+      "evidence": "docs/reviews/B33-C10-回执.md；契约 §2.1/§2.2/§2.3/§9；scripts/ci/ensure-b33-command-resources.mjs（+ .test.mjs，13 用例全绿）；packages/platform-core/src/commands/（config.ts / store.ts / commands.module.ts / store.test.ts）；deploy/k8s/23-available-set.yaml",
+      "boundary": "未碰 latest.yaml、任何服务镜像 tag、.github/workflows/**、冻结 schema json；未连测试机、未动 dsh23 既有流与桶；ORG_EVENTS 代码侧已声明 allow_msg_ttl=true，本单未擅改，升级后需显式补开并验证",
+      "receipt": "docs/reviews/B33-C10-回执.md"
+    }
   ],
   "open_decisions": [
-    { "id": "D1", "topic": "立项书范围是否批准", "owner": "用户", "impact": "未批准不开 W1", "baseline": "按本稿范围执行" },
-    { "id": "D2", "topic": "legacy 通道：守卫 or 下线", "owner": "用户", "impact": "I10 方案", "baseline": "守卫（可逆）" },
-    { "id": "D3", "topic": "命令面 flag 灰度名单", "owner": "用户", "impact": "I08 验收", "baseline": "先只开内部令牌调用方" },
-    { "id": "D4", "topic": "Room Sense 首期范围", "owner": "用户", "impact": "I18 范围", "baseline": "1 房间 1 智能体" }
+    {
+      "id": "D1",
+      "topic": "立项书范围是否批准",
+      "owner": "用户",
+      "impact": "未批准不开 W1",
+      "baseline": "按本稿范围执行"
+    },
+    {
+      "id": "D2",
+      "topic": "legacy 通道：守卫 or 下线",
+      "owner": "用户",
+      "impact": "I10 方案",
+      "baseline": "守卫（可逆）"
+    },
+    {
+      "id": "D3",
+      "topic": "命令面 flag 灰度名单",
+      "owner": "用户",
+      "impact": "I08 验收",
+      "baseline": "先只开内部令牌调用方",
+      "status": "已裁决（2026-12-09）",
+      "decision": "flag 名 DSH_COMMAND_BUS；取值仅 off|on、默认 off；非法值拒绝启动（fail-closed，不静默降级）；灰度按 orgId+sessionId 白名单（环境变量列表，不引配置中心），首期只开测试 org、生产默认 off；legacy 只新增不替换，下线/守卫归 I10"
+    },
+    {
+      "id": "D4",
+      "topic": "Room Sense 首期范围",
+      "owner": "用户",
+      "impact": "I18 范围",
+      "baseline": "1 房间 1 智能体",
+      "status": "已被取代（2026-12-11 两次范围裁定）",
+      "decision": "以契约单 §4.5.2 为准。取代旧口径\"1 房间 1 智能体\"。有效口径（用户 2026-12-11 认可，不再挂待定）：①管家不代员工发言；②员工不跨房间；③配额按组织计；④一组织一管家唯一。"
+    }
   ],
   "doc_debt": [
-    "B33-C02 会话分叉转 B34，尚未登记到候选表",
-    "B33-C06 组织生命周期 REST 转 B34，尚未登记",
-    "I13 容量模型需要真机压测数据回填"
+    "I13 容量模型需要真机压测数据回填｜去向：留在 debt，blocked_by=I13（容量真机压测回填）",
+    "agentd `MAX_DELIVER=3` 硬编码与消费者实际 `max_deliver` 脱钩：`worker.ts:61` 常量、`ensureConsumer()` 已存在不 update，运维 `set env`/改消费者都不生效，改小了兜底静默失效；下批候选｜去向：下批（B34 候选）",
+    "session-persistence-nats 的 TRIMMED 判定未接进桥：判据 3 上游半条真机不可达（真桥当前装配不产生 `SESSION_EVENTS_TRIMMED`），需先把 persistence 适配器接进桥（另案）｜去向：另案（先把 session-persistence 适配器接进桥，边界见 docs/reviews/B33-I12-失败面-真机回执.md §可信度边界）"
   ],
   "self_check": {
     "no_new_pvc": true,
@@ -84,5 +951,163 @@
     "runtime_dockerfile_untouched": true,
     "pr_builds_image": false,
     "unverified_not_marked_done": true
+  },
+  "landing_orders": {
+    "source": "docs/reviews/总线契约-落地改动单.md",
+    "note": "命令面 v2 落地改动单 L01–L07 推进台账（不占 issue 编号）。worker.ts 串行链 L03→L04→L05→L06，每棒单独 PR、合入后下一棒开工；可并行对 (L02∥L03)、(L07∥一切)。上线顺序消费者先行：L03 先部署、L02 后部署。兼容窗口关闭归 B34。",
+    "orders": {
+      "L01": {
+        "title": "schema v2 转正 + CI 双版本",
+        "status": "merged",
+        "pr": 315,
+        "merge_sha": "aaa033055f3a4d5b278d5d2d2a465e13f8226528",
+        "receipt": "docs/reviews/B33-L01-回执.md",
+        "note": "v1 schema 一字未动；ci.yml 加 step 不替换；v1 6/6、v2 3/3 全绿"
+      },
+      "L02": {
+        "title": "门面 v2 装配 + 四段主题 + sid 守卫 + accepted 视图",
+        "status": "merged",
+        "pr": 319,
+        "merge_sha": "7a54410882a41c43f5f35a53a8cb5a318fda5ba3",
+        "receipt": "docs/reviews/B33-L02-回执.md",
+        "note": "accepted 视图并入 L02 为用户批准的加法；新授 store.ts。accepted＝门面进程内台账（窗口对齐 300s TTL）兜底，KV 真相源不变，不造 lastSequence；单副本口径，多副本 GET 仍可能 404（遗留）。整包 1766 passed"
+      },
+      "L03": {
+        "title": "消费侧双版本/四段解析 + orgId 交叉核对",
+        "status": "merged",
+        "pr": 318,
+        "merge_sha": "bd1992e9d9fd81c1c3bcb6307e7e617b6f299b85",
+        "receipt": "docs/reviews/B33-L03-回执.md",
+        "note": "filter_subject 保持 dsh.cmd.>；三段旧主题 orgId 取 WorkerConfig.defaultOrgId（部署注入）；所有权扩展 idempotency.ts（+6/−4，orgId 落盘命令状态记录）已声明。遗留：defaultOrgId 无 env 接线（main.ts 归 L06），真机验 v1 兼容窗口前必须补"
+      },
+      "L04": {
+        "title": "死信名收编 dsh.cmddlq.> + DLQ 生产者",
+        "status": "merged",
+        "pr": 322,
+        "merge_sha": "00d98fe719deb7973e16951f52222904b90b851f",
+        "receipt": "docs/reviews/B33-L04-回执.md",
+        "note": "死信名 dsh.cmddlq.>；dlq.ts 生产者两条路径（非法信封 TERM 前 + max_deliver 用尽，worker 内 deliveryCount 计数选型）。真机收口：流 subjects update 成功（无需 V2 退路）+ 非法信封死信冒烟 DLQ_PRODUCER_OK，见 B33-波次收口-回执.md §四"
+      },
+      "L05": {
+        "title": "cancel 与 close 分离 + resume 路由加法",
+        "status": "merged",
+        "pr": 323,
+        "merge_sha": "236e88a2832327cfa891b360b5ddaa30fe874739",
+        "receipt": "docs/reviews/B33-L05-回执.md",
+        "note": "cancel→POST /v1/sessions/{sid}/cancel（桥零改动）、close 仍 DELETE；cancel 旁路串行链；resume 路由加法同棒（POST /v1/sessions {resume:true}）。所有权扩展 types.ts/idempotency.ts（cancelled 闭集 + orgId 内部字段）已声明。遗留：空闲 cancel 409 NO_ACTIVE_RUN 归一留 I12；resume 未做 presetId→agentPreset 映射"
+      },
+      "L06": {
+        "title": "per-org 并发护栏 + main.ts env 接线",
+        "status": "merged",
+        "pr": 325,
+        "merge_sha": "9b1c1270c78c6eaf9aa9a8608409e32b92f48e45",
+        "receipt": "docs/reviews/B33-L06-回执.md",
+        "note": "org-limiter.ts 默认上限 4、达上限留流不 ACK 不 TERM、env 非法拒启动；AGENTD_MAX_INFLIGHT_PER_ORG/AGENTD_DEFAULT_ORG_ID 接线 + dsh23 agentd.yaml env（org-dsh-test）。计数器进程内口径，跨实例名额共享不在范围。容量实测归 I13"
+      },
+      "L07": {
+        "title": "桥侧 ORG_MISMATCH 组织一致性校验",
+        "status": "merged",
+        "pr": 316,
+        "merge_sha": "468e8f96a9590b59a20eeaa771168f5468e1852d",
+        "receipt": "docs/reviews/B33-L07-回执.md",
+        "note": "turns/cancel/DELETE 三路由执行前 403，不起子进程不占在途锁；缺 X-Org-Id 或未登记归属放行+warn。所有权扩展 engine-bridge/src/types.ts（+7 两个可选字段）已声明。遗留：归属只存桥内会话记录，桥重启后按兼容窗口放行，跨重启持久归属核对归后续"
+      },
+      "L02-r2": {
+        "title": "读侧 cancelled 闭集收口（L02 追加）",
+        "status": "merged",
+        "pr": 324,
+        "merge_sha": "df2bcfbb6971899ebd2845d3ba87c4a8d52201fb",
+        "receipt": "docs/reviews/B33-L02-回执.md（§八）",
+        "note": "store.ts 读侧闭集纳入 cancelled，KV 真相源/accepted/404 语义未动；整包 1770 passed"
+      }
+    },
+    "resume_ruling": {
+      "decision": "修路由，不摘 verb 闭集（用户裁决 2026-12-10）",
+      "evidence": "真机手工实证：桥无 /v1/sessions/{sid}/resume 路由，真实入口 POST /v1/sessions {sessionId,resume:true}（http-server.ts:182-209）。同进程续聊 sid s-resume-proof-185150：resume 200 {resumed:true,eventCount:7}→turn2 答 4271（RESUME_CONTINUITY_OK）；DELETE 204 后跨 close resume 200 {resumed:true,eventCount:14}→turnNo:3 答 4271（CROSS_CLOSE_RESUME_OK）。总线现状：v1 resume 信封命令 01M9RESUME07HFITU7V8GS→failed UNSUPPORTED_VERB。结论：agentd 补路由加法，桥侧零改动"
+    },
+    "wave_close_gate": "已通过（2026-12-10 21:58）：L01–L07 全合入，test 镜像 b30-9b1c127（run 48560411996）按消费者先行部署（agentd→engine-bridge→platform-core），真机三条全过：V2_CHAIN_OK（四段主题 seq=27 实证 + lastSequence=6 + accepted 视图 200）/ V1_COMPAT_OK（三段旧主题 v1 信封 succeeded，defaultOrgId 兜底）/ ORG_REJECT_OK（跨组织 failed ORG_MISMATCH + 桥 403）；另 DLQ_PRODUCER_OK。I12/I13 前置门开启。证据：docs/reviews/B33-波次收口-回执.md",
+    "convergence": {
+      "source": "docs/reviews/B33-命令面收敛-回执.md（F1–F7；F1–F6 为用户 2026-12-10 评审结论派单，F7 经 2026-12-11 批准，不占 issue 编号）",
+      "note": "命令面收敛波：四项改码（F1 组织名入口校验 / F2 空闲取消终态 cancelled / F3 死信保留原始编号 / F4 续聊预设接 agentPreset，含 r2 收口）+ 两项工程（F5 白名单真生效 / F6 回滚件更正）+ F7 legacy 交回点上移（鉴权后、orgId/名单前，契约 §十三 C8）。纪律：一子智能体一 issue、≤0.5 人日、文件所有权互斥、PR 阶段零构建、台账回执随 PR 入仓、docs/design/** 零改动。契约依据：v2 §十三 C2/C4/C5/C6/C8。",
+      "orders": {
+        "F1": {
+          "title": "门面组织名入口校验（C6）",
+          "status": "merged",
+          "pr": 331,
+          "merge_sha": "65cc75ff9203b55b5ad010e425426d4187fac8d1",
+          "receipt": "docs/reviews/B33-F1-回执.md",
+          "note": "org-id.ts ^[a-z0-9-]{2,32}$；鉴权后、busActive 前 400 INVALID_ARGUMENT；legacy sid 豁免（不组主题不校验）；消费侧二道防线保留"
+        },
+        "F2": {
+          "title": "空闲取消终态 cancelled（C2）",
+          "status": "merged",
+          "pr": 332,
+          "merge_sha": "21c265adeb74415264b2ea0ccc53972e95df2bae",
+          "receipt": "docs/reviews/B33-F2-回执.md",
+          "note": "只认 bridgeCode=NO_ACTIVE_RUN；SESSION_BUSY/其他 4xx 仍 failed；桥侧零改动"
+        },
+        "F3": {
+          "title": "死信保留原始消息编号（C4）",
+          "status": "merged",
+          "pr": 330,
+          "merge_sha": "bcfeae69caa75fe18032799cd8863cfc97bfab0f",
+          "receipt": "docs/reviews/B33-F3-回执.md",
+          "note": "Nats-Dlq-Origin-Sequence/Subject/Msg-Id；四旧头一字未改；五处 sendToDlq 全覆盖；不用 msgID 方案（去重会吃掉不同原因的死信）"
+        },
+        "F4": {
+          "title": "续聊预设接桥 agentPreset（C5）",
+          "status": "merged",
+          "pr": 333,
+          "merge_sha": "99a4931ee803f36aade69a5d35c93defcc24239c",
+          "receipt": "docs/reviews/B33-F4-回执.md",
+          "note": "映射=字段透传（不自造映射表）；本地 PRESET_ID_RE fail-fast 0 fetch；turn/close/cancel 忽略 presetId"
+        },
+        "F4-r2": {
+          "title": "续聊预设装载结果收口",
+          "status": "merged",
+          "pr": 334,
+          "merge_sha": "3426ae5341b6bcbc8ca2944f5af42fbfa908e382",
+          "receipt": "docs/reviews/B33-F4-r2-回执.md",
+          "note": "真机逼出：桥把装载结果回带在 200 体，agentd 旧体丢弃响应体导致未知预设静默 succeeded；r2 解析 200 体，mounted!==true 且非 skipped → UNKNOWN_PRESET"
+        },
+        "F5": {
+          "title": "白名单真生效（收紧）",
+          "status": "merged",
+          "pr": 329,
+          "merge_sha": "55b7b17619a7ee86d8d78e50c57cb6ebfd2a4efa",
+          "receipt": "docs/reviews/B33-F5-回执.md",
+          "note": "名单非空即边界（不论 flag）；on+空名单仍全开、off 语义与缺省 off 未动；行为变化：on+非空名单由全开收紧为仅名单内，无任何条目由拒变放"
+        },
+        "F6": {
+          "title": "回滚件更正 + df/pull 实测",
+          "status": "merged",
+          "pr": null,
+          "merge_sha": "8348688c94bd7cd0b622f2708a00b5216c6d6480",
+          "receipt": "docs/reviews/B33-F6-回执.md",
+          "note": "更正 B33-波次收口-回执 §二/§七；本地三 tag 已被回收、拉回后又被 kubelet GC；回滚=从 ACR 现拉，断网不可回滚"
+        },
+        "F7": {
+          "title": "legacy 交回点上移（鉴权后、orgId 校验与名单前，契约 §十三 C8）",
+          "status": "merged",
+          "pr": 343,
+          "merge_sha": "3172ed5273986c474d4d56ca9d92981bd1291a72",
+          "receipt": "docs/reviews/B33-F7-回执.md",
+          "note": "F5 收紧后 on+非空名单会把未命中名单的 legacy sid 先 404、走不到既有交回（在架回归）；legacy 交回上移到鉴权之后、orgId 校验与 busActive 之前，legacy sid 只受鉴权约束、不受 flag/名单约束；F1 条件里 legacy 跳过分支已成死条件，一并简化；正反守门四条单测。真机已过（b30-3172ed5，2026-12-11）：legacy 无 x-org-id / 带异组织头 / 带非法组织名一律交回下游 Nest 404「Cannot POST」，非 legacy 名单外仍 404 COMMAND_BUS_DISABLED、非法组织名仍 400 INVALID_ARGUMENT、错令牌仍 401，流增量 0。证据：docs/reviews/B33-F7-真机复验-回执.md",
+          "receipts": [
+            "docs/reviews/B33-F7-回执.md",
+            "docs/reviews/B33-F7-真机复验-回执.md"
+          ]
+        }
+      },
+      "real_machine_gate": "已通过（2026-12-10）：test 镜像 b30-99a4931（run 48587537986）与 b30-3426ae5（run 48596851612）按消费者先行 agentd→engine-bridge→platform-core 部署，真机五条全过：① 大写/带点组织名 400 且命令流增量仅控制组 1 条；② 空闲取消 cancelled（NO_ACTIVE_RUN）；③ 死信头 Nats-Dlq-Origin-Sequence=39/Subject/Msg-Id 齐备且四旧头保留；④ resume 预设送达桥（桥日志按会话绑定 preset=headless）且未知预设 failed/UNKNOWN_PRESET；⑤ on+org-dsh-test:* 下 org-other-1 → 404 COMMAND_BUS_DISABLED、消息增量 0。证据：docs/reviews/B33-命令面收敛-回执.md §四",
+      "ownership_backfill": "L03(idempotency.ts)/L05(types.ts+idempotency.ts)/L07(engine-bridge/src/types.ts) 三处所有权扩展已由契约线在 #328 补登进 docs/reviews/总线契约-落地改动单.md §二，本波核对无遗漏；新规矩自本波起：所有权二次写入必须先报，不得自行扩展后再声明。",
+      "open_for_contract": "① 契约 §九\"判定\"行（on 全开）与 F5 落地后语义不符，§十三 C1–C6 未覆盖，建议补勘误（已落：契约 §十三 C7）；② §九 内\"off 未命中交回 legacy\"与\"off+未命中 404\"两行自相矛盾（已落：契约 §十三 C9 就地改序）；③ 【2026-12-11 新发现】F5 收紧越界到 legacy sid：判定顺序「鉴权→orgId 校验(legacy 跳过)→busActive→legacy 交回」使 on+非空名单下未命中名单的 legacy sid 直接 404、不再交回既有路由（现网 on+org-dsh-test:* 且 legacy 不带 x-org-id 时命中）；建议 F7 把 legacy 交回点上移至鉴权之后，属 legacy 放行分支，待用户批准并由契约线补 §十三（已落：契约 §十三 C8，F7 交回点上移至鉴权之后已批准并真机复验，`3172ed5` / #343）；④ 白名单「空名单 + `on` ＝ 全组织全开」已登记为**已知暗坑**（契约 §十三 C7）：本波**维持不变**，收紧须报批（下批拟「全开必须显式 `*:*` + 空名单 fail-closed/ERROR 告警 + 启动打印生效口径」）。**本项未解决**，不得当作已收口。",
+      "contract_landing": {
+        "pr": 336,
+        "merge_sha": "5c6996bb4a8287168cf66eacb821303d23d496bb",
+        "note": "§十三 C6 行内补注 legacy 同步通道临时豁免（到期条件＝legacy 通道下线），F1 的 legacy sid 豁免自此有契约落字"
+      },
+      "f7_real_machine": "已通过（2026-12-11）：test 镜像 b30-3172ed5（run 48657418298，批次头手动 dispatch）仅换 deploy/platform-core，agentd/engine-bridge 保持 b30-3426ae5；拉前 df 20G/85%。判据七项全过：legacy s-1.2 无头 → 下游 Nest 404 Cannot POST（非 COMMAND_BUS_DISABLED）/ s-1:2 与 s-1.2 带 org-other-1 → 同样交回 / s-1.2 带 Org.DSH → 同样交回（证明交回在 orgId 校验之前）/ 非 legacy s-9 名单外 → 404 COMMAND_BUS_DISABLED / 非 legacy s-9 + Org.DSH → 400 INVALID_ARGUMENT(field=orgId) / 错令牌 legacy → 401 / DSH_COMMANDS lastSeq 50→50 增量 0。证据：docs/reviews/B33-F7-真机复验-回执.md"
+    }
   }
 }

@@ -5,7 +5,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: portal-config
-  namespace: dsh-platform
+  namespace: dsh23
   labels:
     dsh/app: portal
 data:
@@ -18,7 +18,7 @@ data:
         # apiKey 从环境变量 DSH_FACADE_APIKEY 引用（Secret 注入），清单内不留明文。
         - name: 'dsh'
           apiKey: '${DSH_FACADE_APIKEY}'
-          baseURL: 'http://platform-core.dsh-platform:3100/v1'
+          baseURL: 'http://platform-core.dsh23:3100/v1'
           models:
             default: ['dsh-default', 'dsh-code']
             fetch: true
@@ -40,6 +40,10 @@ data:
   CONFIG_PATH: "librechat.yaml"
   NO_INDEX: "true"
   TRANSPORT_PLUGINS: ""
+  # ---- 调度器单副本断言 ----
+  # 解除「作业存储为进程内、但可能有多副本」导致的调度器自锁；现网 replicas=1。
+  # 将来真要扩多副本，必须改 USE_REDIS_STREAMS（引入共享 Redis 流存储），不得沿用本行。
+  SCHEDULES_SINGLE_PROCESS: "true"
   # ---- DSH 平台代理（门户服务端持有，不下发浏览器）----
-  DSH_FACADE_BASEURL: "http://platform-core.dsh-platform:3100/v1"
-  DSH_PLATFORM_BASEURL: "http://platform-core.dsh-platform:3100"
+  DSH_FACADE_BASEURL: "http://platform-core.dsh23:3100/v1"
+  DSH_PLATFORM_BASEURL: "http://platform-core.dsh23:3100"
