@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-11T09:31+08:00",
+  "updated_at": "2026-12-11T10:17+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "dcb4228",
+  "base_sha_now": "4f70e30",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -894,12 +894,9 @@
   ],
   "doc_debt": [
     "C08 勘误（2026-12-09）：I05 资源脚本 TTL 实现单位双错已由 I07 修正，契约 §2.3 已记勘误说明（不升 schemaVersion）；历史回执/台账中的旧提法保留原样",
-    "B33-C02 会话分叉转 B34，尚未登记到候选表",
-    "B33-C06 组织生命周期 REST 转 B34，尚未登记",
     "I13 容量模型需要真机压测数据回填",
     "agentd `MAX_DELIVER=3` 硬编码与消费者实际 `max_deliver` 脱钩：`worker.ts:61` 常量、`ensureConsumer()` 已存在不 update，运维 `set env`/改消费者都不生效，改小了兜底静默失效；下批候选",
-    "session-persistence-nats 的 TRIMMED 判定未接进桥：判据 3 上游半条真机不可达（真桥当前装配不产生 `SESSION_EVENTS_TRIMMED`），需先把 persistence 适配器接进桥（另案）",
-    "新增 `DLQ_*` 四个错误码待契约线登记：`DLQ_INVALID_SUBJECT` / `DLQ_INVALID_ENVELOPE` / `DLQ_ORG_MISMATCH` / `DLQ_MAX_DELIVER_EXCEEDED`（来自 #349）"
+    "session-persistence-nats 的 TRIMMED 判定未接进桥：判据 3 上游半条真机不可达（真桥当前装配不产生 `SESSION_EVENTS_TRIMMED`），需先把 persistence 适配器接进桥（另案）"
   ],
   "self_check": {
     "no_new_pvc": true,
@@ -1057,7 +1054,7 @@
       },
       "real_machine_gate": "已通过（2026-12-10）：test 镜像 b30-99a4931（run 48587537986）与 b30-3426ae5（run 48596851612）按消费者先行 agentd→engine-bridge→platform-core 部署，真机五条全过：① 大写/带点组织名 400 且命令流增量仅控制组 1 条；② 空闲取消 cancelled（NO_ACTIVE_RUN）；③ 死信头 Nats-Dlq-Origin-Sequence=39/Subject/Msg-Id 齐备且四旧头保留；④ resume 预设送达桥（桥日志按会话绑定 preset=headless）且未知预设 failed/UNKNOWN_PRESET；⑤ on+org-dsh-test:* 下 org-other-1 → 404 COMMAND_BUS_DISABLED、消息增量 0。证据：docs/reviews/B33-命令面收敛-回执.md §四",
       "ownership_backfill": "L03(idempotency.ts)/L05(types.ts+idempotency.ts)/L07(engine-bridge/src/types.ts) 三处所有权扩展已由契约线在 #328 补登进 docs/reviews/总线契约-落地改动单.md §二，本波核对无遗漏；新规矩自本波起：所有权二次写入必须先报，不得自行扩展后再声明。",
-      "open_for_contract": "① 契约 §九\"判定\"行（on 全开）与 F5 落地后语义不符，§十三 C1–C6 未覆盖，建议补勘误；② §九 内\"off 未命中交回 legacy\"与\"off+未命中 404\"两行自相矛盾；③ 【2026-12-11 新发现】F5 收紧越界到 legacy sid：判定顺序「鉴权→orgId 校验(legacy 跳过)→busActive→legacy 交回」使 on+非空名单下未命中名单的 legacy sid 直接 404、不再交回既有路由（现网 on+org-dsh-test:* 且 legacy 不带 x-org-id 时命中）；建议 F7 把 legacy 交回点上移至鉴权之后，属 legacy 放行分支，待用户批准并由契约线补 §十三；④ 口径待确认：`*` 才全开 vs 空名单+on 仍全开（现状为后者，F5 明示保留既有语义）。",
+      "open_for_contract": "① 契约 §九\"判定\"行（on 全开）与 F5 落地后语义不符，§十三 C1–C6 未覆盖，建议补勘误；② §九 内\"off 未命中交回 legacy\"与\"off+未命中 404\"两行自相矛盾；③ 【2026-12-11 新发现】F5 收紧越界到 legacy sid：判定顺序「鉴权→orgId 校验(legacy 跳过)→busActive→legacy 交回」使 on+非空名单下未命中名单的 legacy sid 直接 404、不再交回既有路由（现网 on+org-dsh-test:* 且 legacy 不带 x-org-id 时命中）；建议 F7 把 legacy 交回点上移至鉴权之后，属 legacy 放行分支，待用户批准并由契约线补 §十三；④ 白名单「空名单 + `on` ＝ 全组织全开」已登记为**已知暗坑**（契约 §十三 C7）：本波**维持不变**，收紧须报批（下批拟「全开必须显式 `*:*` + 空名单 fail-closed/ERROR 告警 + 启动打印生效口径」）。**本项未解决**，不得当作已收口。",
       "contract_landing": {
         "pr": 336,
         "merge_sha": "5c6996bb4a8287168cf66eacb821303d23d496bb",
