@@ -13,6 +13,7 @@
  * 跨进程（前一实例崩溃留下的 accepted/running 记录）由本实例接管续跑。
  */
 import type { KV, StorageType } from 'nats';
+import type { DlqReason } from './dlq.js';
 import type {
   CommandEnvelope,
   CommandOutcome,
@@ -51,6 +52,24 @@ export function isTerminal(record: CommandStateRecord): boolean {
     record.status === 'cancelled' ||
     (record.status === 'failed' && !record.retryable)
   );
+}
+
+/**
+ * 死信原因 → KV 错误码（B33-I22-r3）。
+ * 仓内无现成 DLQ 错误码表，按 `DLQ_<REASON 大写下划线>` 统一命名；**新增错误码，需契约线登记**。
+ * `error.message` 保留死信 reason 原文，不在此翻译或改写。
+ */
+export function dlqErrorCode(reason: DlqReason): string {
+  switch (reason) {
+    case 'invalid-subject':
+      return 'DLQ_INVALID_SUBJECT';
+    case 'invalid-envelope':
+      return 'DLQ_INVALID_ENVELOPE';
+    case 'org-mismatch':
+      return 'DLQ_ORG_MISMATCH';
+    case 'max-deliver-exceeded':
+      return 'DLQ_MAX_DELIVER_EXCEEDED';
+  }
 }
 
 function encode(record: CommandStateRecord): Uint8Array {
@@ -228,6 +247,34 @@ export class IdempotencyService implements IdempotencyHook {
     if (current !== null && isTerminal(current) && !sameTerminal(current, next)) {
       return current;
     }
+    await this.store.put(envelope.commandId, next);
+    const flight = this.flights.get(envelope.commandId);
+    flight?.resolve(outcome);
+    return next;
+  }
+
+  /**
+   * 死信落定终态回写（B33-I22-r3）：把该 commandId 置 `failed` / `retryable=false`，
+   * `error` 带死信原因（code 见 `dlqErrorCode`，message 保留 reason 原文）。
+   *
+   * - 终态保护：既有终态不被回写覆盖（与 `settle()` 同一 `isTerminal` 判定）；
+   * - 记录不存在时按 accepted 初始记录兜底落一条（死信路径此前可能未走过 preProcess）；
+   * - 回写后 resolve 同 commandId 的在途挂载条目，避免 attach 等待悬挂；
+   * - KV 读写异常向上抛，由 worker 侧兜底告警，**不阻止死信发布与 TERM**（死信留痕优先）。
+   */
+  async settleDlqTerminal(
+    envelope: CommandEnvelope,
+    reason: DlqReason,
+  ): Promise<CommandStateRecord | null> {
+    const current = await this.store.get(envelope.commandId);
+    if (current !== null && isTerminal(current)) return current;
+    const record = current ?? makeAcceptedRecord(envelope);
+    const outcome: CommandOutcome = {
+      status: 'failed',
+      retryable: false,
+      error: { code: dlqErrorCode(reason), message: reason },
+    };
+    const next = toTerminalRecord(envelope, outcome, record);
     await this.store.put(envelope.commandId, next);
     const flight = this.flights.get(envelope.commandId);
     flight?.resolve(outcome);

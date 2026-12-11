@@ -23,7 +23,12 @@ import {
   type NatsConnection,
 } from 'nats';
 import { AgentdWorker } from '../src/worker.js';
-import { DEFAULT_STATE_KV_NAME, STATE_KV_TTL_MS } from '../src/idempotency.js';
+import {
+  DEFAULT_STATE_KV_NAME,
+  IdempotencyService,
+  STATE_KV_TTL_MS,
+  type CommandStateStore,
+} from '../src/idempotency.js';
 import { OrgLimiter } from '../src/org-limiter.js';
 import type { DlqProducer, DlqRecord } from '../src/dlq.js';
 import { hasLocalNatsServer, startLocalNatsServer, type LocalNatsServer } from './nats-helper.js';
@@ -105,8 +110,8 @@ function makeEnvelope(over: Partial<CommandEnvelope> = {}): CommandEnvelope {
  * 构造一个最小可用的 JsMsg 替身，用于直接驱动 `dispatch()` 单测：
  * 只覆盖留流兜底分支读到的字段（主题 / 原文 / 投递次数 / 原消息编号头 / 三个终态动作）。
  */
-function fakeUnitMsg(env: CommandEnvelope, deliveryCount: number) {
-  const subject = `dsh.cmd.org-a.${env.sessionId}.${env.verb}`;
+function fakeUnitMsg(env: CommandEnvelope, deliveryCount: number, org = 'org-a') {
+  const subject = `dsh.cmd.${org}.${env.sessionId}.${env.verb}`;
   return {
     subject,
     string: () => JSON.stringify(env),
@@ -117,6 +122,26 @@ function fakeUnitMsg(env: CommandEnvelope, deliveryCount: number) {
     nak: vi.fn(),
     term: vi.fn(),
   };
+}
+
+/** 内存状态存储替身（worker 单测注入 `IdempotencyService` 用）。 */
+class UnitFakeStore implements CommandStateStore {
+  readonly records = new Map<string, CommandStateRecord>();
+
+  async get(commandId: string): Promise<CommandStateRecord | null> {
+    return this.records.get(commandId) ?? null;
+  }
+
+  async create(commandId: string, record: CommandStateRecord): Promise<{ record: CommandStateRecord; created: boolean }> {
+    const existing = this.records.get(commandId);
+    if (existing !== undefined) return { record: existing, created: false };
+    this.records.set(commandId, record);
+    return { record, created: true };
+  }
+
+  async put(commandId: string, record: CommandStateRecord): Promise<void> {
+    this.records.set(commandId, record);
+  }
 }
 
 async function publish(stream: TestStream, env: CommandEnvelope): Promise<void> {
@@ -728,6 +753,130 @@ describeLocal('agentd worker 骨架（本地 nats-server）', () => {
     expect(msg.term).toHaveBeenCalledTimes(1);
     expect(msg.ack).not.toHaveBeenCalled();
     expect(msg.nak).not.toHaveBeenCalled();
+  });
+
+  it('I22-r3 留流至 max_deliver 入死信：KV 同时落 failed/retryable=false 终态（DLQ_MAX_DELIVER_EXCEEDED）', async () => {
+    const records: DlqRecord[] = [];
+    const fakeDlq: DlqProducer = { publish: async (record) => { records.push(record); } };
+    const fakeLimiter = { tryAcquire: () => false, release: () => undefined, maxPerOrg: 1 } as unknown as OrgLimiter;
+    const store = new UnitFakeStore();
+    const svc = new IdempotencyService(store);
+    const worker = new AgentdWorker(
+      {
+        natsUrl: 'local',
+        streamName: 'DSH_TEST_I22R3',
+        durableName: 'd-i22r3-limit',
+        maxInflight: 4,
+        ackWaitBufferMs: ACK_WAIT_MS,
+        handler: async () => ({ status: 'succeeded', retryable: false }),
+      },
+      { orgLimiter: fakeLimiter, dlq: fakeDlq, idempotency: svc },
+    );
+    const dispatch = (msg: unknown): void => {
+      (worker as unknown as { dispatch: (m: unknown) => void }).dispatch(msg);
+    };
+
+    const env = makeEnvelope({ sessionId: 's-i22r3-limit' });
+    const msg = fakeUnitMsg(env, 3);
+    dispatch(msg);
+
+    await waitFor(() => store.records.has(env.commandId), 1_000);
+    const state = store.records.get(env.commandId)!;
+    expect(state.status).toBe('failed');
+    expect(state.retryable).toBe(false);
+    expect(state.error?.code).toBe('DLQ_MAX_DELIVER_EXCEEDED');
+    expect(state.error?.message).toBe('max-deliver-exceeded');
+    // 死信发布与 TERM 语义不变。
+    expect(records).toHaveLength(1);
+    expect(records[0]!.reason).toBe('max-deliver-exceeded');
+    expect(msg.term).toHaveBeenCalledTimes(1);
+    expect(msg.ack).not.toHaveBeenCalled();
+    expect(msg.nak).not.toHaveBeenCalled();
+  });
+
+  it('I22-r3 org-mismatch 入死信：KV 落 DLQ_ORG_MISMATCH 终态', async () => {
+    const records: DlqRecord[] = [];
+    const fakeDlq: DlqProducer = { publish: async (record) => { records.push(record); } };
+    const fakeLimiter = { tryAcquire: () => true, release: () => undefined, maxPerOrg: 1 } as unknown as OrgLimiter;
+    const store = new UnitFakeStore();
+    const svc = new IdempotencyService(store);
+    const env = makeEnvelope({ sessionId: 's-i22r3-org' });
+    // 既有记录 orgId=org-a；本报文主题带 org-b，交叉核对不符。
+    await svc.preProcess(env, 'org-a');
+
+    const worker = new AgentdWorker(
+      {
+        natsUrl: 'local',
+        streamName: 'DSH_TEST_I22R3',
+        durableName: 'd-i22r3-org',
+        maxInflight: 4,
+        ackWaitBufferMs: ACK_WAIT_MS,
+        handler: async () => ({ status: 'succeeded', retryable: false }),
+      },
+      { orgLimiter: fakeLimiter, dlq: fakeDlq, idempotency: svc },
+    );
+    const dispatch = (msg: unknown): void => {
+      (worker as unknown as { dispatch: (m: unknown) => void }).dispatch(msg);
+    };
+
+    const msg = fakeUnitMsg(env, 3, 'org-b');
+    dispatch(msg);
+
+    await waitFor(() => {
+      const r = store.records.get(env.commandId);
+      return r !== undefined && r.status === 'failed';
+    }, 1_000);
+    const state = store.records.get(env.commandId)!;
+    expect(state.retryable).toBe(false);
+    expect(state.error?.code).toBe('DLQ_ORG_MISMATCH');
+    expect(state.error?.message).toBe('org-mismatch');
+    expect(records).toHaveLength(1);
+    expect(records[0]!.reason).toBe('org-mismatch');
+    expect(msg.term).toHaveBeenCalledTimes(1);
+  });
+
+  it('I22-r3 可重试失败且 max_deliver 用尽：死信把非终态升级为永久 failed/retryable=false', async () => {
+    const records: DlqRecord[] = [];
+    const fakeDlq: DlqProducer = { publish: async (record) => { records.push(record); } };
+    const fakeLimiter = { tryAcquire: () => true, release: () => undefined, maxPerOrg: 1 } as unknown as OrgLimiter;
+    const store = new UnitFakeStore();
+    const svc = new IdempotencyService(store);
+    const handler: CommandHandler = async () => ({
+      status: 'failed',
+      retryable: true,
+      error: { code: 'ENGINE_5XX', message: 'boom' },
+    });
+    const worker = new AgentdWorker(
+      {
+        natsUrl: 'local',
+        streamName: 'DSH_TEST_I22R3',
+        durableName: 'd-i22r3-retry',
+        maxInflight: 4,
+        ackWaitBufferMs: ACK_WAIT_MS,
+        handler,
+      },
+      { orgLimiter: fakeLimiter, dlq: fakeDlq, idempotency: svc },
+    );
+    const dispatch = (msg: unknown): void => {
+      (worker as unknown as { dispatch: (m: unknown) => void }).dispatch(msg);
+    };
+
+    const env = makeEnvelope({ sessionId: 's-i22r3-retry' });
+    const msg = fakeUnitMsg(env, 3);
+    dispatch(msg);
+
+    await waitFor(() => {
+      const r = store.records.get(env.commandId);
+      return r !== undefined && r.status === 'failed' && r.retryable === false;
+    }, 1_000);
+    const state = store.records.get(env.commandId)!;
+    expect(state.error?.code).toBe('DLQ_MAX_DELIVER_EXCEEDED');
+    expect(state.error?.message).toBe('max-deliver-exceeded');
+    expect(records).toHaveLength(1);
+    expect(records[0]!.reason).toBe('max-deliver-exceeded');
+    // 其余投递照常 NAK；本帧用尽走死信后仍 NAK（既有语义不变）。
+    expect(msg.nak).toHaveBeenCalled();
+    expect(msg.term).not.toHaveBeenCalled();
   });
 
   it('I22 回归：org-a 释放后 org-b 照常消费、org-a 新命令补位进入', async () => {
