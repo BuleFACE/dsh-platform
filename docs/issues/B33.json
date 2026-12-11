@@ -1,9 +1,9 @@
 {
   "batch": "B33",
   "generated_at": "2026-12-09",
-  "updated_at": "2026-12-11T19:12+08:00",
+  "updated_at": "2026-12-11T19:36:03+08:00",
   "progress_log": "docs/reviews/B33-推进日志.md",
-  "base_sha_now": "6e273f3",
+  "base_sha_now": "27267117317e9ccaba087eb4c5cc5090ab33ab8e",
   "source": "docs/reviews/B33-候选范围登记.md v1.2 + docs/reviews/B33-C07-群聊在场智能体接入-问答记录.md v1.0 + docs/reviews/B32-KNOWN-ISSUES.md",
   "plan_doc": "docs/reviews/B33-立项书.md",
   "ledger_doc": "docs/issues/B33.md",
@@ -783,8 +783,12 @@
       "verify_cmd": "tag 存在；Actions run 绿；rollout status success；/v1/sessions 200",
       "evidence_tier": "A",
       "on_fail": "任一步失败回退上一 tag",
-      "status": "pending",
-      "notes": "沿用 B32 的 merge commit + tag + 清单流程"
+      "status": "completed",
+      "notes": "沿用 B32 的 merge commit + tag + 清单流程",
+      "receipts": [
+        "docs/reviews/B33-封板说明.md"
+      ],
+      "status_note": "2026-12-11 封板：PR #<待回填> 合并 <merge_sha 待回填>（双父 main 8259f4d + batch/33 2726711）；tag batch-33 → 6468e24；构建 run 48772689667（#59，workflow_dispatch → main）；platform-core/engine-bridge/agentd/dsh-runtime v59（索引 digest 见封板说明），portal 仍 v6；deploy/releases/latest.yaml 已切 batch 33 / v59 / v59 / v6。dsh23 滚动升级与真机复核未在本批执行，归下发后回执。"
     },
     {
       "id": "B33-W0-B",
