@@ -765,7 +765,9 @@
       "receipts": [
         "docs/reviews/B33-I20-收口核对结果.md"
       ],
-      "status_note": "2026-12-11 收口核对完成（清单 A–G 逐段，见 docs/reviews/B33-I20-收口核对结果.md）：A 全核（total_issues 24→29 已修、base_sha_now 归位、F6 merge_sha 补 8348688c）；B 除 B7（契约 §十二 缺 C7–C13 变更记录行，属契约线）外全核；C 全核（doc_debt 4→3 逐条带去向；DSH_INTERACT 仍未建；命令面缺省仍 off）；D 部分核（D3 的 DLQ/流精确计数未取到，记未核）；E 全核（B33.md 4 个控制字符已清、JSON 往返无损）；F 核（11 条 completed 回执回填，F5 第 3 项移交契约线）；G 达成，开口 B7。"
+      "status_note": "2026-12-11 收口核对完成（清单 A–G 逐段，见 docs/reviews/B33-I20-收口核对结果.md）：A 全核（total_issues 24→29 已修、base_sha_now 归位、F6 merge_sha 补 8348688c）；B 除 B7（契约 §十二 缺 C7–C13 变更记录行，属契约线）外全核；C 全核（doc_debt 4→3 逐条带去向；DSH_INTERACT 仍未建；命令面缺省仍 off）；D 部分核（D3 的 DLQ/流精确计数未取到，记未核）；E 全核（B33.md 4 个控制字符已清、JSON 往返无损）；F 核（11 条 completed 回执回填，F5 第 3 项移交契约线）；G 达成，开口 B7。",
+      "pr": 361,
+      "merge_sha": "d1be75782f1010bec3b883fe82b06313b40d9f87"
     },
     {
       "id": "B33-I21",
