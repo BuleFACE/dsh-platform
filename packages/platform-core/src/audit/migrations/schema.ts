@@ -1,5 +1,5 @@
 /**
- * audit_events 建表 DDL（与同目录 001_audit_events.sql 保持一致）。
+ * audit_events 建表 DDL（与同目录 001_audit_events.sql + 002_audit_org_id.up.sql 保持一致）。
  * 脚本内嵌一份字符串，避免编译产物丢失 .sql 资源文件；两份内容必须同步修改。
  *
  * 增量同步（B35-I05）：002_audit_org_id.up.sql 的 `org_id TEXT` 与其索引已并入本文件。

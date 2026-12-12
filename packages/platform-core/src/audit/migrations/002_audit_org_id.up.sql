@@ -6,8 +6,9 @@
 -- 1. `org_id` **可空**：既有历史行没有组织归属，留 NULL，**不回填**、不写占位假值；
 -- 2. **不建外键**到 `org_node`：历史数据可能无对应组织节点，建外键会在存量行上校验失败；
 -- 3. 审计表按 ts 月分区（见 001），ALTER 在父表上执行，PG 递归到各分区，分区无需逐个改；
--- 4. 写入侧 `audit.service.ts` 每次 INSERT 显式给 org_id（调用方 payload 优先，
---    其次装配面 `org.orgId` 可信单租户口径，两者都没有时写 NULL 而不是编造）。
+-- 4. 写入侧 `audit.service.ts` 每次 INSERT 显式给 org_id：**只认入参 `AuditEventInput.orgId`**，
+--    不从 payload / 配置 / actor 反推组织（与 `auth.controller` 的 ORG_AMBIGUOUS / ORG_MISMATCH
+--    同一口径：不替调用方猜组织）；调用方没给就写 NULL，不写占位假值。
 --
 -- 回滚见 002_audit_org_id.down.sql。
 --
