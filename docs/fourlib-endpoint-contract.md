@@ -1,5 +1,7 @@
 # 四库远端端点契约 v1（knowledge / rule / param / memory）
 
+> 平台自身的四库写 API 见 docs/contracts/b36-api-v1.md（本文件定义的是内网真实四库的入向端点）
+
 - 状态：**冻结 v1**（2026-11-23）
 - 适用范围：`platform-core` 四库远端适配器、本地仿真服务、内网四库网关实现
 - 依据：`docs/local-vs-intranet-scope.md` B 类判据——**字段/错误码/鉴权头/分页/超时必须在本地冻结，真实端点连通留内网**
