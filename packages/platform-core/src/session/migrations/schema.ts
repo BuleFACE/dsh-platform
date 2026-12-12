@@ -15,6 +15,8 @@
  *   1) 本文件 SESSION_BINDING_DDL / SESSION_BINDING_PRINCIPAL_DDL；
  *   2) 001_session_binding.up.sql / 003_session_binding_principal.up.sql；
  *   3) 对应 *_DDL_DOWN 与 *.down.sql。
+ *   4) org_membership（B35-I01b 起）：ORG_MEMBERSHIP_DDL / ORG_MEMBERSHIP_DDL_DOWN
+ *      ↔ 002_org_membership.up.sql / .down.sql，改一处必须同改另一处。
  */
 
 /**
@@ -148,6 +150,13 @@ DROP TABLE IF EXISTS session_binding;
 DROP FUNCTION IF EXISTS session_binding_fill_principal();
 `;
 
+/**
+ * 002 · 组织成员归属。与 002_org_membership.up.sql 逐字一致（语句级：该文件头注不进常量）。
+ * B35-I01b：`org_id` 增跨表引用 org_node(org_id)，约束名 fk_org_membership_org。
+ * 外键走 ALTER TABLE + pg_constraint 判重（PG 无 ADD CONSTRAINT IF NOT EXISTS）：既有库上
+ * CREATE TABLE IF NOT EXISTS 不补约束，只有 ALTER 才补得上；真机 org_membership 0 行，无回填。
+ * 顺序依赖：org_node 由 org/migrations/007_org_node.up.sql 建，须先于本迁移（deploy 20-org → 30-session）。
+ */
 export const ORG_MEMBERSHIP_DDL = `
 CREATE TABLE IF NOT EXISTS org_membership (
   org_id     TEXT NOT NULL CHECK (org_id <> ''),
@@ -157,10 +166,30 @@ CREATE TABLE IF NOT EXISTS org_membership (
   PRIMARY KEY (org_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS idx_org_membership_user ON org_membership (user_id);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'fk_org_membership_org'
+       AND conrelid = 'org_membership'::regclass
+  ) THEN
+    ALTER TABLE org_membership
+      ADD CONSTRAINT fk_org_membership_org
+      FOREIGN KEY (org_id) REFERENCES org_node (org_id);
+  END IF;
+END $$;
 `;
 
+/** 002 回滚：与 002_org_membership.down.sql 逐字一致（表不存在时空转）。 */
 export const ORG_MEMBERSHIP_DDL_DOWN = `
 DROP INDEX IF EXISTS idx_org_membership_user;
+DO $$
+BEGIN
+  IF to_regclass('org_membership') IS NULL THEN
+    RETURN;
+  END IF;
+  ALTER TABLE org_membership DROP CONSTRAINT IF EXISTS fk_org_membership_org;
+END $$;
 DROP TABLE IF EXISTS org_membership;
 `;
 
