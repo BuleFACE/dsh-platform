@@ -1,9 +1,10 @@
 /**
  * B29-I28 · org 模块装配（组织配置 / 预设 / 任务 / 日程四个仓储 + 三个 HTTP 控制器）。
- * B35-I01 · 追加第五个仓储 `org_node`（R1-01 组织实体），并**一次把 W1 的 members / project 注入位挖好**：
- *   W1 的 I02（members.service）与 I03（project.repository）按批次规则**不得改本文件**，
- *   所以 token、`OrgRuntime` 字段、Nest provider 与 exports 全在这里预置；它们只需在自己的工厂里
- *   从 `createOrgRuntime` 的返回值把槽位填上（或就地收窄类型），装配面不再二次改动。
+ * B35-I01 · 追加第五个仓储 `org_node`（R1-01 组织实体），并预置 W1 的 members / project 两个注入位。
+ * B35-I11 · **把两个注入位真正接线**（Closes #387）：激活态下 `createOrgRuntime` 用同一个池调用 I02 的
+ *   `createOrgMembersService` 与 I03 的 `createProjectAccess`，把返回值放进返回对象，provider 不再恒 `undefined`。
+ *   更正 I01 当时的错误假设：那句"由 I02/I03 在自己的 provider 工厂里填槽"不成立——工厂就在本文件，
+ *   它们改不到，所以槽位当时只能恒 `undefined`，必须由本条在 `createOrgRuntime` 里真建实例。
  *
  * 装配口径：
  * - **休眠优先**：没有 PG 连接串时整个模块不建池、不建仓储、不建控制器，`OrgRuntime.dormant = true`，
@@ -26,10 +27,12 @@ import {
   staticOrgConfigTokenAuth,
   type OrgConfigSubject,
 } from './org-config.controller.js';
+import { createOrgMembersService, type OrgMembersService } from './members.service.js';
 import { ORG_CONFIG_REPOSITORY, OrgConfigRepository } from './org-config.repository.js';
 import { ORG_NODE_REPOSITORY, OrgNodeRepository } from './org-node.repository.js';
 import { PRESETS_PATH, PresetController, staticPresetTokenAuth, type PresetSubject } from './preset.controller.js';
 import { PRESET_REPOSITORY, PresetRepository } from './preset.repository.js';
+import { createProjectAccess, type ProjectRbacGuard, type ProjectRepository } from './project.repository.js';
 import { SCHEDULE_REPOSITORY, ScheduleRepository } from './schedule.repository.js';
 import { TASKS_PATH, TaskController, staticTaskTokenAuth, type TaskSubject } from './task.controller.js';
 import { TaskRepository } from './task.repository.js';
@@ -40,7 +43,7 @@ export const TASK_REPOSITORY = 'TASK_REPOSITORY';
  * W1 预留注入位（B35-I02 的成员服务 / B35-I03 的项目仓储）。
  *
  * 为什么要现在建：I02/I03 的白名单里没有 `org.module.ts`，装配面必须由本条一次性挖好。
- * 槽位默认空（`undefined`）——未接线的包不因为"多了个洞"而改行为，接线方填上即生效。
+ * B35-I11 已按此把两个槽位填实（见 `createOrgRuntime`）：激活态是真实例，休眠态仍 `undefined`。
  */
 export const ORG_MEMBERS_SERVICE = 'ORG_MEMBERS_SERVICE';
 export const PROJECT_REPOSITORY = 'PROJECT_REPOSITORY';
@@ -71,6 +74,18 @@ export interface OrgAuthEnv {
   orgId: string | undefined;
 }
 
+/**
+ * B35-I11 · 项目面的一对实例（I03 的 `createProjectAccess(pool)` 返回值，原样保存）。
+ *
+ * 为什么不拆成两个字段：I03 的工厂返回二元组，且**守卫与仓储共用同一个 `ProjectRepository` 实例**
+ * （守卫要读仓储写的 `project_member` 行）。拆开保存就得在这里自己 `new ProjectRbacGuard(repository)`，
+ * 多一处"谁负责共享实例"的隐式约定；原样存二元组，`guard.store === repository` 由 I03 的工厂保证。
+ */
+export interface OrgProjectAccess {
+  repository: ProjectRepository;
+  guard: ProjectRbacGuard;
+}
+
 export interface OrgRuntime {
   dormant: boolean;
   pool?: PgPoolWithEnd;
@@ -84,16 +99,18 @@ export interface OrgRuntime {
   presetController?: PresetController;
   taskController?: TaskController;
   /**
-   * W1 预留槽（B35-I02）：成员服务实例，由 I02 接线时填入。
-   * 类型故意留 `unknown`——`members.service.ts` 本条时尚不存在，写死一个接口等于替 I02 定契约；
-   * I02 在自己的 provider 工厂里就地收窄（`runtime.orgMembersService as MembersService`）即可，
-   * 不需要回来改本文件。默认 `undefined` = 未接线。
+   * B35-I11 · 成员服务实例（I02 的 `createOrgMembersService({ pool })`），激活态必有、休眠态无。
+   * 装配时**不传 `audit`**：审计端口是 `AuditService.record` 的结构兼容签名，而 audit 有自己的池与
+   * `PLATFORM_CONFIG`，在这里替它造一份等于伪造审计。I02 的契约是"不注入 = 不写审计，绝不 fake"，
+   * 所以这里留空并在回执记为遗留（接 `AuditModule` 时补一行注入）。
    */
-  orgMembersService?: unknown;
+  orgMembersService?: OrgMembersService;
   /**
-   * W1 预留槽（B35-I03）：项目仓储实例，由 I03 接线时填入。口径同上（未接线时 `undefined`）。
+   * B35-I11 · 项目仓储 + RBAC 守卫（I03 的 `createProjectAccess(pool)`）。
+   * 字段名取 `projectAccess` 而非 `projectRepository`：工厂返回的是**二元组**，塞进一个叫"仓储"的
+   * 字段会误导后来人；Nest 侧 `PROJECT_REPOSITORY` token 仍只吐 `.repository`，语义与名字一致。
    */
-  projectRepository?: unknown;
+  projectAccess?: OrgProjectAccess;
 }
 
 export interface OrgRuntimeDeps {
@@ -114,10 +131,12 @@ export function readOrgAuthEnv(env: Record<string, string | undefined>): OrgAuth
 }
 
 /**
- * 纯函数装配：给定 env 与建池函数，返回五个仓储 + 三个控制器（W1 的两个槽位默认空）。
+ * 纯函数装配：给定 env 与建池函数，返回五个仓储 + 三个控制器 + W1 的成员服务与项目面（B35-I11）。
  *
  * 拆成纯函数是为了让「没有 PG 就不建东西」「没配令牌就 401」这两条能在单测里直接断言，
  * 不必起 Nest；Nest 侧 provider 全部从它派生。
+ * 休眠口径不变：`url === ''` 时在函数开头就返回 `{ dormant: true }`，**一个实例都不建**
+ * （含本条新增的两个槽位，它们此时仍是 `undefined`）。
  */
 export function createOrgRuntime(
   env: Record<string, string | undefined> = process.env,
@@ -147,6 +166,11 @@ export function createOrgRuntime(
   const taskRepository = new TaskRepository(pool);
   const scheduleRepository = new ScheduleRepository(pool);
 
+  // B35-I11 · W1 两个槽位：与既有五个仓储共用同一个池（守卫/成员存储都挂在它上面）。
+  // 放在休眠早退之后，所以休眠态永远走不到这里 —— 「没有 PG 就什么都不建」的口径不变。
+  const orgMembersService = createOrgMembersService({ pool });
+  const projectAccess = createProjectAccess(pool);
+
   return {
     dormant: false,
     pool,
@@ -155,6 +179,8 @@ export function createOrgRuntime(
     presetRepository,
     taskRepository,
     scheduleRepository,
+    orgMembersService,
+    projectAccess,
     orgConfigController: new OrgConfigController({
       auth: staticOrgConfigTokenAuth({ token: auth.token, subject: orgSubject }),
       repository: orgConfigRepository,
@@ -183,7 +209,9 @@ export class OrgBootstrap implements OnModuleInit {
       return;
     }
     const routes = [ORG_CONFIG_PATH_PREFIX, PRESETS_PATH, TASKS_PATH].join(' ');
-    this.log.log(`org 模块已装配：仓储 5（org_config/org_node/preset/task/schedule），控制器 3 → ${routes}`);
+    this.log.log(
+      `org 模块已装配：仓储 5（org_config/org_node/preset/task/schedule）、成员服务 1、项目仓储 1（含 RBAC 守卫），控制器 3 → ${routes}`,
+    );
   }
 }
 
@@ -205,16 +233,17 @@ export class OrgBootstrap implements OnModuleInit {
       inject: [ORG_RUNTIME],
       useFactory: (runtime: OrgRuntime): OrgNodeRepository | undefined => runtime.orgNodeRepository,
     },
-    // W1 预留位（I02/I03 只填 runtime 槽位，不改这里）：未接线时解析为 undefined，与休眠口径一致。
+    // W1 两个槽位（B35-I11 已接线）：实例在 `createOrgRuntime` 激活态里建好并随 runtime 返回；
+    // 休眠态 runtime 没有这两个字段 → 这里解析为 `undefined`，与其余仓储同一口径。
     {
       provide: ORG_MEMBERS_SERVICE,
       inject: [ORG_RUNTIME],
-      useFactory: (runtime: OrgRuntime): unknown => runtime.orgMembersService,
+      useFactory: (runtime: OrgRuntime): OrgMembersService | undefined => runtime.orgMembersService,
     },
     {
       provide: PROJECT_REPOSITORY,
       inject: [ORG_RUNTIME],
-      useFactory: (runtime: OrgRuntime): unknown => runtime.projectRepository,
+      useFactory: (runtime: OrgRuntime): ProjectRepository | undefined => runtime.projectAccess?.repository,
     },
     {
       provide: PRESET_REPOSITORY,

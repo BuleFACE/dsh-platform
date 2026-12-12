@@ -3,7 +3,8 @@
  *
  * 证据口径（issue §7 evidence tier B）：本机无 pnpm/PG，这里不做真库连测——用 fake pool 断言
  * 「SQL 形态 + 入参 + 行映射 + 守卫」，用 .sql 文件做 DDL 防漂移与幂等闸门，用 `createOrgRuntime`
- * 断言「仓储注册上了、W1 两个预留位空着且可填」。真库执行归部署侧 bootstrap（seed.mjs 递归执行
+ * 断言「仓储注册上了、W1 两个槽位（B35-I11 起：激活态是真实例、休眠态仍 undefined）」。
+ * 真库执行归部署侧 bootstrap（seed.mjs 递归执行
  * 非 `.down.sql`），本条只保证 DDL 自身幂等。
  */
 
@@ -21,6 +22,8 @@ import {
   isOrgNodeStatus,
 } from './org-node.repository.js';
 import { ORG_MEMBERS_SERVICE, PROJECT_REPOSITORY, createOrgRuntime } from './org.module.js';
+import { OrgMembersService } from './members.service.js';
+import { ProjectRbacGuard, ProjectRepository } from './project.repository.js';
 
 class FakePool implements PgPoolLike {
   readonly calls: { text: string; params?: unknown[] }[] = [];
@@ -313,7 +316,7 @@ describe('updateStatus', () => {
   });
 });
 
-describe('装配：判据 3（org.module 注册 org_node 仓储 + 预留 members/project 注入位）', () => {
+describe('装配：判据 3（org.module 注册 org_node 仓储 + W1 两个槽位接线状态）', () => {
   const PG = { DSH__SESSION__PG__URL: 'postgres://fake/db' };
 
   it('激活时 orgNodeRepository 注册，且与既有仓储共用同一个池', () => {
@@ -329,7 +332,7 @@ describe('装配：判据 3（org.module 注册 org_node 仓储 + 预留 members
     expect(runtime.scheduleRepository).toBeDefined();
   });
 
-  it('休眠时不为 orgNodeRepository 建任何东西（零副作用）', () => {
+  it('休眠时不为 orgNodeRepository / W1 两个槽位建任何东西（零副作用）', () => {
     let created = 0;
     const runtime = createOrgRuntime(
       {},
@@ -343,18 +346,23 @@ describe('装配：判据 3（org.module 注册 org_node 仓储 + 预留 members
     expect(runtime.dormant).toBe(true);
     expect(created).toBe(0);
     expect(runtime.orgNodeRepository).toBeUndefined();
+    // 判据 3：休眠态两个槽位仍 undefined（不许"没 PG 也把服务建起来"）
+    expect(runtime.orgMembersService).toBeUndefined();
+    expect(runtime.projectAccess).toBeUndefined();
   });
 
-  it('W1 两个预留位存在且默认未接线（undefined），token 稳定', () => {
-    const runtime = createOrgRuntime(PG, { createPool: (): PgPoolWithEnd => new FakePoolWithEnd() });
+  it('W1 两个槽位在激活态是真实例（B35-I11 接线后不再是死槽），token 稳定', () => {
+    const pool = new FakePoolWithEnd();
+    const runtime = createOrgRuntime(PG, { createPool: (): PgPoolWithEnd => pool });
     expect(ORG_MEMBERS_SERVICE).toBe('ORG_MEMBERS_SERVICE');
     expect(PROJECT_REPOSITORY).toBe('PROJECT_REPOSITORY');
-    expect(runtime.orgMembersService).toBeUndefined();
-    expect(runtime.projectRepository).toBeUndefined();
-    // 预留位可以就地填上（I02/I03 不改 org.module.ts 的接线方式）
-    runtime.orgMembersService = { service: true };
-    runtime.projectRepository = { repository: true };
-    expect(runtime.orgMembersService).toEqual({ service: true });
-    expect(runtime.projectRepository).toEqual({ repository: true });
+    // 判据 1/2：实例真的被建出来，不是"工厂返回 runtime.xxx"但没有地方赋值的空转
+    expect(runtime.orgMembersService).toBeInstanceOf(OrgMembersService);
+    expect(runtime.projectAccess?.repository).toBeInstanceOf(ProjectRepository);
+    // 守卫与仓储共用同一个仓储实例（否则守卫读不到仓储写的 project_member 行）
+    expect(runtime.projectAccess?.guard).toBeInstanceOf(ProjectRbacGuard);
+    // 槽位已随 runtime 返回，不再需要外部就地赋值
+    expect(runtime).toHaveProperty('orgMembersService');
+    expect(runtime).toHaveProperty('projectAccess');
   });
 });
