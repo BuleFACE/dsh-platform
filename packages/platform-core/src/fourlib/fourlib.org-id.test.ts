@@ -1,13 +1,19 @@
 /**
- * B35-I08 · 四库三表 org_id 补齐 + 跨租户拒绝（issue #377）。
+ * B35-I08 · 四库三表 org_id 补齐（issue #377 收窄后只管迁移层）。
  *
- * 覆盖三层：
+ * 覆盖四层：
  * 1. 003 迁移正文：三表各加 org_id TEXT（可空、无 DEFAULT、不回填）、三索引以 org_id 打头、
  *    不碰 001/002 既有结构；
  * 2. 回滚：003.down 精确撤三列三索引，幂等可重复执行；
  * 3. 防漂移闸门：migrations/schema.ts 的内嵌 DDL 与 003 的 .sql 去注释/空白后逐字一致
  *    （audit 模块曾因 SQL 改了 DDL 没改，新部署缺列——本闸门就是为了不再发生）；
- * 4. 跨租户 fail-closed 的谓词语义契约（他组织行、历史 NULL 行都读不到）。
+ * 4. 接线闸门：`fourlib/migrate.ts` 必须真的 query 到 FOURLIB_ORG_ID_DDL，且顺序在 001/002 之后
+ *    （只加常量不接线 = 走 `node dist/fourlib/migrate.js` 的部署没有 org_id 列）。
+ *
+ * 明确不含（归 B35-I10，`depends_on: I08`）：新写入必带 org_id、跨租户读 fail-closed 的运行时验证。
+ * 那需要 `pg-provider.ts` / `pg-ownership.ts` 的 INSERT 列与 SELECT 谓词带 org_id。本文件不写
+ * "用测试内的 filter 模拟租户隔离"的用例——那种用例证明的是 filter 本身，不是生产查询，
+ * 比没有用例更容易让人误读成隔离已成立。
  *
  * 说明：真 PG 侧的列存在性/索引命中由 `fourlib.pg.integration.test.ts`（DSH_E2E_PG_URL 存在时）覆盖；
  * 本文件不依赖 PG，CI 必跑。
@@ -144,51 +150,42 @@ describe('防漂移闸门：migrations/schema.ts 与 003 .sql 逐字一致', () 
 });
 
 /**
- * 跨租户 fail-closed 的谓词语义契约。
+ * 接线闸门：常量写了但没有任何调用方，等于迁移没交付。
  *
- * 生产口径是「租户读必须显式带 org_id 谓词」：`WHERE org_id = $1`。
- * SQL 三值逻辑下 `NULL = 'org-a'` 为 UNKNOWN，不命中——于是
- * - 他组织的行读不到（跨租户默认拒绝）；
- * - org_id 留空的历史行也读不到（不回填即不可见，不会被任何组织继承）。
- * 两条都是“空结果”而非“报错”，即 fail-closed：宁可读不到，不可读到别人的。
+ * 这里读 `migrate.ts` 源码做静态断言（不是模拟运行），守的是"接线这件事本身"：
+ * - 必须从 migrations/schema.js 导入 FOURLIB_ORG_ID_DDL；
+ * - 必须真的 `await pool.query(FOURLIB_ORG_ID_DDL)`；
+ * - 执行顺序必须在 001/002 之后（先建表再加列；反了会在空库上 ADD COLUMN 到不存在的表）。
+ *
+ * 真的连 PG 跑一遍不在本条范围：本机与 CI 均无 PG，见文件头说明。
  */
-interface ResourceRow {
-  key: string;
-  orgId: string | null;
-}
+describe('接线闸门：fourlib/migrate.ts 必须真的执行 003 的 DDL', () => {
+  const migrateSource = readFileSync(path.join(__dirname, 'migrate.ts'), 'utf8');
 
-/** 与生产 SQL 谓词 `WHERE org_id = $1` 等价：NULL 不命中任何租户 */
-function tenantRead(rows: readonly ResourceRow[], orgId: string): ResourceRow[] {
-  return rows.filter((row) => row.orgId !== null && row.orgId === orgId);
-}
-
-describe('跨租户：A 组织读不到 B 组织的四库资源（fail-closed）', () => {
-  const rows: ResourceRow[] = [
-    { key: 'kb-a', orgId: 'org-a' },
-    { key: 'kb-b', orgId: 'org-b' },
-    { key: 'kb-legacy', orgId: null }, // 003 之前写入的历史行
-  ];
-
-  it('同组织内正常可见（谓词不是把所有人都挡掉）', () => {
-    expect(tenantRead(rows, 'org-a').map((r) => r.key)).toEqual(['kb-a']);
-    expect(tenantRead(rows, 'org-b').map((r) => r.key)).toEqual(['kb-b']);
+  it('从 migrations/schema.js 导入 FOURLIB_ORG_ID_DDL', () => {
+    expect(migrateSource).toMatch(
+      /import\s*\{[\s\S]*?FOURLIB_ORG_ID_DDL[\s\S]*?\}\s*from\s*'\.\/migrations\/schema\.js'/,
+    );
   });
 
-  it('A 组织读不到 B 组织的资源：结果为空，不是“读到了再过滤”', () => {
-    expect(tenantRead(rows, 'org-a').map((r) => r.key)).not.toContain('kb-b');
-    expect(tenantRead(rows, 'org-b').map((r) => r.key)).not.toContain('kb-a');
+  it('真的调用了 pool.query(FOURLIB_ORG_ID_DDL)，不是只 import', () => {
+    expect(migrateSource).toMatch(/await\s+pool\.query\(FOURLIB_ORG_ID_DDL\)/);
+    // import 一次 + query 一次：至少出现 2 次（注释里多提几次不算问题）
+    expect((migrateSource.match(/FOURLIB_ORG_ID_DDL\b/g) ?? []).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('历史 NULL 行对任何组织都不可见：不回填 = 不编造归属 = 不泄露', () => {
-    for (const orgId of ['org-a', 'org-b', 'org-zzz']) {
-      expect(tenantRead(rows, orgId).map((r) => r.key)).not.toContain('kb-legacy');
-    }
+  it('顺序：001 resources → 002 ownership → 003 org_id', () => {
+    const atResources = migrateSource.indexOf('pool.query(FOURLIB_RESOURCES_DDL)');
+    const atOwnership = migrateSource.indexOf('pool.query(FOURLIB_OWNERSHIP_DDL)');
+    const atOrgId = migrateSource.indexOf('pool.query(FOURLIB_ORG_ID_DDL)');
+    expect(atResources).toBeGreaterThan(-1);
+    expect(atOwnership).toBeGreaterThan(atResources);
+    expect(atOrgId).toBeGreaterThan(atOwnership);
   });
 
-  it('空 org_id 不得退化成“看全部”（空串/未传组织一律空结果）', () => {
-    const withEmpty = [...rows, { key: 'kb-empty', orgId: '' }];
-    expect(tenantRead(withEmpty, '').map((r) => r.key)).toEqual(['kb-empty']);
-    expect(tenantRead(withEmpty, '').map((r) => r.key)).not.toContain('kb-a');
-    expect(tenantRead(withEmpty, '').map((r) => r.key)).not.toContain('kb-legacy');
+  it('001/002/003 三份 DDL 都在 migrate 里被 query（没有哪一份只剩 .sql 文件形态）', () => {
+    expect(migrateSource).toContain('pool.query(FOURLIB_RESOURCES_DDL)');
+    expect(migrateSource).toContain('pool.query(FOURLIB_OWNERSHIP_DDL)');
+    expect(migrateSource).toContain('pool.query(FOURLIB_ORG_ID_DDL)');
   });
 });
