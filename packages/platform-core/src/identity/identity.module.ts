@@ -35,7 +35,7 @@
 
 import { Injectable, Logger, Module, OnModuleInit } from '@nestjs/common';
 import { createSessionPgPool, type PgPoolWithEnd } from '../session/session-binding.js';
-import { OrgConfigRepository } from '../org/org-config.repository.js';
+import { createOrgMembersService } from '../org/members.service.js';
 import { PresetRepository } from '../org/preset.repository.js';
 import {
   AuthExchangeController,
@@ -235,7 +235,12 @@ export function createIdentityRuntime(
       ? dormantEndpoint('/v1/auth/exchange', '未配置门户密钥（DSH__AUTH__PORTALJWTSECRET）')
       : new AuthExchangeController({
           portal: portalAdapter,
-          orgs: new OrgConfigRepository(pool),
+          /**
+           * B35-I12：exchange 的组织/角色判定改读 `org_membership`（唯一运行时成员真相源），
+           * 由 I02 的 `OrgMembersService` 提供 uid 反查口——身份域不持有成员 SQL（唯一出处仍在 org/），
+           * 成员 API 的写与本端点的读打同一张表、都不缓存，所以邀请/移除/降权下一次 exchange 即生效（R1-02）。
+           */
+          orgs: createOrgMembersService({ pool }),
           tokens: tokenService,
           epochs: revocationService,
           maxTokenAgeSeconds,

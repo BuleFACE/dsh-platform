@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PlatformConfig } from '../config/config.loader.js';
 import type { PgPoolLike, PgQueryRow } from './pg-pool.js';
+import { AUDIT_EVENTS_DDL } from './migrations/schema.js';
 import {
   AuditService,
   resolveAuditActor,
@@ -15,16 +18,18 @@ class FakePool implements PgPoolLike {
   calls: Array<{ text: string; params: unknown[] }> = [];
   /** 剩余抛错次数：>0 时每次 query 抛错并递减，模拟 PG 抖动后恢复 */
   failTimes = 0;
+  /** failTimes>0 时抛出的错误；默认普通抖动，可传 `{ code: '42703' }` 模拟列缺失等 PG 错误 */
+  failError?: unknown;
 
   async query(text: string, params: unknown[] = []): Promise<{ rows: PgQueryRow[] }> {
     this.calls.push({ text, params });
     if (this.failTimes > 0) {
       this.failTimes -= 1;
-      throw new Error('pg down');
+      throw this.failError ?? new Error('pg down');
     }
 
     if (text.trimStart().startsWith('INSERT')) {
-      const [ts, actor, scope, action, resource_type, resource_id, request_id, session_id, status, latency_ms, payload] = params;
+      const [ts, actor, scope, action, resource_type, resource_id, request_id, session_id, status, latency_ms, payload, org_id] = params;
       this.rows.push({
         id: String(this.rows.length + 1),
         ts,
@@ -38,6 +43,8 @@ class FakePool implements PgPoolLike {
         status,
         latency_ms,
         payload: payload ? JSON.parse(String(payload)) : null,
+        // B35-I05：org_id 是第 12 参（追加在末尾，$1..$11 位置口径不变）
+        org_id: org_id ?? null,
       });
       return { rows: [] };
     }
@@ -51,7 +58,7 @@ class FakePool implements PgPoolLike {
     }
 
     let items = [...this.rows];
-    const eqCols = ['actor', 'action', 'session_id', 'resource_type'];
+    const eqCols = ['actor', 'action', 'session_id', 'resource_type', 'org_id'];
     for (const col of eqCols) {
       const idx = text.match(new RegExp(`${col} = \\$(\\d+)`))?.[1];
       if (idx !== undefined) {
@@ -427,5 +434,97 @@ describe('B29-I07 审计主体（payload.principal + actor 前缀）', () => {
     await service.record({ principal: { type: 'agent', id: 'agt_d2' }, scope: 'assistant', action: 'wake', status: 'success' });
     expect(service.degradedBufferSize).toBe(0);
     expect(pool.rows.map((r) => r.actor)).toEqual(['agent:agt_d2', 'agent:agt_d']);
+  });
+
+  it('B35-I05：显式 orgId 落 org_id（第 12 参），可查可过滤', async () => {
+    const pool = new FakePool();
+    const service = makeService(pool);
+    await service.record({ actor: 'u-1', scope: 'user', action: 'org.create', status: 'success', orgId: 'org-1' });
+
+    const insert = pool.calls.filter((c) => c.text.trimStart().startsWith('INSERT'));
+    expect(insert).toHaveLength(1);
+    expect(insert[0]!.params).toHaveLength(12);
+    expect(insert[0]!.params[11]).toBe('org-1');
+    expect(pool.rows[0]!.org_id).toBe('org-1');
+
+    const page = await service.query({ orgId: 'org-1' });
+    expect(page.total).toBe(1);
+    expect(page.items[0]!.orgId).toBe('org-1');
+  });
+
+  it('B35-I05：未显式给 orgId → 写 NULL，不从 payload / 配置推断', async () => {
+    // makeService 的 config 里没有 org 段：若实现仍去读 config.org.orgId 这里会直接抛
+    const pool = new FakePool();
+    const service = makeService(pool);
+    await service.record({
+      actor: 'u-1',
+      scope: 'user',
+      action: 'session.open',
+      status: 'success',
+      payload: { orgId: 'org-from-payload', org_id: 'org-from-payload-2' },
+    });
+
+    const insert = pool.calls.filter((c) => c.text.trimStart().startsWith('INSERT'));
+    expect(insert[0]!.params[11]).toBeNull();
+    expect(pool.rows[0]!.org_id).toBeNull();
+    // payload 原样保留（不删不改），只是不拿它当 org_id
+    expect(pool.rows[0]!.payload).toMatchObject({ orgId: 'org-from-payload', org_id: 'org-from-payload-2' });
+    expect(pool.rows[0]!.org_id).not.toBe('org-from-payload');
+  });
+
+  it('B35-I05：org_id 列缺失（42703）不静默兜底，照既有降级缓冲语义处理', async () => {
+    const pool = new FakePool();
+    const service = makeService(pool);
+    pool.failTimes = 1;
+    pool.failError = Object.assign(new Error('column "org_id" of relation "audit_events" does not exist'), { code: '42703' });
+    await service.record({ actor: 'u-1', scope: 'user', action: 'org.create', status: 'success', orgId: 'org-1' });
+
+    // 没有「去掉 org_id 再来一次」的第二次 INSERT：错误如实上抛，不静默降级
+    expect(pool.calls.filter((c) => c.text.trimStart().startsWith('INSERT'))).toHaveLength(1);
+    expect(service.degradedFailureCount).toBe(1);
+    expect(service.degradedBufferSize).toBe(1);
+    // 降级缓冲里的事件仍带 orgId，PG 恢复后补写不丢组织维度
+    const page = await service.query({ action: 'org.create' });
+    expect(page.items[0]!.orgId).toBe('org-1');
+  });
+});
+
+/**
+ * B35-I05 判据 5 + 8：`AUDIT_EVENTS_DDL`（运行时建表口径，migrate.ts 只执行它、不读 .sql）
+ * 与 002 迁移的 org_id 定义防漂移。
+ *
+ * 只比 **列名 / 列类型 / 可空性**，不做全文逐字比对——DDL 是整表 CREATE、002 是 ALTER TABLE，
+ * 文本本就不同（见 issue #373 判据 5）。两份定义一旦分叉，本用例就红。
+ */
+describe('B35-I05 AUDIT_EVENTS_DDL ⇄ 002_audit_org_id.up.sql 防漂移', () => {
+  const upSql = readFileSync(path.join(__dirname, 'migrations', '002_audit_org_id.up.sql'), 'utf8');
+
+  /** 取真正声明列的那一行；跳过 `--` 注释行，避免把文件头的契约注释当成定义 */
+  const columnLine = (text: string): string =>
+    text.split('\n').find((line) => !line.trimStart().startsWith('--') && /\borg_id\b/i.test(line)) ?? '';
+
+  it('DDL 含 org_id，且类型/可空性与 002 的 ALTER 一致', () => {
+    expect(AUDIT_EVENTS_DDL).toMatch(/\borg_id\b/);
+    expect(upSql).toMatch(/ALTER\s+TABLE\s+audit_events\s+ADD\s+COLUMN\s+(IF\s+NOT\s+EXISTS\s+)?org_id/i);
+
+    const ddlLine = columnLine(AUDIT_EVENTS_DDL);
+    const sqlLine = columnLine(upSql);
+    expect(ddlLine, 'AUDIT_EVENTS_DDL 里找不到 org_id 列定义').not.toBe('');
+    expect(sqlLine, '002 迁移里找不到 org_id 的 ALTER 定义').not.toBe('');
+
+    // 列类型一致：两边都是 TEXT
+    expect(ddlLine).toMatch(/org_id\s+TEXT\b/i);
+    expect(sqlLine).toMatch(/org_id\s+TEXT\b/i);
+    // 可空性一致：两边都不带 NOT NULL（org_id 可空、历史行留 NULL 不回填）
+    expect(ddlLine).not.toMatch(/org_id\s+TEXT[^,]*NOT\s+NULL/i);
+    expect(sqlLine).not.toMatch(/org_id\s+TEXT[^,]*NOT\s+NULL/i);
+  });
+
+  it('DDL 里 org_id 列位于 payload 之后（新库列序与老库 ALTER 追加末尾对齐）', () => {
+    const lines = AUDIT_EVENTS_DDL.split('\n');
+    const payloadIdx = lines.findIndex((line) => /^\s*payload\s+JSONB/i.test(line));
+    const orgIdx = lines.findIndex((line) => /^\s*org_id\s+TEXT/i.test(line));
+    expect(payloadIdx).toBeGreaterThan(-1);
+    expect(orgIdx).toBeGreaterThan(payloadIdx);
   });
 });

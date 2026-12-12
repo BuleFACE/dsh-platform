@@ -8,6 +8,7 @@
 
 import { BOOTSTRAP_PATH } from '../bootstrap/bootstrap.controller.js';
 import { AGENTS_PATH } from '../identity/agents.controller.js';
+import { matchMembersPath } from '../org/members.controller.js';
 import { ORG_CONFIG_PATH_PREFIX } from '../org/org-config.controller.js';
 import { PRESETS_PATH } from '../org/preset.controller.js';
 import { TASKS_PATH } from '../org/task.controller.js';
@@ -15,9 +16,20 @@ import { TASKS_PATH } from '../org/task.controller.js';
 export const AUTH_EXCHANGE_PATH = '/v1/auth/exchange';
 export const AUTH_TOKEN_PATH = '/v1/auth/token';
 
+/**
+ * 成员面路径（B35-I14）。
+ *
+ * `members.controller.ts` 只导出路径片段 `MEMBERS_SEGMENT = 'members'`（它和 I21 共用 `/v1/orgs` 前缀，
+ * 但没把整条前缀做成常量），所以完整前缀在**本表**拼一次——路径归属是这张表的职责，控制器不必为此改文件。
+ * 形状与 `org-config.controller.ts` 的 `ORG_CONFIG_PATH_PREFIX` 同款（`:orgId` 只是展示用占位）。
+ */
+export const MEMBERS_PATH_PREFIX = `${ORG_CONFIG_PATH_PREFIX}/:orgId/members`;
+
 /** 挂载路径（ticker 与 /mcp 由 I46 的中间件自己接，不在这张表里）。 */
 export const MOUNT_PATHS = [
   ORG_CONFIG_PATH_PREFIX,
+  // B35-I14 · 成员面挂在 `/v1/orgs/:orgId/members` 之下，单独列一条（`status().routes` 直接读这份）
+  MEMBERS_PATH_PREFIX,
   PRESETS_PATH,
   TASKS_PATH,
   AGENTS_PATH,
@@ -28,6 +40,7 @@ export const MOUNT_PATHS = [
 
 export type MountRoute =
   | 'orgs'
+  | 'members'
   | 'presets'
   | 'tasks'
   | 'agents'
@@ -65,6 +78,17 @@ export function matchMountRoute(method: string, path: string): RouteMatch | null
   // B32-I09：引导面自己校验部署侧引导令牌，不走平台令牌 scope 预判。
   if (clean === BOOTSTRAP_PATH) return { route: 'bootstrap', requiredScope: null, selfAuth: true };
 
+  // B35-I14 · 成员面必须先于 `/v1/orgs` 的**前缀**判定，否则会被 `orgs` 抢走（`/v1/orgs/org-a/members`
+  // 也 under `/v1/orgs`）。判定直接复用控制器自己导出的 `matchMembersPath`：路径解析只有一份真相，
+  // 顺带把 `/v1/orgs/org-a/membersX` 这类近似段排掉（它按「整段等于 members」判）。
+  //
+  // scope 取**读级别**：GET 只判 `org:read`（写失败不冤枉读），`invite`/`changeRole`/`remove` 的
+  // `org:write` 由 `MembersController` 内部 `hasScope('org:write')` 判（#397 判据 8）。若照 `orgs` 那样
+  // 在 route 层也判 `org:write`，只会把"只有 org:write 没有 org:read"的令牌在 POST 上多拦一次，
+  // 与控制器结论一致、没有额外收益，故这里统一给读级别。
+  if (matchMembersPath(clean) !== null) {
+    return { route: 'members', requiredScope: 'org:read', selfAuth: false };
+  }
   if (underPrefix(clean, ORG_CONFIG_PATH_PREFIX)) {
     // 组织配置：读要 org:read，写要 org:write（8 词里这两个是原子词，不是 rw）
     return { route: 'orgs', requiredScope: readLike(method) ? 'org:read' : 'org:write', selfAuth: false };

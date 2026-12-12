@@ -91,6 +91,14 @@ export interface AuditEventInput {
   sessionId?: string;
   status: AuditStatus;
   latencyMs?: number;
+  /**
+   * B35-I05：本条审计所属的组织节点 id，落 `audit_events.org_id`。
+   *
+   * **只认调用方显式给的值**：服务端不从 `payload` / 配置 / actor 反推组织——
+   * 与 `auth.controller` 的 `ORG_AMBIGUOUS` / `ORG_MISMATCH` 同一口径（不替调用方猜组织）。
+   * 没给就写 `NULL`，历史行同样留空不回填，绝不写 `default`/`unknown` 这类占位假值。
+   */
+  orgId?: string;
   payload?: Record<string, unknown>;
   /** ISO8601；缺省由服务端填充 */
   ts?: string;
@@ -104,6 +112,8 @@ export interface AuditEventRecord extends Required<Pick<AuditEventInput, 'actor'
   requestId?: string;
   sessionId?: string;
   latencyMs?: number;
+  /** B35-I05：组织维度（`org_id` 列）；历史行无此值，故可选。 */
+  orgId?: string;
   payload?: Record<string, unknown>;
 }
 
@@ -114,6 +124,8 @@ export interface AuditQuery {
   action?: string;
   sessionId?: string;
   resourceType?: string;
+  /** B35-I05：按组织维度过滤（精确匹配；不传则不过滤）。 */
+  orgId?: string;
   page?: number;
   pageSize?: number;
 }

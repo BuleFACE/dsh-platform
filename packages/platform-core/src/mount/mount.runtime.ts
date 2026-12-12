@@ -31,6 +31,8 @@ import {
   type IdentityHttpEndpoint,
   type IdentityRuntime,
 } from '../identity/identity.module.js';
+import { MembersController } from '../org/members.controller.js';
+import type { OrgMembersAuditPort, OrgMembersService } from '../org/members.service.js';
 import { OrgConfigController } from '../org/org-config.controller.js';
 import { PresetController } from '../org/preset.controller.js';
 import type { PresetRepository } from '../org/preset.repository.js';
@@ -87,6 +89,12 @@ export interface MountRuntime {
   agentRepository?: IdentityRepository;
   /** B32-I09：引导端点；复用本运行时 org / identity 仓储，不自建池。 */
   bootstrapController: BootstrapEndpoint;
+  /**
+   * B35-I14：成员服务实例（休眠时 `undefined`）。与 `presetRepository` / `agentRepository` 同款只读槽位：
+   * 给上层（冒烟、I12 的 exchange 反查之外的读口）一个**不新建**就能拿到同一实例的入口，
+   * 也让"装配出的确实是真实例"能在单测里直接断言。
+   */
+  orgMembersService?: OrgMembersService;
 }
 
 export interface MountRuntimeDeps {
@@ -94,6 +102,16 @@ export interface MountRuntimeDeps {
   createPool?: (connectionString: string, poolMax: number) => PgPoolWithEnd;
   /** 时钟（测试用）。 */
   now?: () => number;
+  /**
+   * 成员变更的审计端口（B35-I14）：Nest 侧由 `mount.module.ts` 注入 DI 里**既有**的 `AuditService`，
+   * 经 `(input) => audit.record(input)` 适配后传进来。
+   *
+   * 端口类型是**函数**（`OrgMembersAuditPort = (input) => Promise<void>`，members.service.ts:211），
+   * 服务内部按 `this.audit(event)` 调用 —— 直接传实例会在运行时抛 `this.audit is not a function`，
+   * 而 `writeAudit` 的 try/catch 会把它静默吞掉（零审计且不报错）。所以装配侧必须显式适配成函数。
+   * 不传 = 成员服务不写审计（I02 契约），此处绝不造假的审计实现。
+   */
+  audit?: OrgMembersAuditPort;
 }
 
 /* ───────────────────────────── 小工具 ───────────────────────────── */
@@ -125,7 +143,11 @@ export function createMountRuntime(
   env: Record<string, string | undefined> = process.env,
   deps: MountRuntimeDeps = {},
 ): MountRuntime {
-  const orgRuntime: OrgRuntime = createOrgRuntime(env, deps.createPool === undefined ? {} : { createPool: deps.createPool });
+  const orgRuntime: OrgRuntime = createOrgRuntime(env, {
+    ...(deps.createPool === undefined ? {} : { createPool: deps.createPool }),
+    // B35-I14 · 成员审计端口透传（`createOrgRuntime` 在休眠态早退，故休眠时它不会被用到）
+    ...(deps.audit === undefined ? {} : { audit: deps.audit }),
+  });
   const identityRuntime: IdentityRuntime = createIdentityRuntime(
     env,
     deps.createPool === undefined && deps.now === undefined
@@ -144,11 +166,15 @@ export function createMountRuntime(
   let orgConfigEndpoint: IdentityHttpEndpoint;
   let presetEndpoint: IdentityHttpEndpoint;
   let taskEndpoint: IdentityHttpEndpoint;
+  let membersEndpoint: IdentityHttpEndpoint;
   let presetRepository: PresetRepository | undefined;
+  // B35-I14：成员服务本身（休眠态无）—— 既给 `/v1/orgs/:orgId/members` 端点用，也从运行时只读暴露一份。
+  const membersService = orgRuntime.orgMembersService;
   if (orgRuntime.dormant) {
     orgConfigEndpoint = dormantEndpoint('/v1/orgs/:orgId/config', orgDormantReason);
     presetEndpoint = dormantEndpoint('/v1/presets', orgDormantReason);
     taskEndpoint = dormantEndpoint('/v1/tasks', orgDormantReason);
+    membersEndpoint = dormantEndpoint('/v1/orgs/:orgId/members', orgDormantReason);
   } else {
     const orgConfigs = orgRuntime.orgConfigRepository;
     const presets = orgRuntime.presetRepository;
@@ -157,10 +183,16 @@ export function createMountRuntime(
       // 装配错就该启动失败：半残的挂载面比起不来更难查。
       throw new Error('mount 装配失败：org 运行时未休眠但缺仓储（orgConfig/preset/task）');
     }
+    if (membersService === undefined) {
+      // 同上：激活态却没有成员服务 = 装配错（否则 members 面会静默变成 503/403 的死端点）。
+      throw new Error('mount 装配失败：org 运行时未休眠但缺成员服务（orgMembersService）');
+    }
     presetRepository = presets;
     orgConfigEndpoint = new OrgConfigController({ auth: alsSubjectAuth(), repository: orgConfigs });
     presetEndpoint = new PresetController({ auth: alsSubjectAuth(), repository: presets });
     taskEndpoint = new TaskController({ auth: alsSubjectAuth(), repository: tasks });
+    // 薄装配：控制器一行不改（`MembersSubject` 与 `MountSubject` 同形，`alsSubjectAuth()` 签名也一致）。
+    membersEndpoint = new MembersController({ auth: alsSubjectAuth(), service: membersService });
   }
 
   /* ── /v1/agents：要仓储（PG）但不该被"缺 ES256 私钥"连坐 ── */
@@ -248,19 +280,21 @@ export function createMountRuntime(
     }
 
     const endpoint =
-      match.route === 'orgs'
-        ? orgConfigEndpoint
-        : match.route === 'presets'
-          ? presetEndpoint
-          : match.route === 'tasks'
-            ? taskEndpoint
-            : matchCredentialRoute(path) !== null
-              ? credentialsEndpoint
-              : agentsEndpoint;
+      match.route === 'members'
+        ? membersEndpoint
+        : match.route === 'orgs'
+          ? orgConfigEndpoint
+          : match.route === 'presets'
+            ? presetEndpoint
+            : match.route === 'tasks'
+              ? taskEndpoint
+              : matchCredentialRoute(path) !== null
+                ? credentialsEndpoint
+                : agentsEndpoint;
 
     // ④ 主体进 ALS，控制器同步的 auth 端口从那里读（不再验第二遍）
     return runWithSubject(outcome.subject, () => endpoint.handleHttp(httpRequest));
   }
 
-  return { status, handle, presetRepository, agentRepository, bootstrapController };
+  return { status, handle, presetRepository, agentRepository, bootstrapController, orgMembersService: membersService };
 }
