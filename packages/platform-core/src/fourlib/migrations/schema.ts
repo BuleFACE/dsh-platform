@@ -95,14 +95,37 @@ CREATE INDEX IF NOT EXISTS idx_fourlib_assistant_org ON fourlib_assistant_owners
 CREATE INDEX IF NOT EXISTS idx_fourlib_project_org ON fourlib_project_ownership (org_id);
 `;
 
+/**
+ * 003 回滚（B36-I12 加固）：`DROP COLUMN IF EXISTS` 只管「列不存在」，不管「表不存在」——
+ * 001.down 先行或全量 down 跑第二遍时表已删，裸 ALTER TABLE 抛 42P01。
+ * 故每条 ALTER TABLE 包进 `to_regclass(<表>) IS NOT NULL` 分支，表不在时整支空转。
+ * 与 `003_fourlib_org_id.down.sql` 逐字一致（`fourlib.org-id.test.ts` 设防漂移闸门）。
+ */
 export const FOURLIB_ORG_ID_DDL_DOWN = `
 DROP INDEX IF EXISTS idx_fourlib_resources_org;
 DROP INDEX IF EXISTS idx_fourlib_assistant_org;
 DROP INDEX IF EXISTS idx_fourlib_project_org;
 
-ALTER TABLE fourlib_resources DROP COLUMN IF EXISTS org_id;
-ALTER TABLE fourlib_assistant_ownership DROP COLUMN IF EXISTS org_id;
-ALTER TABLE fourlib_project_ownership DROP COLUMN IF EXISTS org_id;
+DO $$
+BEGIN
+  IF to_regclass('fourlib_resources') IS NOT NULL THEN
+    ALTER TABLE fourlib_resources DROP COLUMN IF EXISTS org_id;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('fourlib_assistant_ownership') IS NOT NULL THEN
+    ALTER TABLE fourlib_assistant_ownership DROP COLUMN IF EXISTS org_id;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF to_regclass('fourlib_project_ownership') IS NOT NULL THEN
+    ALTER TABLE fourlib_project_ownership DROP COLUMN IF EXISTS org_id;
+  END IF;
+END $$;
 `;
 
 /**
@@ -136,22 +159,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_org
   );
 `;
 
+/**
+ * 004 回滚（B36-I12 加固）：与 `004_fourlib_org_unique.down.sql` 逐字一致。
+ * 表级 DDL（ADD CONSTRAINT / CREATE INDEX）在表被 001.down 删掉后裸执行会 42P01，
+ * 故一并收进 `to_regclass('fourlib_resources') IS NOT NULL` 分支；CREATE INDEX 用 EXECUTE
+ * 才能放进 IF 分支（DDL 正文不变，漂移闸门仍能逐字比对）。
+ */
 export const FOURLIB_ORG_UNIQUE_DDL_DOWN = `
 DROP INDEX IF EXISTS uq_fourlib_resource_org;
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'uq_fourlib_resource'
-      AND conrelid = to_regclass('fourlib_resources')
-  ) THEN
-    ALTER TABLE fourlib_resources
-      ADD CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key);
+  IF to_regclass('fourlib_resources') IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint
+      WHERE conname = 'uq_fourlib_resource'
+        AND conrelid = to_regclass('fourlib_resources')
+    ) THEN
+      ALTER TABLE fourlib_resources
+        ADD CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key);
+    END IF;
+
+    EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_platform
+      ON fourlib_resources (resource_type, scope, key)
+      WHERE scope_id IS NULL;';
   END IF;
 END $$;
-
-CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_platform
-  ON fourlib_resources (resource_type, scope, key)
-  WHERE scope_id IS NULL;
 `;
