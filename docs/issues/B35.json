@@ -134,7 +134,7 @@
       "evidence_tier": "B",
       "on_fail": "fail-open（移除后仍可访问）即退回",
       "status": "blocked",
-      "status_note": "【项目负责人 2026-12-12 裁定】org.module.ts:212 的 `ORG_MEMBERS_SERVICE` 是死槽位——`createOrgRuntime`(:150-170) 返回对象无该字段，useFactory 恒 undefined。I01 注释称\"I02 在自己工厂填槽\"但工厂在 module 内，I02 无权改。故本条只交实现+单测（直接 new，不经 DI），DI 接线归 I11。",
+      "status_note": "【项目负责人 2026-12-12 裁定】org.module.ts:212 的 `ORG_MEMBERS_SERVICE` 是死槽位——`createOrgRuntime`(:150-170) 返回对象无该字段，useFactory 恒 undefined。I01 注释称\"I02 在自己工厂填槽\"但工厂在 module 内，I02 无权改。故本条只交实现+单测（直接 new，不经 DI），DI 接线归 I11。 ｜ 2026-12-12 批负责人复审：批准但压着不合，缺 writeAudit() 顶层 orgId（I05 口径：审计 org_id 只认显式入参）。时限：I03 合入时仍未补 → 合并 + 记 doc_debt + 台账标注",
       "input_baseline": [
         "packages/platform-core/src/org/org-config.repository.ts（members 存储参考）",
         "packages/platform-core/src/org/org-config.controller.ts（controller 范式参考）",
@@ -684,8 +684,9 @@
       "rollback": "还原 auth.controller.ts（git checkout）",
       "estimate": "0.4 人日 / 2 文件",
       "on_fail": "出现\"先读新表失败再读旧表\"的回退逻辑即退回（双读分叉）",
-      "status": "pending",
-      "status_note": "【项目负责人 2026-12-12 拆出】I02 交付时自报遗留核实成立：auth.controller.ts:85/239/317 仍读 org_config.members，新邀请成员无法登录（403）。这是\"迁数据未切读路径\"，与本批 I08/I11 同类"
+      "status": "blocked",
+      "status_note": "issue 已开为 #389（批负责人）；前置 B35-I02 未合入，暂不派单 ｜ issue #389 正文含「已知功能限制」：旧 PUT /v1/orgs/:orgId/config 仍写 org_config.members，I12 切读后旧 PUT 改的成员不影响 exchange 判定（DEFER-22）",
+      "github_issue": 389
     }
   ],
   "ownership_matrix": {
@@ -868,6 +869,18 @@
       "title": "四库功能在 90 机从未启用（fourlib_* 三表不存在）",
       "to": "后续批次",
       "reason": "真机 11 张表不含四库三表，说明四库从未跑过；本批只做 schema 与接线，端到端未验"
+    },
+    {
+      "id": "B35-DEFER-22",
+      "title": "org_config.members 写侧未停（I20/I21 仍写，009 只搬一次存量）",
+      "to": "后续批次：org-config.controller 写入 members 处加告警或改走成员 API",
+      "reason": "I12 只切读路径（exchange 读 org_membership），写侧仍双写：org_config.members 与 org_membership 会再次分叉。停写改 org-config.controller.ts，不在本批任何 issue 白名单内。核实：org-config.controller.ts:180/197 body 类型 + :245 校验仍允许写 members；已在 #389 正文列为已知功能限制，批末\"已知功能限制\"节须列出"
+    },
+    {
+      "id": "B35-DEFER-23",
+      "title": "004 重建唯一约束后 org_id IS NULL 的历史行失去唯一性保护",
+      "to": "有真库数据时补：COALESCE(org_id,'') 表达式索引 或 org_id IS NULL 部分唯一索引",
+      "reason": "项目负责人 2026-12-12 裁定：90 机 public schema 无 fourlib_* 三表（零数据），本次不处理 NULL 行唯一性。注意 GUC：PG 唯一索引里 NULL 互不相等，若将来出现 org_id 为 NULL 的行，同 key 可重复插入"
     }
   ],
   "self_check": {
@@ -969,9 +982,76 @@
       "who": "项目负责人",
       "change": "I10 扩白名单至 10 文件（含 004 唯一约束重建）",
       "reason": "批负责人从 001 唯一约束推出跨租户写入必撞 23505；90 机无四库表，零数据风险"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "登记 I02 报的两条跨域遗留为 B35-DEFER-20/21",
+      "reason": "两者都落在白名单外（identity/*、org-config.controller.ts），本条无法闭环；不登记则「成员真相源收敛」会被误认为已完成"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "开 B35-I12 GitHub issue #389；登记 B35-DEFER-22（org_config.members 写侧未停）",
+      "reason": "I12 在 B35.json 里无 github_issue；写侧停写不在任何 issue 白名单内，须单列债务，否则双写会再次分叉"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "登记 B35-DEFER-23（004 后 NULL org_id 行无唯一性保护，按项目负责人裁定的\"零数据暂不处理\"）",
+      "reason": "004 只重建含 org_id 的唯一性；NULL 不互斥，历史/异常 NULL 行会被重复写入而无人拦"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "#389 正文补「已知功能限制」节；I02 审计缺口设时限（I03 合入时未补即按兜底合并+记债）",
+      "reason": "项目负责人要求：旧 PUT config 改 members 不影响登录判定这条必须写在 issue 正文，避免被误认为成员同步已闭环"
     }
   ],
   "w0_progress": {
     "note": "W0 全清（I01/I04/I05/I06/I07）；W1 已合 I01b/I08/I09；在跑 I02(#370)/I03(#371)；I10(#386) 已派单；I11(#387) 待 I02+I03"
+  },
+  "lessons": {
+    "title": "本批病灶：判据只验\"改的那半边\"",
+    "pattern": "凡新增列/新增服务/新增读路径，执行方都只做了\"自己那半边\"，没人验\"另一半还接得上吗\"",
+    "cases": [
+      {
+        "id": "I08",
+        "form": "常量写了，migrate.ts 没调",
+        "symptom": "写了但没人调用"
+      },
+      {
+        "id": "I11",
+        "form": "服务写了，DI 槽没人填",
+        "symptom": "写了但没人调用"
+      },
+      {
+        "id": "I12",
+        "form": "写路径换新表，读路径读旧表",
+        "symptom": "换了一半"
+      },
+      {
+        "id": "I02-审计",
+        "form": "orgId 走 payload 不走顶层",
+        "symptom": "走错通道，等价于没进列"
+      },
+      {
+        "id": "I05",
+        "form": "schema.ts 常量没同步 002",
+        "symptom": "写了但运行时不生效（已被提前抓住）"
+      },
+      {
+        "id": "I10-风险",
+        "form": "谓词加了，唯一约束没改",
+        "symptom": "改了查询没改约束 → 从\"读到别人的\"变\"谁也写不进\""
+      },
+      {
+        "id": "DEFER-22",
+        "form": "I12 切读，旧 PUT config 仍写 JSONB",
+        "symptom": "双写，变更丢失"
+      }
+    ],
+    "rule_for_next_batch": "凡新增列 / 新增服务 / 新增读路径，判据必须包含两条**反向断言**：\n1. **调用方存在**——新东西有谁在用（grep 出至少一处调用点，或断言 provider 非 undefined）\n2. **旧路径已停**——旧通道不再被走（grep 无残留读/写，或旧接口已改指向）",
+    "source": "批负责人 b35-batch-owner-2 2026-12-12 提出；项目负责人采纳并写入台账"
   }
 }
