@@ -23,6 +23,7 @@ import {
 } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
+import { AuditService } from '../audit/audit.service.js';
 import {
   createMountRuntime,
   MOUNT_RUNTIME,
@@ -171,7 +172,17 @@ export class MountBootstrap implements OnModuleInit {
   // 那份 identity 仓储（与 I24 facade 端口同一份 `agentRepository.getAgent()`），不自建池。
   controllers: [InternalPresetController, InternalAgentController],
   providers: [
-    { provide: MOUNT_RUNTIME, useFactory: (): MountRuntime => createMountRuntime() },
+    {
+      provide: MOUNT_RUNTIME,
+      // B35-I14 · 成员审计端口注入 DI 里**既有**的 `AuditService`（`AuditModule` 是 @Global 且 exports 了它，
+      // 故不需要 `imports: [AuditModule]`）。严禁在这里 `new AuditService(...)`：那等于伪造审计，
+      // 且内存模式的 AuditService 不能用于生产。
+      inject: [AuditService],
+      // `OrgMembersAuditPort` 是函数签名（members.service.ts:211），这里把既有实例的 `record` 绑上去；
+      // 直接传实例会在 `this.audit(event)` 处抛 TypeError 并被 writeAudit 的 try/catch 静默吞掉。
+      useFactory: (audit: AuditService): MountRuntime =>
+        createMountRuntime(process.env, { audit: (input) => audit.record(input) }),
+    },
     // B30-I24：门面 agentId → presetId 解析端口，复用 MOUNT_RUNTIME 那份 identity 仓储；
     // 休眠（无 PG）时提供 `undefined`，门面按无预设降级。
     {
