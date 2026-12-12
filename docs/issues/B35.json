@@ -6,7 +6,7 @@
   "base_branch": "main",
   "pr_target": "batch/35",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 10,
+  "total_issues": 11,
   "gates": {
     "G0": {
       "date": "2026-12-12",
@@ -33,6 +33,9 @@
       "B35-I03",
       "B35-I08",
       "B35-I09"
+    ],
+    "2": [
+      "B35-I10"
     ]
   },
   "critical_path": [
@@ -404,7 +407,7 @@
       "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- org_membership",
       "evidence_tier": "B",
       "on_fail": "schema.ts 与 SQL 分叉即退回（本项目禁止两条来源）",
-      "status": "pending",
+      "status": "merged",
       "status_note": "由原 I01 拆出（评审 P1-1/P0-2）：跨 session/ 域，与原 I01 的 org/ 域分开",
       "input_baseline": [
         "packages/platform-core/src/session/migrations/002_org_membership.up.sql:1-10（现有表定义，含\"与 schema.ts 的 ORG_MEMBERSHIP_DDL 同步修改\"提示）",
@@ -427,7 +430,7 @@
     {
       "id": "B35-I08",
       "github_issue": 377,
-      "title": "四库三表 org_id 补齐 + 跨租户拒绝",
+      "title": "四库三表 org_id 迁移层（只落 schema，不接读写）",
       "wave": 1,
       "depends_on": [
         "B35-I01"
@@ -437,27 +440,29 @@
         "packages/platform-core/src/fourlib/migrations/003_fourlib_org_id.up.sql",
         "packages/platform-core/src/fourlib/migrations/003_fourlib_org_id.down.sql",
         "packages/platform-core/src/fourlib/*.test.ts",
-        "packages/platform-core/src/fourlib/migrations/schema.ts"
+        "packages/platform-core/src/fourlib/migrations/schema.ts",
+        "packages/platform-core/src/fourlib/fourlib.org-id.test.ts"
       ],
       "criteria": [
-        "fourlib_resources / fourlib_assistant_ownership / fourlib_project_ownership 三表增加 org_id TEXT 列",
-        "新写入记录必带 org_id",
-        "跨租户读取用例：A 组织读 B 组织四库资源 → 403/空（fail-closed）",
+        "fourlib_resources / fourlib_assistant_ownership / fourlib_project_ownership 三表增加 org_id TEXT 列（可空）",
+        "org_id 加索引（org_id + 原唯一键组合）",
+        "fourlib/migrations/schema.ts 的 DDL 三表均含 org_id，且列类型与可空性与 003 的 ALTER 一致（不要求全文逐字）",
         "历史数据 org_id 留空不回填（不编造归属）",
         "迁移可回滚",
-        "fourlib/migrations/schema.ts 的 DDL 与 003 迁移逐字一致（否则两条来源分叉）"
+        "**删除 `fourlib.org-id.test.ts` 里自定义的 `tenantRead()` 假证据**——它验证的是测试自己写的 filter，不是生产查询；这种\"本地模拟当集成证据\"比没测试更危险",
+        "**明确：本条不验\"跨租户 fail-closed\"**——生产读写路径未接 org_id，该判据归 I10"
       ],
       "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- fourlib",
       "evidence_tier": "B",
       "on_fail": "跨租户读到他人资源即退回",
-      "status": "pending",
-      "status_note": "【项目负责人 2026-12-12 扩白名单】预修：fourlib 有 schema.ts 镜像，不补则重蹈 I05 的坑",
+      "status": "returned",
+      "status_note": "【项目负责人 2026-12-12 裁定拆条】原判据 2/3（新写入必带 org_id / 跨租户 fail-closed）必须在生产路径实现，但需改 provider.ts 接口 + pg-provider 5 处 SQL + memory 实现，超 5 文件粒度。故本条收窄为迁移层；读写接线拆为 I10。真机核实：fourlib 已有 Scope(user/assistant/project/platform) 隔离体系但 ScopeContext 无 orgId，故\"隔离缺租户维度\"而非\"无隔离\"。",
       "input_baseline": [
         "packages/platform-core/src/fourlib/migrations/001_fourlib_resources.up.sql（无 org_id）",
         "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（三表只有 owner_user_id）",
         "R1-01：所有资源带 org_id，跨租户默认拒绝"
       ],
-      "whitelist_type": "[file] × 4 + [glob] fourlib/*.test.ts",
+      "whitelist_type": "[file] × 4",
       "forbid": [
         "fourlib/migrations/001/002（既有迁移不改，新增 003）",
         "org/*、audit/*、session/*",
@@ -469,7 +474,7 @@
       ],
       "rollback": "删除 003 迁移",
       "estimate": "0.4 人日 / 4 文件",
-      "goal": "四库三表 org_id 补齐 + 跨租户拒绝"
+      "goal": "四库三表具备 org_id 列与索引，为后续读写接线提供 schema 基础"
     },
     {
       "id": "B35-I09",
@@ -513,6 +518,57 @@
       "on_fail": "org_config 出现无对应 org_node 的孤儿行即退回",
       "status": "pending",
       "status_note": "【项目负责人 2026-12-12 定案】保留 008_org_config_fk（不改 010）。理由：008 紧跟 007 org_node，依赖方向正确；I03 已按 010 派单"
+    },
+    {
+      "id": "B35-I10",
+      "title": "四库读写路径接入 org_id（INSERT 落值 + SELECT 谓词）",
+      "wave": 2,
+      "depends_on": [
+        "B35-I08"
+      ],
+      "owner": "dev-agent-20",
+      "files": [
+        "packages/platform-core/src/fourlib/provider.ts",
+        "packages/platform-core/src/fourlib/pg-provider.ts",
+        "packages/platform-core/src/fourlib/pg-ownership.ts",
+        "packages/platform-core/src/fourlib/memory-provider.ts",
+        "packages/platform-core/src/fourlib/fourlib.types.ts",
+        "packages/platform-core/src/fourlib/scope-context.ts"
+      ],
+      "whitelist_type": "[dir] fourlib/（范围锁死为下列 6 文件）",
+      "forbid": [
+        "fourlib/migrations/*（归 I08）",
+        "org/*、audit/*、session/*",
+        "gateway/*"
+      ],
+      "goal": "四库的资源与归属读写在生产查询上按 org_id 隔离，A 组织读不到 B 组织数据",
+      "input_baseline": [
+        "fourlib/provider.ts（FourLibProvider 接口：upsert/list/get/delete/listAll）",
+        "fourlib/pg-provider.ts:51,61,91,107,123,133（UPDATE/INSERT/3×SELECT/DELETE，均无 org_id）",
+        "fourlib/pg-ownership.ts:22,31（两个 INSERT 无 org_id）",
+        "fourlib/scope-context.ts（contextLayers 按 user→assistant→project→platform 展开，无 org 维）",
+        "fourlib/fourlib.types.ts（ScopeContext / ResourceInput / ResourceSelector）"
+      ],
+      "criteria": [
+        "ScopeContext 增加 orgId（必填或显式缺失时 fail-closed）",
+        "ResourceInput 带 orgId，INSERT 写入该列",
+        "所有 SELECT 加 org_id 谓词（含 list/get/listAll）",
+        "跨租户用例走**真实 provider**：A 组织写入 → B 组织查询返回空/403",
+        "memory-provider 与 pg-provider 行为对齐（双实现一致）",
+        "既有四库用例（merge/params/render/validation/isolation）不回归"
+      ],
+      "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- fourlib",
+      "expected_output": "跨租户用例在真实 provider 上 fail-closed；既有四库用例全绿",
+      "evidence_tier": "B",
+      "autonomy": [
+        "orgId 缺失时可选择 fail-closed 抛错或落 NULL 但查询侧必须过滤——二选一并写清理由",
+        "索引命名可自定"
+      ],
+      "rollback": "还原 6 文件（git checkout）；I08 的迁移列保留（不影响旧代码）",
+      "estimate": "0.5 人日 / [dir] 1 个",
+      "on_fail": "跨租户用例用测试内自定义 filter 冒充生产查询即退回",
+      "status": "pending",
+      "status_note": "【项目负责人 2026-12-12 拆出】I08 只落 schema，本条接读写。未完成前 R1-01「跨租户默认拒绝」在生产路径**不成立**"
     }
   ],
   "ownership_matrix": {
@@ -647,6 +703,12 @@
       "title": "audit 002 迁移真 PG 冒烟",
       "to": "后续 issue",
       "reason": "本机无 PG，CI 无 PG，仅 DDL 幂等+单测取证"
+    },
+    {
+      "id": "B35-DEFER-14",
+      "title": "I08 与 I10 之间窗口期：跨租户隔离在生产路径不成立",
+      "to": "I10 完成后消除",
+      "reason": "I08 只加列不加读写谓词，org_id 恒 NULL 且查询不过滤；这是拆分带来的已知窗口，必须在批末说明中标注"
     }
   ],
   "self_check": {
