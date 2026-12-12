@@ -1,12 +1,12 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T20:10:00+08:00",
+  "updated_at": "2026-12-12T20:35:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 12,
+  "total_issues": 13,
   "gates": {
     "G0": {
       "date": "2026-12-12",
@@ -40,7 +40,8 @@
       "B35-I09"
     ],
     "2": [
-      "B35-I10"
+      "B35-I10",
+      "B35-I12"
     ],
     "3": [
       "B35-I11"
@@ -272,8 +273,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- audit",
       "evidence_tier": "B",
       "on_fail": "历史审计被伪造 org_id 即退回；测试未断言 org_id 绑定即退回；出现 payload 猜测逻辑即退回",
-      "status": "returned",
-      "status_note": "第二次打回后已补 fail-loud（42703 清零）+ 显式 orgId + 6 文件白名单；仍差判据 7（audit.service.test.ts 内 DDL⇄SQL 防漂移断言，实测 0 处 DDL/readFileSync）",
+      "status": "merged",
+      "status_note": "2026-12-12 批负责人批准：判据 1–8 全过（判据 8 防漂移断言跳过注释行，变异核对三种全红），CI run 48972192106 5/5 全绿；squash 合入 batch/35 → 8a8fbb4d，issue #373 手动关闭",
       "input_baseline": [
         "packages/platform-core/src/audit/migrations/001_audit_events.sql（现有字段：actor/scope/action/resource/request/session/status/latency/payload）",
         "packages/platform-core/src/audit/audit.service.ts（写入点）",
@@ -296,7 +297,9 @@
       "rollback": "删除 002 迁移；audit.service.ts 还原",
       "estimate": "0.5 人日 / [dir] 1 个",
       "goal": "审计表 org_id 补齐",
-      "github_pr": 378
+      "github_pr": 378,
+      "pr": 378,
+      "merged_sha": "8a8fbb4d63afcf99fcffcd9aa234e71bccefc054"
     },
     {
       "id": "B35-I06",
@@ -451,7 +454,8 @@
         "packages/platform-core/src/fourlib/migrations/003_fourlib_org_id.down.sql",
         "packages/platform-core/src/fourlib/*.test.ts",
         "packages/platform-core/src/fourlib/migrations/schema.ts",
-        "packages/platform-core/src/fourlib/fourlib.org-id.test.ts"
+        "packages/platform-core/src/fourlib/fourlib.org-id.test.ts",
+        "packages/platform-core/src/fourlib/migrate.ts"
       ],
       "criteria": [
         "fourlib_resources / fourlib_assistant_ownership / fourlib_project_ownership 三表增加 org_id TEXT 列（可空）",
@@ -465,8 +469,8 @@
       "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- fourlib",
       "evidence_tier": "B",
       "on_fail": "跨租户读到他人资源即退回",
-      "status": "returned",
-      "status_note": "【2026-12-12 项目负责人代批打回】两个致命问题：① 新建独立常量 FOURLIB_ORG_ID_DDL 但 fourlib/migrate.ts 只 query 旧两常量 → 新部署不建 org_id 列，迁移层失效；② tenantRead() 仍是测试内自定义 filter，非生产查询（pg-provider 5 处 SQL 无 WHERE org_id），跨租户验证为假证据。修法：A 把 org_id 合并进现有 DDL 常量（倾向）/ B 扩白名单到 migrate.ts",
+      "status": "merged",
+      "status_note": "2026-12-12 批负责人批准（补正 f77eccd9）：migrate.ts 接线选修法 B（项目负责人批准扩白名单 +1）、tenantRead() 假证据整块删除；CI f77eccd9 5/5 全绿；squash 合入 batch/35 → 49892f70，issue #377 关闭",
       "input_baseline": [
         "packages/platform-core/src/fourlib/migrations/001_fourlib_resources.up.sql（无 org_id）",
         "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（三表只有 owner_user_id）",
@@ -485,7 +489,9 @@
       "rollback": "删除 003 迁移",
       "estimate": "0.4 人日 / 4 文件",
       "goal": "四库三表具备 org_id 列与索引，为后续读写接线提供 schema 基础",
-      "github_pr": 384
+      "github_pr": 384,
+      "pr": 384,
+      "merged_sha": "49892f70af26fb3c6c61474c2e7acdca4debb15d"
     },
     {
       "id": "B35-I09",
@@ -580,8 +586,8 @@
       "rollback": "还原 6 文件（git checkout）；I08 的迁移列保留（不影响旧代码）",
       "estimate": "0.5 人日 / [dir] 1 个",
       "on_fail": "跨租户用例用测试内自定义 filter 冒充生产查询即退回",
-      "status": "blocked",
-      "status_note": "issue 已开为 #386（2026-12-12，批负责人）；前置 B35-I08 打回待补提交，故不派单",
+      "status": "dispatched",
+      "status_note": "2026-12-12 派单：base batch/35@49892f70。已提示唯一约束风险（uq_fourlib_resource / uq_fourlib_resource_platform 均不含 org_id，跨租户同 key 会 23505）；若必须改索引，须回来申请扩白名单（004 迁移 + schema.ts）",
       "github_issue": 386
     },
     {
@@ -626,7 +632,54 @@
       "estimate": "0.3 人日 / 1 文件",
       "on_fail": "dormant 态被破坏（无 PG 也建服务）即退回",
       "status": "blocked",
-      "status_note": "【项目负责人 2026-12-12 拆出】I02/I03 只交实现，本条统一接线。批负责人核实：两槽位全仓无填充点"
+      "status_note": "【项目负责人 2026-12-12 拆出】I02/I03 只交实现，本条统一接线。批负责人核实：两槽位全仓无填充点",
+      "github_issue": 387
+    },
+    {
+      "id": "B35-I12",
+      "title": "exchange 成员读取切到 org_membership（消除双读分叉）",
+      "wave": 2,
+      "depends_on": [
+        "B35-I02"
+      ],
+      "owner": "dev-agent-22",
+      "files": [
+        "packages/platform-core/src/identity/auth.controller.ts",
+        "packages/platform-core/src/identity/auth.controller.test.ts"
+      ],
+      "whitelist_type": "[file] × 2",
+      "forbid": [
+        "identity/token.service.ts（I04 已合入）",
+        "identity/portal-auth.adapter.ts",
+        "session/*、org/*、audit/*、fourlib/*"
+      ],
+      "goal": "登录交换令牌时按 org_membership 判定组织与角色，新邀请的成员能立刻登录，不再读 org_config.members",
+      "input_baseline": [
+        "identity/auth.controller.ts:85（OrgMembersLookup 接口返回 hits[].members）",
+        "identity/auth.controller.ts:239（exchange 里取 hits）",
+        "identity/auth.controller.ts:309-317（role 从 hit.members 里 find uid）",
+        "session/migrations/002_org_membership.up.sql（新真相源：org_id/user_id/role，PK 复合）",
+        "设计 P-01：org_membership 是唯一运行时成员真相源"
+      ],
+      "criteria": [
+        "exchange 的组织/角色判定改读 org_membership（不再读 org_config.members）",
+        "新邀请的成员（只存在于 org_membership）能通过 exchange 拿到 org 与 role",
+        "409 ORG_AMBIGUOUS / 403 ORG_MISMATCH 三口径不变（零命中、多命中、org 不符）",
+        "role 映射不变（门户 admin→owner，其余→member）",
+        "既有 auth.controller.test.ts 用例不回归；新增\"仅 org_membership 有此人\"用例"
+      ],
+      "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- auth.controller",
+      "expected_output": "新成员可从 org_membership 判定通过；三口径与 role 映射不回归",
+      "evidence_tier": "B",
+      "autonomy": [
+        "OrgMembersLookup 接口形态可调整（改签名或新增方法），但要保持 auth.controller 可单测",
+        "是否保留 org_config.members 读取作为回退：**不许**，会留双读分叉"
+      ],
+      "rollback": "还原 auth.controller.ts（git checkout）",
+      "estimate": "0.4 人日 / 2 文件",
+      "on_fail": "出现\"先读新表失败再读旧表\"的回退逻辑即退回（双读分叉）",
+      "status": "pending",
+      "status_note": "【项目负责人 2026-12-12 拆出】I02 交付时自报遗留核实成立：auth.controller.ts:85/239/317 仍读 org_config.members，新邀请成员无法登录（403）。这是\"迁数据未切读路径\"，与本批 I08/I11 同类"
     }
   ],
   "ownership_matrix": {
@@ -793,10 +846,16 @@
       "reason": "I08 打回：迁移层已交付，INSERT 无 org_id、SELECT 无 org_id 谓词；测试里的 tenantRead 是本地模拟函数，不构成集成证据"
     },
     {
-      "id": "B35-DEFER-15",
+      "id": "B35-DEFER-19",
       "title": "I02/I03 交付后至 I11 完成前，org 成员/项目 DI 恒 undefined",
       "to": "I11 完成后消除",
       "reason": "死槽位导致服务类存在但注入不到；I02/I03 的单测直接 new 实例，不经 DI，故测试绿但运行时不可用"
+    },
+    {
+      "id": "B35-DEFER-20",
+      "title": "I02 合入至 I12 完成前：双读分叉窗口",
+      "to": "I12 完成后消除",
+      "reason": "成员写 org_membership、exchange 读 org_config.members；新邀请成员登录会 403 ORG_MISMATCH"
     }
   ],
   "self_check": {
@@ -868,9 +927,33 @@
       "who": "B35 批负责人",
       "change": "开 B35-I10 GitHub issue #386；I03(#371) 正文补判据 5（迁移命名 010）",
       "reason": "I10 依赖 I08 合入后派单；371 原正文漏「010_project 不得用 008」，与本批 008=I09 定案冲突，易致迁移号撞车"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I05 批准并合入 batch/35（PR #378 → 8a8fbb4d），issue #373 关闭",
+      "reason": "8 条判据逐条核过 diff + 独立核验 CI run 48972192106/check-runs；白名单 6 文件零外溢"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "开 B35-I11 GitHub issue #387（org 模块 DI 接线，wave 3，status blocked）；改写 #370/#371 上的装配说明，撤销\"自建 provider 工厂填槽\"的旧建议",
+      "reason": "A 方案不成立：useFactory 本身在 org.module.ts:210-218 内，填槽必须改该文件；项目负责人已裁定 I02/I03 只交实现+单测（直接 new），DI 归 I11"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "doc_debt 去重：DI 死槽位那条由重复的 B35-DEFER-15 改为 B35-DEFER-19",
+      "reason": "台账里两个 DEFER-15 id 撞号（session 迁移顺序 / org 模块 DI），按项目负责人此前\"合并去重重编号\"口径处理"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I08 批准并合入 batch/35（PR #384 → 49892f70）；白名单补登 fourlib/migrate.ts（修法 B）；I10 派单",
+      "reason": "补正实读了 003/schema.ts/migrate.ts 源码：003 只 ALTER+CREATE INDEX 不建表，migrate 顺序 001→002→003 成立；假证据 tenantRead 0 残留"
     }
   ],
   "w0_progress": {
-    "note": "I01/I04/I06/I07/I01b/I09 已合入 batch/35（head 0736b8b4）；I05(#373,#378 draft)/I08(#377,#384 draft) 打回待补提交；I10 已开 #386 待 I08"
+    "note": "W0 全清（I01/I04/I05/I06/I07）；W1 已合 I01b/I08/I09；在跑 I02(#370)/I03(#371)；I10(#386) 已派单；I11(#387) 待 I02+I03"
   }
 }
