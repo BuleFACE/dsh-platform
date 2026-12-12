@@ -24,8 +24,8 @@
     },
     "G3": {
       "date": "2026-12-12",
-      "result": "partial",
-      "note": "I01/I02 完成入仓；I08 暂停待拍板（发现无 agentd）"
+      "result": "passed",
+      "note": "四条 issue 全部完成入仓（I01/I02/I08/H1）；I02 曾 blocked 于 ACR 凭据，凭据到位后补完"
     },
     "G4": {
       "date": "2026-12-12",
@@ -149,7 +149,7 @@
       "status_note": "A 级真机完成：platform-core/engine-bridge/agentd=v59，NATS 三资源补齐，冒烟全通（建会话201→turn流→close204）。dsh-runtime 跳过（PVC 闭包已 0.2.3-alpha.3，换镜像被幂等跳过）；portal 跳过（ACR v6 无 arm64）。真机发现两缺陷：思维链外泄、portal 启动竞态",
       "owner": "batch-head",
       "receipts": [
-        "_ops/B34-I08-回执.md"
+        "docs/reviews/B34-I08-回执.md"
       ]
     },
     {
@@ -286,5 +286,10 @@
   "next_batch": {
     "id": "B35",
     "scope": "身份链 R1（org/membership → agent_identity → OBO → 签名密钥），总闸门；另立 G0 立项，未拆解"
-  }
+  },
+  "status": "sealed",
+  "sealed_at": "2026-12-12",
+  "merge_sha": "74baecf888f3",
+  "tag": "batch-34",
+  "tag_object": "2fdaa51c0380"
 }
