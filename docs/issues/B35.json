@@ -1,12 +1,12 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T21:25:00+08:00",
+  "updated_at": "2026-12-12T21:45:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 14,
+  "total_issues": 15,
   "gates": {
     "G0": {
       "date": "2026-12-12",
@@ -46,6 +46,9 @@
     "3": [
       "B35-I11",
       "B35-I13"
+    ],
+    "4": [
+      "B35-I14"
     ]
   },
   "critical_path": [
@@ -617,7 +620,7 @@
         "packages/platform-core/src/org/org.module.ts",
         "packages/platform-core/src/org/org-node.repository.test.ts"
       ],
-      "whitelist_type": "[file] × 2",
+      "whitelist_type": "[file] × 2（org.module.ts + org-node.repository.test.ts，后者为满足判据 3 必要扩充）",
       "forbid": [
         "org/members.*（I02 地盘）",
         "org/project.*（I03 地盘）",
@@ -646,9 +649,11 @@
       "rollback": "还原 org.module.ts（git checkout）",
       "estimate": "0.3 人日 / 1 文件",
       "on_fail": "dormant 态被破坏（无 PG 也建服务）即退回",
-      "status": "dispatched",
-      "status_note": "【项目负责人 2026-12-12 拆出】I02/I03 只交实现，本条统一接线。批负责人核实：两槽位全仓无填充点 ｜ 2026-12-12 I02（c8e5d0f5）+ I03（7d70eb59）均已合入，前置解除，可派单。槽位形状：orgMembersService = createOrgMembersService({pool,audit})；projectRepository = createProjectAccess(pool) 返回的 {repository, guard} 二元组 【项目负责人 2026-12-12 批准扩白名单至 2 文件】实读确认 org-node.repository.test.ts:348-359 有一条把死槽位写成契约的用例（标题即\"默认未接线（undefined）\"），填实后必红；须改写为\"激活态非 undefined + dormant 态仍 undefined\"两条。",
-      "github_issue": 387
+      "status": "merged",
+      "status_note": "2026-12-12 批负责人批准：2 文件（白名单扩 +1 测试，issue §4 与 §7 判据 3 互斥）、CI 80405be0 5/5；激活态真建实例（dormant 早退后）、projectRepository→projectAccess、PROJECT_REPOSITORY 只吐仓储、更正 I01 错注释。遗留：audit 端口未注入 → 成员操作不写审计（I14）",
+      "github_issue": 387,
+      "pr": 394,
+      "merged_sha": "e63f8697de554bd51c21e6e90fb7c2dba1fd3cf7"
     },
     {
       "id": "B35-I12",
@@ -696,9 +701,11 @@
       "rollback": "还原 auth.controller.ts（git checkout）",
       "estimate": "0.6 人日 / 5 文件",
       "on_fail": "出现\"先读新表失败再读旧表\"的回退逻辑即退回（双读分叉）",
-      "status": "dispatched",
-      "status_note": "issue 已开为 #389（批负责人）；前置 B35-I02 未合入，暂不派单 ｜ issue #389 正文含「已知功能限制」：旧 PUT /v1/orgs/:orgId/config 仍写 org_config.members，I12 切读后旧 PUT 改的成员不影响 exchange 判定（DEFER-22） ｜ 2026-12-12 I02 已合入（c8e5d0f5），前置解除，可派单 ｜ 2026-12-12 项目负责人批准扩白名单至 5 文件：① OrgMembersService 无 uid→orgs 反查（list/resolveAccess 均以 orgId 入参，全仓无 WHERE user_id=$1 单条件）② identity.module.ts:238 注入旧 OrgConfigRepository，不改则 typecheck 红或运行时读旧表",
-      "github_issue": 389
+      "status": "merged",
+      "status_note": "issue 已开为 #389（批负责人）；前置 B35-I02 未合入，暂不派单 ｜ issue #389 正文含「已知功能限制」：旧 PUT /v1/orgs/:orgId/config 仍写 org_config.members，I12 切读后旧 PUT 改的成员不影响 exchange 判定（DEFER-22） ｜ 2026-12-12 I02 已合入（c8e5d0f5），前置解除，可派单 ｜ 2026-12-12 项目负责人批准扩白名单至 5 文件：① OrgMembersService 无 uid→orgs 反查（list/resolveAccess 均以 orgId 入参，全仓无 WHERE user_id=$1 单条件）② identity.module.ts:238 注入旧 OrgConfigRepository，不改则 typecheck 红或运行时读旧表 ｜ 2026-12-12 批负责人批准：5 文件、CI a2205071 5/5；listByUid SQL 唯一出处在 org/，identity 侧 0 条 SQL；失败 503 无回退；FakePool 新派发分支在 ORDER BY 之前且 throw 未放松。遗留：双实例 DEFER-26、双写 DEFER-22",
+      "github_issue": 389,
+      "pr": 392,
+      "merged_sha": "6ec6255a3100958f6b9fb60b8b6b45254b8093ac"
     },
     {
       "id": "B35-I13",
@@ -750,6 +757,37 @@
       "status": "blocked",
       "status_note": "【项目负责人 2026-12-12 扩充】原判据只做装配；批负责人指出真性能债：索引建在 `COALESCE(org_id,'')`，谓词写 `IS NOT DISTINCT FROM` → PG 不走索引，003/004 索引全白建。故本条一并改谓词。**认 I10 的 004 表达式索引方案**（覆盖 org_id NULL 与 scope_id NULL 两处，优于我原裁的 legacy 部分索引）。 ｜ 004 已核实覆盖 org_id NULL 与 scope_id NULL 两处；003 的 idx_fourlib_resources_org 仍在（004 只删 uq_fourlib_resource 约束与 uq_fourlib_resource_platform 索引）",
       "github_issue": 393
+    },
+    {
+      "id": "B35-I14",
+      "github_issue": 397,
+      "title": "org 成员操作接入审计端口（AuditModule）",
+      "wave": 4,
+      "depends_on": [
+        "B35-I02",
+        "B35-I11"
+      ],
+      "owner": "待派",
+      "files": [
+        "packages/platform-core/src/org/org.module.ts"
+      ],
+      "whitelist_type": "[file] × 1（预期）",
+      "forbid": [
+        "org/members.*（I02 地盘）",
+        "audit/*"
+      ],
+      "goal": "成员 invite/changeRole/remove 在生产路径上写入审计事件（含顶层 orgId）",
+      "criteria": [
+        "org.module 装配时把 AuditService.record 作为 audit 端口注入 createOrgMembersService",
+        "不伪造第二份 AuditService/池（必须用既有 AuditModule 提供的实例）",
+        "用例断言注入后成员操作产生审计事件且顶层 orgId 为目标组织"
+      ],
+      "verify_cmd": "pnpm --filter @dsh/platform-core test -- members",
+      "evidence_tier": "B",
+      "on_fail": "在 org.module 里 new 一个 AuditService 充当审计即退回",
+      "estimate": "0.3 人日 / 1 文件",
+      "status": "dispatched",
+      "status_note": "【批负责人 2026-12-12 从 I11 遗留拆出】I11 装配未传 audit（理由成立：audit 自带池与 PLATFORM_CONFIG，自造一份等于伪造审计），故 I02 判据 4「角色变更写审计」目前只在测试成立，生产不写 ｜ 2026-12-12 项目负责人定为硬门：I11 已合入（e63f8697）但未注入 audit，本条必须做（用既有 AuditService 注入，不得 new 第二份）"
     }
   ],
   "ownership_matrix": {
@@ -956,6 +994,12 @@
       "title": "I13 之前：四库查询谓词走不了索引（IS NOT DISTINCT FROM 不进 btree）",
       "to": "I13 修复",
       "reason": "索引在 COALESCE(org_id,'')、谓词是 IS NOT DISTINCT FROM $1，两者不匹配 → 全表扫描"
+    },
+    {
+      "id": "B35-DEFER-26",
+      "title": "OrgMembersService 将有两个实例（identity.module 与 org.module 各 new 一个）",
+      "to": "后续批次收敛为单一实例",
+      "reason": "I12 在 identity.module.ts 里 createOrgMembersService({pool}) 供 exchange 只读用；I11 在 org.module.ts 里 createOrgMembersService({pool,audit}) 供成员写用。前者无 audit（只读不写，正确），后者有。行为不冲突但同一定义两处实例化，未来易漂移"
     }
   ],
   "self_check": {
@@ -1129,10 +1173,22 @@
       "who": "项目负责人",
       "change": "裁 #395（I10 四索引返工）关闭，保留已合入的 COALESCE 方案；论证归档 #386",
       "reason": "COALESCE 一条表达式索引覆盖 org_id NULL × scope_id NULL 四种组合，与四条部分索引等价但索引数 1 vs 4；性能差距仅一层函数调用，由 I13 改谓词解决"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I11 批准并合入（PR #394 → e63f8697）；白名单扩 +1（org-node.repository.test.ts）；开 I14 承接审计端口遗留",
+      "reason": "判据 3 要求新增单测断言，与 §4 单文件白名单互斥；I11 未注入 audit 导致成员操作生产不写审计"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I12 批准并合入（PR #392 → 6ec6255a）；关闭 I10 返工 PR #395（项目负责人裁定保留 COALESCE 方案）；I14 转 dispatched（audit 注入硬门）",
+      "reason": "I12 三硬约束逐条核实；#395 属优化非纠错，批次收口不切换方案；audit 缺口由 I14 承接"
     }
   ],
   "w0_progress": {
-    "note": "已合 11 条：I01/I02/I03/I04/I05/I06/I07/I01b/I08/I09/I10（batch/35=e8b70829）；在跑 I12；待派 I11(#387)/I13(#393)"
+    "note": "已合 13 条（+I12 → 6ec6255a）；在跑/待补 I13(#393)、I14(#397)；I11 已合但 audit 未注入"
   },
   "lessons": {
     "title": "本批病灶：判据只验\"改的那半边\"",
@@ -1172,6 +1228,11 @@
         "id": "DEFER-22",
         "form": "I12 切读，旧 PUT config 仍写 JSONB",
         "symptom": "双写，变更丢失"
+      },
+      {
+        "id": "I13",
+        "form": "provider 支持了 orgId，但 gateway.module.ts 实例化时没传、merge/params 的 selector 也没有",
+        "symptom": "能力交付了、装配与调用方没接 → 线上全跑 NULL 组织空间，谁都读不到自己写的数据"
       },
       {
         "id": "I11-测试",
