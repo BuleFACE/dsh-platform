@@ -1,7 +1,7 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T21:45:00+08:00",
+  "updated_at": "2026-12-12T21:20:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
@@ -652,8 +652,8 @@
       "rollback": "还原 org.module.ts（git checkout）",
       "estimate": "0.3 人日 / 1 文件",
       "on_fail": "dormant 态被破坏（无 PG 也建服务）即退回",
-      "status": "merged_unreachable",
-      "status_note": "2026-12-12 批负责人批准：2 文件（白名单扩 +1 测试，issue §4 与 §7 判据 3 互斥）、CI 80405be0 5/5；激活态真建实例（dormant 早退后）、projectRepository→projectAccess、PROJECT_REPOSITORY 只吐仓储、更正 I01 错注释。遗留：audit 端口未注入 → 成员操作不写审计（I14） ｜ 2026-12-12 项目负责人核查 + 批负责人复核（app.module.ts:33-34 明确「刻意不 import OrgModule/IdentityModule」）：代码合入但运行时不可达 ｜ 2026-12-12 说明：I11 的 org.module 槽位填实在生产不生效（module 未挂载），真实装配在 mount（I14）；本条按\"已合入但落点无效\"记，能力由 I14 补足",
+      "status": "merged",
+      "status_note": "槽位填实（orgMembersService/projectAccess）已由 I14 消费生效；OrgModule 的 provider 装配（inject: [AuditService]）为死代码，能力由 I14 在 mount 侧取代。projectAccess 槽位仍无消费方（I03 → B36）。",
       "github_issue": 387,
       "pr": 394,
       "merged_sha": "e63f8697de554bd51c21e6e90fb7c2dba1fd3cf7"
@@ -1384,6 +1384,12 @@
       "who": "B35 批负责人",
       "change": "I15 批准并合入（PR #402 → c924c68d）；B35 代码侧收口",
       "reason": "CI 6cc0ea9 5/5；未配 gateway 时对话者身份确实注入，I06 非功能 bug；集成 CI 48976578217 success"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I11 状态回正 merged（原 merged_unreachable）；doc_debt 30 条口径与封板说明对齐",
+      "reason": "I14 合入后 mount 真执行 createOrgMembersService({pool,audit}) 并被消费装配 members 端点，I11 的代码路径确实在跑；死代码仅是 OrgModule 的 provider 装配。此前台账与封板说明\"3→1\"不一致"
     }
   ],
   "w0_progress": {
