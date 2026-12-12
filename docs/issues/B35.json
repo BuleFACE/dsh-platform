@@ -748,7 +748,7 @@
       "estimate": "0.5 人日 / 5 文件",
       "on_fail": "provider 仍不带 orgId 或 selector 仍缺 orgId 即退回",
       "status": "blocked",
-      "status_note": "【项目负责人 2026-12-12 扩充】原判据只做装配；批负责人指出真性能债：索引建在 `COALESCE(org_id,'')`，谓词写 `IS NOT DISTINCT FROM` → PG 不走索引，003/004 索引全白建。故本条一并改谓词。**认 I10 的 004 表达式索引方案**（覆盖 org_id NULL 与 scope_id NULL 两处，优于我原裁的 legacy 部分索引）。",
+      "status_note": "【项目负责人 2026-12-12 扩充】原判据只做装配；批负责人指出真性能债：索引建在 `COALESCE(org_id,'')`，谓词写 `IS NOT DISTINCT FROM` → PG 不走索引，003/004 索引全白建。故本条一并改谓词。**认 I10 的 004 表达式索引方案**（覆盖 org_id NULL 与 scope_id NULL 两处，优于我原裁的 legacy 部分索引）。 ｜ 004 已核实覆盖 org_id NULL 与 scope_id NULL 两处；003 的 idx_fourlib_resources_org 仍在（004 只删 uq_fourlib_resource 约束与 uq_fourlib_resource_platform 索引）",
       "github_issue": 393
     }
   ],
@@ -947,9 +947,9 @@
     },
     {
       "id": "B35-DEFER-24",
-      "title": "四库归属表主键仍全局（assistant_id/project_id 无 org_id）",
+      "title": "租户谓词 `org_id IS NOT DISTINCT FROM $1` 可能用不上任何 btree 索引（待真库 EXPLAIN 验证）",
       "to": "后续批次单独迁移",
-      "reason": "I10 遗留②：org_id 可空无法直接扩复合主键，已用 ON CONFLICT 谓词兜住跨租户覆盖，彻底解需重建 002 外键"
+      "reason": "PG 无 IS NOT DISTINCT FROM 的 btree 算子class，参数化时通常无法走索引；004 的 COALESCE 表达式唯一索引更要求表达式匹配。003 的 idx_fourlib_resources_org 存在（004 未删），但对上述谓词同样未必可用。**本机/CI 无 PG，未能 EXPLAIN 实测**——因此这是待验证风险，不是定论。修法：谓词改 `COALESCE(org_id,'') = COALESCE($1,'')` 与 004 表达式索引对齐，或对 NULL 分支单独处理"
     },
     {
       "id": "B35-DEFER-25",
@@ -1117,6 +1117,12 @@
       "who": "项目负责人",
       "change": "认 I10 的 004 表达式索引方案；I13 扩至 5 文件（加谓词修正）",
       "reason": "COALESCE 索引同时覆盖 org_id NULL 与 scope_id NULL；但 IS NOT DISTINCT FROM 不走 btree，须改谓词"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "DEFER-24 措辞降级为\"待 EXPLAIN 验证\"；记 004 与 003 索引分工的核实结果",
+      "reason": "无真库无法 EXPLAIN，不能把\"索引不可用\"当定论；但谓词/索引表达式不匹配这一方向性风险成立，仍须在 I13 验证"
     }
   ],
   "w0_progress": {
@@ -1165,9 +1171,14 @@
         "id": "I11-测试",
         "form": "I01 把\"预留位默认未接线（undefined）\"写成测试断言",
         "symptom": "把半成品状态固化成契约 → 任何后续接线都要先改测试"
+      },
+      {
+        "id": "I10-ownership",
+        "form": "INSERT ... ON CONFLICT DO UPDATE ... WHERE 组织不匹配 → 0 行不报错",
+        "symptom": "失败被吞成成功：调用方以为写入成功，实际什么都没发生"
       }
     ],
-    "rule_for_next_batch": "凡新增列 / 新增服务 / 新增读路径，判据必须包含两条**反向断言**：\n1. **调用方存在**——新东西有谁在用（grep 出至少一处调用点，或断言 provider 非 undefined）\n2. **旧路径已停**——旧通道不再被走（grep 无残留读/写，或旧接口已改指向）\n3. **中间态不许写成断言**——若某能力本期不接线，测试里不得断言其\"未接线\"；只断言\"存在性/形状/契约\"，把\"尚未接线\"留在 issue/doc_debt 里",
+    "rule_for_next_batch": "凡新增列 / 新增服务 / 新增读路径，判据必须包含两条**反向断言**：\n1. **调用方存在**——新东西有谁在用（grep 出至少一处调用点，或断言 provider 非 undefined）\n2. **旧路径已停**——旧通道不再被走（grep 无残留读/写，或旧接口已改指向）\n3. **中间态不许写成断言**——若某能力本期不接线，测试里不得断言其\"未接线\"；只断言\"存在性/形状/契约\"，把\"尚未接线\"留在 issue/doc_debt 里\n4. **写操作必须验返回值**——`ON CONFLICT DO UPDATE` 带 `WHERE` 时，条件不匹配会返回 0 行且不报错；`RETURNING` 为空必须显式失败，不得静默成功",
     "source": "批负责人 b35-batch-owner-2 2026-12-12 提出；项目负责人采纳并写入台账"
   }
 }
