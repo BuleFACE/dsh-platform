@@ -6,7 +6,7 @@
   "base_branch": "main",
   "pr_target": "batch/35",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 11,
+  "total_issues": 12,
   "gates": {
     "G0": {
       "date": "2026-12-12",
@@ -41,6 +41,9 @@
     ],
     "2": [
       "B35-I10"
+    ],
+    "3": [
+      "B35-I11"
     ]
   },
   "critical_path": [
@@ -124,13 +127,13 @@
         "即时收敛机制：删除 org_membership 行 + 鉴权每次查表（不缓存），移除后下一请求即 fail-closed；不新增 status/revoked_at 列",
         "角色变更写审计（actor/org/action/resource）",
         "跨组织操作默认拒绝（orgId 不符 → 403）",
-        "不改 org.module.ts（由 I01 预留注入位）"
+        "**DI 接线不在本条**：测试直接 `new MembersService(pool)` 实例化，不经 Nest DI（接线归 I11）"
       ],
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- members",
       "evidence_tier": "B",
       "on_fail": "fail-open（移除后仍可访问）即退回",
       "status": "blocked",
-      "status_note": "子智能体因 429 配额中断，分支未创建（404），零产出",
+      "status_note": "【项目负责人 2026-12-12 裁定】org.module.ts:212 的 `ORG_MEMBERS_SERVICE` 是死槽位——`createOrgRuntime`(:150-170) 返回对象无该字段，useFactory 恒 undefined。I01 注释称\"I02 在自己工厂填槽\"但工厂在 module 内，I02 无权改。故本条只交实现+单测（直接 new，不经 DI），DI 接线归 I11。",
       "input_baseline": [
         "packages/platform-core/src/org/org-config.repository.ts（members 存储参考）",
         "packages/platform-core/src/org/org-config.controller.ts（controller 范式参考）",
@@ -172,14 +175,14 @@
         "project 表：project_id PK、org_id FK→org_node、name、status",
         "project_member 表：project_id + user_id 复合 PK、role",
         "项目级 RBAC：非成员访问项目资源 → 403",
-        "不改 org.module.ts",
-        "迁移文件必须命名 010_project.*（不得用 008，008 已归 I09）"
+        "迁移文件必须命名 010_project.*（不得用 008，008 已归 I09）",
+        "**DI 接线不在本条**：测试直接 `new ProjectRepository(pool)` 实例化，不经 Nest DI（接线归 I11）"
       ],
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- project",
       "evidence_tier": "B",
       "on_fail": "跨项目越权用例失败即退回",
       "status": "blocked",
-      "status_note": "子智能体因 429 配额中断，分支未创建（404），零产出",
+      "status_note": "【项目负责人 2026-12-12 裁定】同 I02：`PROJECT_REPOSITORY` 是死槽位，本条只交实现+单测，DI 归 I11",
       "input_baseline": [
         "packages/platform-core/src/org/migrations/003_task.sql（含 org_id 的表范式参考）",
         "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（已有 project ownership 雏形，可参考命名）",
@@ -577,8 +580,53 @@
       "rollback": "还原 6 文件（git checkout）；I08 的迁移列保留（不影响旧代码）",
       "estimate": "0.5 人日 / [dir] 1 个",
       "on_fail": "跨租户用例用测试内自定义 filter 冒充生产查询即退回",
-      "status": "pending",
-      "status_note": "【项目负责人 2026-12-12 拆出】I08 只落 schema，本条接读写。未完成前 R1-01「跨租户默认拒绝」在生产路径**不成立**"
+      "status": "blocked",
+      "status_note": "issue 已开为 #386（2026-12-12，批负责人）；前置 B35-I08 打回待补提交，故不派单",
+      "github_issue": 386
+    },
+    {
+      "id": "B35-I11",
+      "title": "org 模块 DI 接线：填实 orgMembersService / projectRepository 槽位",
+      "wave": 3,
+      "depends_on": [
+        "B35-I02",
+        "B35-I03"
+      ],
+      "owner": "dev-agent-21",
+      "files": [
+        "packages/platform-core/src/org/org.module.ts"
+      ],
+      "whitelist_type": "[file] × 1",
+      "forbid": [
+        "org/members.*（I02 地盘）",
+        "org/project.*（I03 地盘）",
+        "org/migrations/*",
+        "session/*、audit/*、fourlib/*"
+      ],
+      "goal": "org 模块的成员服务与项目仓储通过 Nest DI 真实可用，不再恒为 undefined",
+      "input_baseline": [
+        "org/org.module.ts:210-218（两个 useFactory 读 runtime.orgMembersService / runtime.projectRepository）",
+        "org/org.module.ts:122-171（createOrgRuntime 返回对象无这两个字段 → 死槽位）",
+        "org/org.module.ts:5-6,89（I01 注释的错误假设：称 I02 可在自己工厂填槽，但工厂在 module 内）"
+      ],
+      "criteria": [
+        "createOrgRuntime 返回对象增加 orgMembersService 与 projectRepository（实例化 I02/I03 提供的类）",
+        "两个 provider 的 useFactory 返回真实实例，非 undefined",
+        "新增单测断言：激活态下 ORG_MEMBERS_SERVICE / PROJECT_REPOSITORY 均非 undefined；dormant 态仍 undefined（不破坏休眠语义）",
+        "既有 org 模块用例（org.module.guard.test / org-config / preset / task / schedule）不回归"
+      ],
+      "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- org.module",
+      "expected_output": "激活态两槽位非 undefined；dormant 态仍 undefined",
+      "evidence_tier": "B",
+      "autonomy": [
+        "若 createOrgRuntime 改为接受 deps 注入服务工厂，需保持纯函数可测性",
+        "不得改变 dormant 语义（无 PG 连接串时整体不建）"
+      ],
+      "rollback": "还原 org.module.ts（git checkout）",
+      "estimate": "0.3 人日 / 1 文件",
+      "on_fail": "dormant 态被破坏（无 PG 也建服务）即退回",
+      "status": "blocked",
+      "status_note": "【项目负责人 2026-12-12 拆出】I02/I03 只交实现，本条统一接线。批负责人核实：两槽位全仓无填充点"
     }
   ],
   "ownership_matrix": {
@@ -743,6 +791,12 @@
       "title": "I08 跨租户拒绝未在生产读写路径生效（fourlib/pg-provider.ts、pg-ownership.ts 无 org_id）",
       "to": "待项目负责人裁定 A/B 后落地",
       "reason": "I08 打回：迁移层已交付，INSERT 无 org_id、SELECT 无 org_id 谓词；测试里的 tenantRead 是本地模拟函数，不构成集成证据"
+    },
+    {
+      "id": "B35-DEFER-15",
+      "title": "I02/I03 交付后至 I11 完成前，org 成员/项目 DI 恒 undefined",
+      "to": "I11 完成后消除",
+      "reason": "死槽位导致服务类存在但注入不到；I02/I03 的单测直接 new 实例，不经 DI，故测试绿但运行时不可用"
     }
   ],
   "self_check": {
@@ -808,9 +862,15 @@
       "who": "项目负责人",
       "change": "记录子智能体因 429 配额全部中断；代批 I08 打回",
       "reason": "配额限制至 2026-12-13 17:09 恢复；批负责人/ i02/i03/i05 均在执行中中断"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "开 B35-I10 GitHub issue #386；I03(#371) 正文补判据 5（迁移命名 010）",
+      "reason": "I10 依赖 I08 合入后派单；371 原正文漏「010_project 不得用 008」，与本批 008=I09 定案冲突，易致迁移号撞车"
     }
   ],
   "w0_progress": {
-    "note": "I01/I04/I06/I07 已合入 batch/35；I05 打回待补 schema.ts"
+    "note": "I01/I04/I06/I07/I01b/I09 已合入 batch/35（head 0736b8b4）；I05(#373,#378 draft)/I08(#377,#384 draft) 打回待补提交；I10 已开 #386 待 I08"
   }
 }
