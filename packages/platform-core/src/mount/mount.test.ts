@@ -14,12 +14,15 @@ import {
   actToSubjectType,
   matchMountRoute,
   toControllerScopes,
+  FOURLIB_PATH_PREFIX,
   MEMBERS_PATH_PREFIX,
   MOUNT_PATHS,
 } from './route-table.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import { OrgMembersService } from '../org/members.service.js';
+import { FourLibService } from '../fourlib/fourlib.service.js';
+import { MemoryFourLibProvider } from '../fourlib/memory-provider.js';
 import { authorizePlatformRequest, currentSubject, runWithSubject, alsSubjectAuth } from './platform-subject.js';
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
@@ -500,5 +503,134 @@ describe('createMountRuntime · members 面（B35-I14）', () => {
     const body = JSON.parse(result?.body ?? '{}') as { error?: { code?: string; details?: { endpoint?: string } } };
     expect(body.error?.code).toBe('FORBIDDEN');
     expect(typeof body.error?.details?.endpoint).toBe('string');
+  });
+});
+
+/* ───────────────────────────── B36-I02 · fourlib 面 ───────────────────────────── */
+
+describe('createMountRuntime · fourlib 面（B36-I02）', () => {
+  it('判据 1/2：四库集合与单条路径归 fourlib（不是 orgs），近似段仍归 orgs', () => {
+    expect(matchMountRoute('POST', '/v1/orgs/org-a/fourlib/resource')?.route).toBe('fourlib');
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/fourlib/resource')?.route).toBe('fourlib');
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/fourlib/resource/rule/user/r-1')?.route).toBe('fourlib');
+    // 判据 2 的顺序证据：members 与 fourlib 两条分支都先于 underPrefix(ORG_CONFIG_PATH_PREFIX) 命中
+    // （否则 `/v1/orgs/...` 一律会被 orgs 抢走）
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/members')?.route).toBe('members');
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/config')?.route).toBe('orgs');
+    // `matchFourLibPath` 是整段判定：段名近似 / 段数不对都落回 orgs
+    for (const path of ['/v1/orgs/a/fourlibX', '/v1/orgs/a/fourlib/resourceX', '/v1/orgs/a/fourlib/resource/t/s']) {
+      expect(matchMountRoute('GET', path)?.route).toBe('orgs');
+    }
+  });
+
+  it('判据 3：requiredScope 取 org:read（GET/POST 一致），写权限不由 route 层预判', () => {
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/fourlib/resource')?.requiredScope).toBe('org:read');
+    expect(matchMountRoute('POST', '/v1/orgs/org-a/fourlib/resource')?.requiredScope).toBe('org:read');
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/fourlib/resource/rule/user/r-1')?.requiredScope).toBe('org:read');
+    expect(matchMountRoute('POST', '/v1/orgs/org-a/fourlib/resource')?.selfAuth).toBe(false);
+  });
+
+  it('status().routes 带第 9 条（读的是 MOUNT_PATHS，没有硬编码字符串）', () => {
+    const run = createMountRuntime({}, { now: () => NOW });
+    expect(MOUNT_PATHS).toHaveLength(9);
+    expect(run.status().routes).toContain(FOURLIB_PATH_PREFIX);
+    expect(run.status().routes).toEqual([...MOUNT_PATHS]);
+  });
+
+  it('判据 4 前半：休眠态不建池、不建服务，fourLibService 为 undefined，handle() 403', async () => {
+    let created = 0;
+    const run = createMountRuntime(
+      {},
+      {
+        now: () => NOW,
+        createPool: () => {
+          created += 1;
+          return fakePool() as never;
+        },
+      },
+    );
+    expect(created).toBe(0);
+    expect(run.fourLibService).toBeUndefined();
+    expect(run.status().fourlib).toBe('dormant');
+
+    const result = await run.handle({
+      method: 'POST',
+      url: '/v1/orgs/org-a/fourlib/resource',
+      headers: {},
+      body: '{}',
+    });
+    // 403 FORBIDDEN 而不是 404：休眠态挂载点仍在，只是不服务（platformAuth 也休眠时先拦，同一条 fail-closed 口径）
+    expect(result?.status).toBe(403);
+    expect((JSON.parse(result?.body ?? '{}') as { error?: { code?: string } }).error?.code).toBe('FORBIDDEN');
+    expect(created).toBe(0);
+  });
+
+  it('判据 4 后半：激活态缺服务 → 装配期抛错（fail-closed，不留静默死端点）', () => {
+    const { privateKeyPem } = keyPair();
+    expect(() =>
+      createMountRuntime(mountEnv(privateKeyPem), {
+        now: () => NOW,
+        createPool: () => fakePool() as never,
+        createFourLibService: () => undefined,
+      }),
+    ).toThrow(/四库面激活但缺服务/);
+  });
+
+  it('激活态：fourLibService 是注入的真实例，POST 写入 + GET 列出都经 handle() 打通（内存 provider，无 PG）', async () => {
+    const { privateKeyPem } = keyPair();
+    const injected = new FourLibService(new MemoryFourLibProvider());
+    const run = createMountRuntime(mountEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: () => fakePool() as never,
+      createFourLibService: () => injected,
+    });
+    expect(run.fourLibService).toBe(injected);
+    expect(run.status().fourlib).toBe('ready');
+
+    const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
+    const token = service.issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['org:read'] }).token;
+
+    const created = await run.handle({
+      method: 'POST',
+      url: '/v1/orgs/org-a/fourlib/resource',
+      headers: bearer(token),
+      body: JSON.stringify({ resourceType: 'rule', scope: 'platform', key: 'r-1', value: 'be brief' }),
+    });
+    expect(created?.status).toBe(201);
+    const createdBody = JSON.parse(created?.body ?? '{}') as { orgId?: string; key?: string; value?: unknown };
+    expect(createdBody.orgId).toBe('org-a');
+    expect(createdBody.key).toBe('r-1');
+    // 写响应不回明文 value（I01 契约）
+    expect(createdBody.value).toBeUndefined();
+
+    const listed = await run.handle({
+      method: 'GET',
+      url: '/v1/orgs/org-a/fourlib/resource?resourceType=rule&scope=platform',
+      headers: bearer(token),
+    });
+    expect(listed?.status).toBe(200);
+    const listedBody = JSON.parse(listed?.body ?? '{}') as { total?: number; items?: Array<{ key?: string; value?: string }> };
+    expect(listedBody.total).toBe(1);
+    expect(listedBody.items?.[0]).toMatchObject({ key: 'r-1', value: 'be brief' });
+  });
+
+  it('判据 3 的网关侧证据：scope 不含 org:read 的令牌 → 403 TOKEN_SCOPE_MISMATCH（required 报 org:read）', async () => {
+    const { privateKeyPem } = keyPair();
+    const run = createMountRuntime(mountEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: () => fakePool() as never,
+      createFourLibService: () => new FourLibService(new MemoryFourLibProvider()),
+    });
+    const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
+    const token = service.issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['session:read'] }).token;
+    const res = await run.handle({
+      method: 'GET',
+      url: '/v1/orgs/org-a/fourlib/resource?resourceType=rule&scope=platform',
+      headers: bearer(token),
+    });
+    expect(res?.status).toBe(403);
+    const body = JSON.parse(res?.body ?? '{}') as { error?: { code?: string; details?: { required?: string } } };
+    expect(body.error?.code).toBe('TOKEN_SCOPE_MISMATCH');
+    expect(body.error?.details?.required).toBe('org:read');
   });
 });

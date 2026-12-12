@@ -7,9 +7,10 @@
  * `createMountRuntime()` 与 Nest 的 provider 是同一个函数，冒烟脚本起个 `node:http` 就能打真 HTTP，
  * 与 I28 `createOrgRuntime` / I18 `createIdentityRuntime` 同一手法——**单测装配 == 运行时装配**。
  *
- * 挂载面（六条，ticker 与 `/mcp` 由 I46 的中间件自己接，见 `route-table.ts` 的说明）：
- *   `/v1/orgs/*` `/v1/presets*` `/v1/tasks*` `/v1/agents` ← 平台令牌（8 词 scope）
- *   `/v1/auth/exchange` `/v1/auth/token`                ← 自己做鉴权（发令牌的地方）
+ * 挂载面（ticker 与 `/mcp` 由 I46 的中间件自己接，见 `route-table.ts` 的说明）：
+ *   `/v1/orgs/*` `/v1/orgs/:orgId/members*` `/v1/orgs/:orgId/fourlib/resource*`
+ *   `/v1/presets*` `/v1/tasks*` `/v1/agents`          ← 平台令牌（8 词 scope）
+ *   `/v1/auth/exchange` `/v1/auth/token`              ← 自己做鉴权（发令牌的地方）
  *
  * 三条硬口径：
  *   1. **不匹配就返回 `null`**，中间件据此 `next()`。`/mcp`、`/v1/ticker/fire`、facade、healthz
@@ -22,6 +23,14 @@
 
 import { BOOTSTRAP_PATH, BootstrapController, type BootstrapEndpoint } from '../bootstrap/bootstrap.controller.js';
 import { BootstrapService } from '../bootstrap/bootstrap.service.js';
+import {
+  FourLibController,
+  type FourLibAuthPort,
+  type FourLibSubject,
+  type FourLibServicePort,
+} from '../fourlib/fourlib.controller.js';
+import { FourLibService } from '../fourlib/fourlib.service.js';
+import { PgFourLibProvider } from '../fourlib/pg-provider.js';
 import { AgentController } from '../identity/agents.controller.js';
 import { CredentialController, matchCredentialRoute } from '../identity/credentials.controller.js';
 import { IdentityRepository } from '../identity/identity.repository.js';
@@ -39,8 +48,8 @@ import type { PresetRepository } from '../org/preset.repository.js';
 import { TaskController } from '../org/task.controller.js';
 import { createOrgRuntime, type OrgRuntime } from '../org/org.module.js';
 import type { PgPoolWithEnd } from '../session/session-binding.js';
-import { alsSubjectAuth, authorizePlatformRequest, runWithSubject } from './platform-subject.js';
-import { MOUNT_PATHS, matchMountRoute } from './route-table.js';
+import { alsSubjectAuth, authorizePlatformRequest, currentSubject, runWithSubject } from './platform-subject.js';
+import { FOURLIB_PATH_PREFIX, MOUNT_PATHS, matchMountRoute } from './route-table.js';
 
 /* ───────────────────────────── 形状 ───────────────────────────── */
 
@@ -64,13 +73,15 @@ export interface MountRequest {
 export type MountFaceState = 'ready' | 'dormant';
 
 export interface MountRuntimeStatus {
-  /** 挂载的六条路径（启动日志与验收脚本都读这份）。 */
+  /** 挂载的路径（`MOUNT_PATHS`，B36 起 9 条；启动日志与验收脚本都读这份）。 */
   routes: readonly string[];
   org: MountFaceState;
   identity: MountFaceState;
   /** 平台令牌验签（= identity 的 ES256 私钥）：没有它，除 `/v1/auth/*` 外一律 403。 */
   platformAuth: MountFaceState;
   agents: MountFaceState;
+  /** B36-I02：四库面（要 PG；`dormant` 时 `fourLibService` 为 `undefined`）。 */
+  fourlib: MountFaceState;
 }
 
 export interface MountRuntime {
@@ -95,6 +106,13 @@ export interface MountRuntime {
    * 也让"装配出的确实是真实例"能在单测里直接断言。
    */
   orgMembersService?: OrgMembersService;
+  /**
+   * B36-I02：四库服务实例（休眠 = 无 PG 或装配口没给出实例时 `undefined`）。
+   *
+   * 与 `orgMembersService` 同款只读槽位：让上层（冒烟、I10 的真机复核）能拿到**同一实例**，
+   * 也让"装配出的确实是真实例 / 休眠时确实是 `undefined`"在单测里直接断言（判据 4）。
+   */
+  fourLibService?: FourLibServicePort;
 }
 
 export interface MountRuntimeDeps {
@@ -112,6 +130,40 @@ export interface MountRuntimeDeps {
    * 不传 = 成员服务不写审计（I02 契约），此处绝不造假的审计实现。
    */
   audit?: OrgMembersAuditPort;
+  /**
+   * B36-I02：四库服务装配口。缺省 = 用本运行时的连接池自建 `FourLibService(new PgFourLibProvider(pool))`；
+   * 传了就以返回值当服务（测试注入桩用，**不改** `FourLibServicePort` 契约）。
+   *
+   * 返回 `undefined` 表示"该给实例却没给"：激活态下这是装配错，`createMountRuntime()` **装配期抛错**
+   * （判据 4 的 fail-closed），不留下静默 503/403 的死端点。
+   */
+  createFourLibService?: (pool: PgPoolWithEnd) => FourLibServicePort | undefined;
+}
+
+/* ───────────────────────────── 四库面鉴权 ───────────────────────────── */
+
+/**
+ * 四库面的 auth 端口（B36-I02）：与 `alsSubjectAuth()` 同一手法——**只从 ALS 读**，不二次验签。
+ *
+ * 差异只有主体形状：`FourLibSubject` 比 `MountSubject` 多 `ownerUserId` / `projectId` 两个可选字段，
+ * 而平台令牌的 claims 里没有这两个维度（缺省 = 该主体没有对应层的作用域，控制器侧按"只能写自己的层"判）。
+ * 所以这里只做 `uid` / `typ` / `orgId` 三个字段的**直译**，不臆造归属。
+ */
+export function fourLibSubjectAuth(): FourLibAuthPort {
+  return {
+    authorize() {
+      const subject = currentSubject();
+      if (subject === null) {
+        return { ok: false, status: 401, code: 'UNAUTHORIZED', message: '缺少有效凭据' };
+      }
+      const translated: FourLibSubject = {
+        uid: subject.uid,
+        typ: subject.typ,
+        ...(subject.orgId === undefined ? {} : { orgId: subject.orgId }),
+      };
+      return { ok: true, subject: translated };
+    },
+  };
 }
 
 /* ───────────────────────────── 小工具 ───────────────────────────── */
@@ -134,7 +186,7 @@ function dormantResult(endpoint: string, reason: string): MountHttpResult {
 /* ───────────────────────────── 装配 ───────────────────────────── */
 
 /**
- * 纯函数装配：给定 env，返回六条路径的挂载运行时。
+ * 纯函数装配：给定 env，返回 `MOUNT_PATHS`（B36 起 9 条）的挂载运行时。
  *
  * 装配本身**零副作用**（不连库、不连 NATS、不监听端口），第一次 `handle()` 才会打库。
  * 缺件不抛错、只休眠——server 不能因为"演示期没配 ES256 私钥"整个起不来。
@@ -224,6 +276,23 @@ export function createMountRuntime(
     });
   }
 
+  /* ── B36-I02：/v1/orgs/:orgId/fourlib/resource：要 PG；休眠态**不建服务**，只留 fail-closed 403 ── */
+  let fourLibEndpoint: IdentityHttpEndpoint;
+  let fourLibService: FourLibServicePort | undefined;
+  if (pool === undefined) {
+    // 判据 4 前半：休眠态不建池、不 new 服务、槽位 `undefined`，端点回 403 FORBIDDEN（不是 404）。
+    fourLibEndpoint = dormantEndpoint(FOURLIB_PATH_PREFIX, orgDormantReason);
+  } else {
+    // 缺省自建：`PgFourLibProvider` **不绑组织**——租户维度随请求走（写带 `input.orgId`、读带
+    // `selector.orgId`，见 fourlib/merge.ts 的租户透传），所以一份实例可服务所有组织，不能在这里钉死。
+    fourLibService = (deps.createFourLibService ?? ((p) => new FourLibService(new PgFourLibProvider(p))))(pool);
+    if (fourLibService === undefined) {
+      // 判据 4 后半：激活态缺服务 = 装配错，装配期抛错（fail-closed，不留静默死端点）。
+      throw new Error('mount 装配失败：四库面激活但缺服务（fourLibService）');
+    }
+    fourLibEndpoint = new FourLibController({ auth: fourLibSubjectAuth(), service: fourLibService });
+  }
+
   /* ── 平台令牌：验签 + epoch（identity 的 TokenService / RevocationService） ── */
   const verifier = identityRuntime.tokenService;
   const epochs = identityRuntime.revocationService;
@@ -237,6 +306,7 @@ export function createMountRuntime(
     identity: identityRuntime.dormant ? 'dormant' : 'ready',
     platformAuth: verifier === undefined ? 'dormant' : 'ready',
     agents: pool === undefined ? 'dormant' : 'ready',
+    fourlib: fourLibService === undefined ? 'dormant' : 'ready',
   });
 
   async function handle(request: MountRequest): Promise<MountHttpResult | null> {
@@ -282,19 +352,30 @@ export function createMountRuntime(
     const endpoint =
       match.route === 'members'
         ? membersEndpoint
-        : match.route === 'orgs'
-          ? orgConfigEndpoint
-          : match.route === 'presets'
-            ? presetEndpoint
-            : match.route === 'tasks'
-              ? taskEndpoint
-              : matchCredentialRoute(path) !== null
-                ? credentialsEndpoint
-                : agentsEndpoint;
+        : match.route === 'fourlib'
+          ? fourLibEndpoint
+          : match.route === 'orgs'
+            ? orgConfigEndpoint
+            : match.route === 'presets'
+              ? presetEndpoint
+              : match.route === 'tasks'
+                ? taskEndpoint
+                : matchCredentialRoute(path) !== null
+                  ? credentialsEndpoint
+                  : agentsEndpoint;
 
     // ④ 主体进 ALS，控制器同步的 auth 端口从那里读（不再验第二遍）
     return runWithSubject(outcome.subject, () => endpoint.handleHttp(httpRequest));
   }
 
-  return { status, handle, presetRepository, agentRepository, bootstrapController, orgMembersService: membersService };
+  return {
+    status,
+    handle,
+    presetRepository,
+    agentRepository,
+    bootstrapController,
+    orgMembersService: membersService,
+    // 只在有值时挂上去（`exactOptionalPropertyTypes` 下不塞显式 `undefined`）
+    ...(fourLibService === undefined ? {} : { fourLibService }),
+  };
 }
