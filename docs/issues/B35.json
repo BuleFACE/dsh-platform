@@ -1,7 +1,7 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T19:40:00+08:00",
+  "updated_at": "2026-12-12T20:10:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
@@ -46,6 +46,7 @@
   "issues": [
     {
       "id": "B35-I01",
+      "github_issue": 369,
       "title": "org_node 组织实体表 + 仓储 + 模块注册骨架",
       "wave": 0,
       "depends_on": [],
@@ -92,6 +93,7 @@
     },
     {
       "id": "B35-I02",
+      "github_issue": 370,
       "title": "成员管理 API（邀请/移除/降权/角色变更）",
       "wave": 1,
       "depends_on": [
@@ -139,6 +141,7 @@
     },
     {
       "id": "B35-I03",
+      "github_issue": 371,
       "title": "project / project_member 表 + 项目级 RBAC",
       "wave": 1,
       "depends_on": [
@@ -183,6 +186,7 @@
     },
     {
       "id": "B35-I04",
+      "github_issue": 372,
       "title": "OBO 委托主体 claim（act.sub=uid）",
       "wave": 0,
       "depends_on": [],
@@ -223,6 +227,7 @@
     },
     {
       "id": "B35-I05",
+      "github_issue": 373,
       "title": "审计表 org_id 补齐",
       "wave": 0,
       "depends_on": [],
@@ -264,6 +269,7 @@
     },
     {
       "id": "B35-I06",
+      "github_issue": 374,
       "title": "对话者身份注入上下文（R1-F）",
       "wave": 0,
       "depends_on": [],
@@ -309,6 +315,7 @@
     },
     {
       "id": "B35-I07",
+      "github_issue": 375,
       "title": "网关 runId 映射 + stream.done 兜底过滤 thinking",
       "wave": 0,
       "depends_on": [],
@@ -352,6 +359,7 @@
     },
     {
       "id": "B35-I01b",
+      "github_issue": 376,
       "title": "org_membership 加 org_node 外键 + schema.ts 同步",
       "wave": 1,
       "depends_on": [
@@ -394,6 +402,7 @@
     },
     {
       "id": "B35-I08",
+      "github_issue": 377,
       "title": "四库三表 org_id 补齐 + 跨租户拒绝",
       "wave": 1,
       "depends_on": [
