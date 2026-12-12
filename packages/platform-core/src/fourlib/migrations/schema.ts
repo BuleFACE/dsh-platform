@@ -67,3 +67,40 @@ DROP INDEX IF EXISTS idx_fourlib_project_owner;
 DROP TABLE IF EXISTS fourlib_project_ownership;
 DROP TABLE IF EXISTS fourlib_assistant_ownership;
 `;
+
+/**
+ * 四库三表补 org_id（B35-I08 / R1-01），与同目录 003_fourlib_org_id.up.sql 保持一致。
+ * 回滚 DDL 对应 003_fourlib_org_id.down.sql。两份内容必须同步修改
+ * （`fourlib.org-id.test.ts` 设防漂移闸门，去注释/空白后逐字比对）。
+ *
+ * 调用方（两处，缺一即新库/旧库有一侧拿不到列）：
+ * - `fourlib/migrate.ts`：`pool.query(FOURLIB_ORG_ID_DDL)`，与 001/002 的建表 DDL 同批执行；
+ * - `003_fourlib_org_id.up.sql`：psql 手跑同一份语句，供只认 .sql 的部署流程使用。
+ *
+ * 只加列加索引，不重写 001/002 的 DDL：既有迁移不改，新增迁移单列一份常量
+ * （因此 001/002 的 CREATE TABLE 里没有 org_id，新库靠本常量在 migrate 时补齐）。
+ * 不用「把 org_id 塞进 001/002 的 DDL」的写法：`fourlib.validation.test.ts` 按去注释/空白后
+ * 逐字比对 FOURLIB_RESOURCES_DDL 与 001 .sql，而 001 是冻结的既有迁移，动它会直接打破那道闸门。
+ *
+ * org_id 可空、无 DEFAULT、不回填——历史归属未知时留空，NULL 在三值逻辑下不命中
+ * `WHERE org_id = $1`，旧行对任何组织都不可见（fail-closed）。
+ */
+export const FOURLIB_ORG_ID_DDL = `
+ALTER TABLE fourlib_resources ADD COLUMN IF NOT EXISTS org_id TEXT;
+ALTER TABLE fourlib_assistant_ownership ADD COLUMN IF NOT EXISTS org_id TEXT;
+ALTER TABLE fourlib_project_ownership ADD COLUMN IF NOT EXISTS org_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_fourlib_resources_org ON fourlib_resources (org_id, resource_type, scope, scope_id);
+CREATE INDEX IF NOT EXISTS idx_fourlib_assistant_org ON fourlib_assistant_ownership (org_id);
+CREATE INDEX IF NOT EXISTS idx_fourlib_project_org ON fourlib_project_ownership (org_id);
+`;
+
+export const FOURLIB_ORG_ID_DDL_DOWN = `
+DROP INDEX IF EXISTS idx_fourlib_resources_org;
+DROP INDEX IF EXISTS idx_fourlib_assistant_org;
+DROP INDEX IF EXISTS idx_fourlib_project_org;
+
+ALTER TABLE fourlib_resources DROP COLUMN IF EXISTS org_id;
+ALTER TABLE fourlib_assistant_ownership DROP COLUMN IF EXISTS org_id;
+ALTER TABLE fourlib_project_ownership DROP COLUMN IF EXISTS org_id;
+`;
