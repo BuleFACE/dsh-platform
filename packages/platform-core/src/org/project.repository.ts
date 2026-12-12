@@ -11,9 +11,11 @@
  *    「不存在 → 404」「跨组织 → 403」「非成员 → 403」「非 owner 管成员 → 403」「归档项目写 → 409」。
  *    **判定全部在本类里做**，仓储只提供 `get` / `findMember` 两个原语，测试也直接调本类，
  *    不存在"测试自己写个 filter 冒充拒绝"的空间。
- * 3. `createProjectAccess(pool)`：装配工厂。`org.module.ts` 已由 B35-I01 预置 `PROJECT_REPOSITORY`
- *    注入位（`OrgRuntime.projectRepository`，默认 undefined），本条**不改那个文件**，只提供填槽位用的
- *    工厂：`runtime.projectRepository = createProjectAccess(pool)`。
+ * 3. `createProjectAccess(pool)`：构造入口（仓储 + 守卫共用同一个池）。
+ *
+ * **DI 不在这里**：`org.module.ts` 里 `PROJECT_REPOSITORY` 那个槽位由专人接线（W1 的 I11，
+ * depends_on I02 + I03），本条**既不读也不改 `org.module.ts`**，单测一律 `new ProjectRepository(pool)` /
+ * `new ProjectRbacGuard(repository)` 直接实例化，不经过 Nest DI。
  *
  * 跨组织为什么是 403 而不是 404：与 `identity/credentials.controller.ts`（`ORG_MISMATCH` 403）、
  * `org.module.ts`（"配了 orgId 则跨 org 一律 403"）同一口径——主体带了 orgId 就只能在自家组织内活动。
@@ -105,8 +107,9 @@ export interface ProjectMemberAddInput {
 
 /** DDL 唯一权威为 `migrations/010_project.up.sql`；本常量与其逐字一致，测试设防漂移闸门。 */
 export const PROJECT_DDL = `-- B35-I03 · project / project_member（R1-03 项目与成员：项目级 RBAC 的授权真相源）。
--- 范式对齐 org/migrations/007_org_node.up.sql：TEXT 主键 + CHECK 非空 + created_at；幂等 IF NOT EXISTS。
--- project.org_id 外键指向 org_node(org_id)：项目必须挂在一个真实组织上，否则"跨组织默认拒绝"没有锚点。
+-- 范式对齐 org/migrations/007_org_node.up.sql + session/migrations/002_org_membership.up.sql：
+-- TEXT 主键 + CHECK 非空 + created_at；外键走 pg_constraint 判重的 ALTER（PG 没有 ADD CONSTRAINT IF NOT EXISTS）。
+-- 执行顺序依赖 org_node 已建（deploy 侧 org 先于 session；同目录内 007 先于本条）。
 -- 本迁移只建自己这两张表，不碰 org_config / org_node / org_membership / task 等既有表，也不做任何回填。
 -- 代码侧常量 PROJECT_DDL（../project.repository.ts）与本文件逐字一致，测试设防漂移闸门。
 CREATE TABLE IF NOT EXISTS project (
@@ -122,8 +125,6 @@ CREATE TABLE IF NOT EXISTS project (
   archived_at    TIMESTAMPTZ,
   archive_reason TEXT,
 
-  CONSTRAINT fk_project_org_node
-    FOREIGN KEY (org_id) REFERENCES org_node (org_id) ON DELETE RESTRICT,
   -- 归档态与 archived_at 同进同出：只改 status 不改时间（或反之）的一律写不进去。
   CONSTRAINT chk_project_archived_at
     CHECK ((status = 'archived') = (archived_at IS NOT NULL))
@@ -141,14 +142,40 @@ CREATE TABLE IF NOT EXISTS project_member (
   joined_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   added_by   TEXT NOT NULL CHECK (added_by <> ''),
 
-  PRIMARY KEY (project_id, user_id),
-  CONSTRAINT fk_project_member_project
-    FOREIGN KEY (project_id) REFERENCES project (project_id) ON DELETE RESTRICT
+  PRIMARY KEY (project_id, user_id)
 );
 -- owner 每个项目至多一个：靠部分唯一索引兜住，应用层"先查再写"挡不住并发。
 CREATE UNIQUE INDEX IF NOT EXISTS uq_project_member_single_owner
   ON project_member (project_id) WHERE role = 'owner';
 CREATE INDEX IF NOT EXISTS idx_project_member_user ON project_member (user_id);
+
+-- 外键幂等（对齐 002_org_membership 的写法）：表已存在的库上 CREATE TABLE IF NOT EXISTS 不会补约束，
+-- 必须按 pg_constraint 存在性判重后 ALTER TABLE 显式补；重复执行安全。
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'fk_project_org_node'
+       AND conrelid = 'project'::regclass
+  ) THEN
+    ALTER TABLE project
+      ADD CONSTRAINT fk_project_org_node
+      FOREIGN KEY (org_id) REFERENCES org_node (org_id) ON DELETE RESTRICT;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'fk_project_member_project'
+       AND conrelid = 'project_member'::regclass
+  ) THEN
+    ALTER TABLE project_member
+      ADD CONSTRAINT fk_project_member_project
+      FOREIGN KEY (project_id) REFERENCES project (project_id) ON DELETE RESTRICT;
+  END IF;
+END $$;
 `;
 
 /** 回滚 DDL 唯一权威为 `migrations/010_project.down.sql`；与本常量逐字一致。 */
@@ -600,13 +627,13 @@ export class ProjectRbacGuard {
   }
 }
 
-/* ───────────────────────────── 装配工厂 ───────────────────────────── */
+/* ───────────────────────────── 构造入口 ───────────────────────────── */
 
 /**
- * 装配工厂：一次给齐仓储与守卫，供 `OrgRuntime.projectRepository` 槽位填写。
+ * 构造入口：一次给齐仓储与守卫（两者必须共用同一个池，否则守卫读不到仓储写的成员行）。
  *
- * `org.module.ts`（B35-I01 已合入）预置了 `PROJECT_REPOSITORY` provider 与 `runtime.projectRepository`，
- * 本条**不改那个文件**；接线方拿到 runtime 后 `runtime.projectRepository = createProjectAccess(pool)` 即可。
+ * **不是 Nest provider**：`org.module.ts` 的 `PROJECT_REPOSITORY` 槽位接线归 I11（depends_on I02 + I03），
+ * 本条不读、不改那个文件。I11 接线时用它即可；单测也可直接 `new ProjectRepository(pool)`。
  */
 export function createProjectAccess(pool: PgPoolLike): {
   repository: ProjectRepository;
@@ -623,4 +650,6 @@ export function createProjectAccess(pool: PgPoolLike): {
  * - `create` 的两条 INSERT 无事务包裹（`PgPoolLike` 无事务句柄）：失败窗口见 `create` 注释。
  * - 归档 / 恢复的**执行主体**判定（祖先链运营员或超管，且 owner 不能归档自己的项目）需要组织树，
  *   归组织运营权那一层（`org_node` 祖先链 + `org_membership.role`），本条只做状态机与 RBAC 原语。
+ * - **DI 接线不在本条**：`org.module.ts` 的 `PROJECT_REPOSITORY` 槽位由 I11 统一填（DEFER-15 窗口期
+ *   `ProjectRepository` 存在但 Nest 里取不到）。
  */

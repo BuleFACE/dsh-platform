@@ -1,6 +1,7 @@
 -- B35-I03 · project / project_member（R1-03 项目与成员：项目级 RBAC 的授权真相源）。
--- 范式对齐 org/migrations/007_org_node.up.sql：TEXT 主键 + CHECK 非空 + created_at；幂等 IF NOT EXISTS。
--- project.org_id 外键指向 org_node(org_id)：项目必须挂在一个真实组织上，否则"跨组织默认拒绝"没有锚点。
+-- 范式对齐 org/migrations/007_org_node.up.sql + session/migrations/002_org_membership.up.sql：
+-- TEXT 主键 + CHECK 非空 + created_at；外键走 pg_constraint 判重的 ALTER（PG 没有 ADD CONSTRAINT IF NOT EXISTS）。
+-- 执行顺序依赖 org_node 已建（deploy 侧 org 先于 session；同目录内 007 先于本条）。
 -- 本迁移只建自己这两张表，不碰 org_config / org_node / org_membership / task 等既有表，也不做任何回填。
 -- 代码侧常量 PROJECT_DDL（../project.repository.ts）与本文件逐字一致，测试设防漂移闸门。
 CREATE TABLE IF NOT EXISTS project (
@@ -16,8 +17,6 @@ CREATE TABLE IF NOT EXISTS project (
   archived_at    TIMESTAMPTZ,
   archive_reason TEXT,
 
-  CONSTRAINT fk_project_org_node
-    FOREIGN KEY (org_id) REFERENCES org_node (org_id) ON DELETE RESTRICT,
   -- 归档态与 archived_at 同进同出：只改 status 不改时间（或反之）的一律写不进去。
   CONSTRAINT chk_project_archived_at
     CHECK ((status = 'archived') = (archived_at IS NOT NULL))
@@ -35,11 +34,37 @@ CREATE TABLE IF NOT EXISTS project_member (
   joined_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   added_by   TEXT NOT NULL CHECK (added_by <> ''),
 
-  PRIMARY KEY (project_id, user_id),
-  CONSTRAINT fk_project_member_project
-    FOREIGN KEY (project_id) REFERENCES project (project_id) ON DELETE RESTRICT
+  PRIMARY KEY (project_id, user_id)
 );
 -- owner 每个项目至多一个：靠部分唯一索引兜住，应用层"先查再写"挡不住并发。
 CREATE UNIQUE INDEX IF NOT EXISTS uq_project_member_single_owner
   ON project_member (project_id) WHERE role = 'owner';
 CREATE INDEX IF NOT EXISTS idx_project_member_user ON project_member (user_id);
+
+-- 外键幂等（对齐 002_org_membership 的写法）：表已存在的库上 CREATE TABLE IF NOT EXISTS 不会补约束，
+-- 必须按 pg_constraint 存在性判重后 ALTER TABLE 显式补；重复执行安全。
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'fk_project_org_node'
+       AND conrelid = 'project'::regclass
+  ) THEN
+    ALTER TABLE project
+      ADD CONSTRAINT fk_project_org_node
+      FOREIGN KEY (org_id) REFERENCES org_node (org_id) ON DELETE RESTRICT;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'fk_project_member_project'
+       AND conrelid = 'project_member'::regclass
+  ) THEN
+    ALTER TABLE project_member
+      ADD CONSTRAINT fk_project_member_project
+      FOREIGN KEY (project_id) REFERENCES project (project_id) ON DELETE RESTRICT;
+  END IF;
+END $$;

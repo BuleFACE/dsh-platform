@@ -7,8 +7,9 @@
  * 也就是说：**库的行为由假库给出，越权判定的行为全部来自被测源码 `ProjectRbacGuard`**，
  * 测试里没有一行"如果 uid 不在 members 里就 403"之类的自定义 filter（本批 I08 因此被打回，这里刻意避开）。
  *
- * 每个 RBAC 用例的路径都是：`createProjectAccess(fakeDb)` → `guard.authorize(...)` 真跑，
- * 断言的是 `ProjectAccessDenied`（status / code）与 `ProjectAccessDeniedError`，不是测试自己算的布尔值。
+ * 每个 RBAC 用例的路径都是：`new ProjectRepository(fakeDb)` + `new ProjectRbacGuard(repository)` → 真跑
+ * `guard.authorize(...)`，断言的是 `ProjectAccessDenied`（status / code）与 `ProjectAccessDeniedError`，
+ * 不是测试自己算的布尔值。**不走 Nest DI**（`PROJECT_REPOSITORY` 槽位接线归 I11，本条不碰 `org.module.ts`）。
  *
  * DDL 仍有防漂移闸门：常量 ⇄ `migrations/010_project.*.sql` 逐字比对（对齐 org_node / task 的既有做法）。
  * 真库执行归部署侧 bootstrap（seed.mjs 递归执行非 `.down.sql`），本条只保证 DDL 自身幂等。
@@ -17,7 +18,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { PgPoolLike, PgPoolWithEnd } from '../session/session-binding.js';
+import type { PgPoolLike } from '../session/session-binding.js';
 import {
   PROJECT_ACTIONS,
   PROJECT_ARCHIVE_REASON_MAX,
@@ -32,12 +33,10 @@ import {
   ProjectOwnerImmutableError,
   ProjectRbacGuard,
   ProjectRepository,
-  createProjectAccess,
   isProjectMemberRole,
   isProjectStatus,
 } from './project.repository.js';
 import type { ProjectAccessDenied } from './project.repository.js';
-import { PROJECT_REPOSITORY, createOrgRuntime } from './org.module.js';
 
 /* ───────────────────────────── 假库（真实语义，不是固定返回值） ───────────────────────────── */
 
@@ -194,13 +193,6 @@ class FakeProjectPg implements PgPoolLike {
   }
 }
 
-class FakePoolWithEnd extends FakeProjectPg implements PgPoolWithEnd {
-  ended = false;
-  async end(): Promise<void> {
-    this.ended = true;
-  }
-}
-
 const normalize = (sql: string): string => sql.replace(/\r\n/g, '\n').trimEnd();
 const readSql = (name: string): string => readFileSync(path.join(__dirname, 'migrations', name), 'utf8');
 /** 去掉 `--` 注释行，只留可执行语句。 */
@@ -211,11 +203,14 @@ const statementsOf = (sql: string): string =>
     .join('\n')
     .trim();
 
-/** 一次装配：仓储 + 守卫 + 假库。所有 RBAC 用例都走这里，保证用的是源码里的守卫。 */
+/**
+ * 一次构造：假库 + 仓储 + 守卫。**直接 new，不经 Nest DI**（`PROJECT_REPOSITORY` 槽位接线归 I11）。
+ * 所有 RBAC 用例都走这里，保证判定用的是源码里的 `ProjectRbacGuard`。
+ */
 function setup(): { db: FakeProjectPg; repository: ProjectRepository; guard: ProjectRbacGuard } {
   const db = new FakeProjectPg();
-  const { repository, guard } = createProjectAccess(db);
-  return { db, repository, guard };
+  const repository = new ProjectRepository(db);
+  return { db, repository, guard: new ProjectRbacGuard(repository) };
 }
 
 /* ───────────────────────────── 常量 ───────────────────────────── */
@@ -265,7 +260,7 @@ describe('迁移结构：判据 1（project 表）', () => {
 
   it('org_id 非空且外键指向 org_node(org_id)，ON DELETE RESTRICT', () => {
     expect(PROJECT_DDL).toContain("org_id         TEXT NOT NULL CHECK (org_id <> '')");
-    expect(PROJECT_DDL).toContain('CONSTRAINT fk_project_org_node');
+    expect(PROJECT_DDL).toContain('ADD CONSTRAINT fk_project_org_node');
     expect(PROJECT_DDL).toContain('FOREIGN KEY (org_id) REFERENCES org_node (org_id) ON DELETE RESTRICT');
   });
 
@@ -292,38 +287,55 @@ describe('迁移结构：判据 2（project_member 表）', () => {
   });
 
   it('project_id 外键指向 project(project_id)；owner 部分唯一索引；user 反查索引', () => {
-    expect(PROJECT_DDL).toContain('CONSTRAINT fk_project_member_project');
+    expect(PROJECT_DDL).toContain('ADD CONSTRAINT fk_project_member_project');
     expect(PROJECT_DDL).toContain('FOREIGN KEY (project_id) REFERENCES project (project_id) ON DELETE RESTRICT');
     expect(PROJECT_DDL).toContain('uq_project_member_single_owner');
     expect(PROJECT_DDL).toContain("ON project_member (project_id) WHERE role = 'owner'");
     expect(PROJECT_DDL).toContain('idx_project_member_user ON project_member (user_id)');
   });
+
+  it('两条外键都走 pg_constraint 判重（PG 无 ADD CONSTRAINT IF NOT EXISTS）', () => {
+    expect(PROJECT_DDL.split('DO $$').length - 1).toBe(2);
+    expect(PROJECT_DDL.split('END $$;').length - 1).toBe(2);
+    expect(PROJECT_DDL).toContain('SELECT 1 FROM pg_constraint');
+    expect(PROJECT_DDL).toContain("conname = 'fk_project_org_node'");
+    expect(PROJECT_DDL).toContain("conrelid = 'project'::regclass");
+    expect(PROJECT_DDL).toContain("conname = 'fk_project_member_project'");
+    expect(PROJECT_DDL).toContain("conrelid = 'project_member'::regclass");
+    expect(PROJECT_DDL).toContain('ADD CONSTRAINT fk_project_org_node');
+  });
 });
 
 describe('迁移幂等（判据 4）', () => {
   it('up 全是 IF NOT EXISTS：重复执行不报错', () => {
-    const createTable = PROJECT_DDL.split('CREATE TABLE').length - 1;
-    const createTableGuard = PROJECT_DDL.split('CREATE TABLE IF NOT EXISTS').length - 1;
+    const body = statementsOf(PROJECT_DDL); // 注释行可能提到 DDL 关键字，计数前先剔除
+    const createTable = body.split('CREATE TABLE').length - 1;
+    const createTableGuard = body.split('CREATE TABLE IF NOT EXISTS').length - 1;
     expect(createTable).toBe(2);
     expect(createTableGuard).toBe(2);
 
-    const plainIndex = PROJECT_DDL.split('CREATE INDEX').length - 1;
-    const plainIndexGuard = PROJECT_DDL.split('CREATE INDEX IF NOT EXISTS').length - 1;
+    const plainIndex = body.split('CREATE INDEX').length - 1;
+    const plainIndexGuard = body.split('CREATE INDEX IF NOT EXISTS').length - 1;
     expect(plainIndex).toBe(3);
     expect(plainIndexGuard).toBe(3);
 
-    const uniqueIndex = PROJECT_DDL.split('CREATE UNIQUE INDEX').length - 1;
-    const uniqueIndexGuard = PROJECT_DDL.split('CREATE UNIQUE INDEX IF NOT EXISTS').length - 1;
+    const uniqueIndex = body.split('CREATE UNIQUE INDEX').length - 1;
+    const uniqueIndexGuard = body.split('CREATE UNIQUE INDEX IF NOT EXISTS').length - 1;
     expect(uniqueIndex).toBe(2);
     expect(uniqueIndexGuard).toBe(2);
   });
 
-  it('up 不含任何回填 / 改写（无 INSERT / ALTER / UPDATE）', () => {
+  it('up 不做回填：无 INSERT / UPDATE / DELETE；ALTER 只出现在判重守卫里', () => {
     const body = statementsOf(PROJECT_DDL);
     expect(body).not.toMatch(/INSERT INTO/i);
-    expect(body).not.toMatch(/ALTER TABLE/i);
     expect(body).not.toMatch(/^UPDATE /im);
     expect(body).not.toMatch(/^DELETE /im);
+    // ALTER TABLE 只有 2 条，且都在 `DO $$ ... IF NOT EXISTS (pg_constraint) ... $$` 里
+    expect(body.split('ALTER TABLE').length - 1).toBe(2);
+    for (const block of body.split('DO $$').slice(1)) {
+      expect(block).toContain('IF NOT EXISTS (');
+      expect(block).toContain('pg_constraint');
+    }
   });
 
   it('down 先成员后项目（外键顺序），且可重复执行', () => {
@@ -625,31 +637,27 @@ describe('判据 3 · 项目级 RBAC：非成员 / 跨项目访问 → 403（真
   });
 });
 
-/* ───────────────────────────── 装配（不改 org.module.ts） ───────────────────────────── */
+/* ───────────────────────────── 判据 4：不依赖 Nest DI ───────────────────────────── */
 
-describe('装配：填 org.module 预置的 PROJECT_REPOSITORY 槽位（判据 4：不改 org.module.ts）', () => {
-  const PG = { DSH__SESSION__PG__URL: 'postgres://fake/db' };
-
-  it('槽位默认空（未接线），可被 createProjectAccess 就地填上', async () => {
-    const runtime = createOrgRuntime(PG, { createPool: (): PgPoolWithEnd => new FakePoolWithEnd() });
-    expect(runtime.dormant).toBe(false);
-    expect(runtime.projectRepository).toBeUndefined();
-    expect(PROJECT_REPOSITORY).toBe('PROJECT_REPOSITORY');
-
-    const pool = new FakeProjectPg();
-    const { repository, guard } = createProjectAccess(pool);
-    runtime.projectRepository = { repository, guard };
-    expect(runtime.projectRepository).toBeDefined();
+describe('判据 4：实现可直接实例化，不依赖 org.module / Nest DI（接线归 I11）', () => {
+  it('只给一个 pool 就能起仓储与守卫（构造函数即入口）', async () => {
+    const db = new FakeProjectPg();
+    const repository = new ProjectRepository(db);
+    const guard = new ProjectRbacGuard(repository);
     expect(repository).toBeInstanceOf(ProjectRepository);
     expect(guard).toBeInstanceOf(ProjectRbacGuard);
 
     const project = await repository.create({ orgId: 'org-a', name: 'p', ownerUserId: 'u-owner' });
     expect((await guard.authorize({ userId: 'u-owner' }, project.projectId, 'project:read')).ok).toBe(true);
+    // 守卫与仓储共用同一个池：仓储写的成员行，守卫立刻读得到（非成员照样 403）
+    expect((await guard.authorize({ userId: 'u-stranger' }, project.projectId, 'project:read')).ok).toBe(false);
   });
 
-  it('休眠时不需要 project 仓储，槽位仍是 undefined（零副作用）', () => {
-    const runtime = createOrgRuntime({}, { createPool: (): PgPoolWithEnd => new FakePoolWithEnd() });
-    expect(runtime.dormant).toBe(true);
-    expect(runtime.projectRepository).toBeUndefined();
+  it('本文件不 import org.module（白名单外零改动，DI 由 I11 统一接）', () => {
+    for (const name of ['project.repository.ts', 'project.repository.test.ts']) {
+      const source = readFileSync(path.join(__dirname, name), 'utf8');
+      expect(source).not.toMatch(/from '(\.\.?\/)+org\.module\.js'/);
+      expect(source).not.toMatch(/import \{[^}]*createOrgRuntime[^}]*\}/);
+    }
   });
 });
