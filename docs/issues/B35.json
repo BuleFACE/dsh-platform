@@ -6,7 +6,7 @@
   "base_branch": "main",
   "pr_target": "batch/35",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 9,
+  "total_issues": 10,
   "gates": {
     "G0": {
       "date": "2026-12-12",
@@ -31,7 +31,8 @@
       "B35-I01b",
       "B35-I02",
       "B35-I03",
-      "B35-I08"
+      "B35-I08",
+      "B35-I09"
     ]
   },
   "critical_path": [
@@ -62,13 +63,13 @@
         "org_node 表：org_id PK、display_name NOT NULL、status、created_at",
         "org-node.repository 提供 create/get/list/updateStatus",
         "org.module.ts 一次性注册 org_node 仓储，并预留 members/project 注入位",
-        "迁移 up/down 可执行且可重复执行（空表上验证，不做回填逻辑——真机 org_membership 实测 0 行）"
+        "迁移 up/down 可执行且可重复执行"
       ],
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- org-node",
       "evidence_tier": "B",
-      "on_fail": "迁移破坏既有 org_membership 数据即回滚重做；不得跳过快照校验",
-      "status": "pending",
-      "status_note": "已按评审 P1-1 拆出 org_membership 外键到 I01b；已按 P2-1 去掉\"回填\"过度设计",
+      "on_fail": "出现两套互不约束的组织主表即退回",
+      "status": "completed",
+      "status_note": "已合并 batch/35 @ bec1768（squash）。判据全过，CI 五 job 绿。批负责人放行一条 nit（list() 无参全表 SELECT 与注释不符）挂 doc_debt",
       "input_baseline": [
         "packages/platform-core/src/org/migrations/（现有 001_org_config~006_preset_archived，新表取 007）",
         "packages/platform-core/src/identity/migrations/001_identity.up.sql:5-20（表结构范式：PK + CHECK 非空 + created_at）",
@@ -103,10 +104,13 @@
       "files": [
         "packages/platform-core/src/org/members.service.ts",
         "packages/platform-core/src/org/members.controller.ts",
-        "packages/platform-core/src/org/members.service.test.ts"
+        "packages/platform-core/src/org/members.service.test.ts",
+        "packages/platform-core/src/org/migrations/009_migrate_org_members.up.sql",
+        "packages/platform-core/src/org/migrations/009_migrate_org_members.down.sql"
       ],
       "criteria": [
         "POST/DELETE/PATCH /v1/orgs/:orgId/members 三类操作可用",
+        "**把 org_config.members JSONB 的成员迁入 org_membership**（设计 P-01：org_membership 是唯一运行时成员真相源；真机 org_config 有 1 条 member、org_membership 0 行）",
         "即时收敛机制：删除 org_membership 行 + 鉴权每次查表（不缓存），移除后下一请求即 fail-closed；不新增 status/revoked_at 列",
         "角色变更写审计（actor/org/action/resource）",
         "跨组织操作默认拒绝（orgId 不符 → 403）",
@@ -116,7 +120,7 @@
       "evidence_tier": "B",
       "on_fail": "fail-open（移除后仍可访问）即退回",
       "status": "pending",
-      "status_note": "已按评审 P3-2 指定收敛机制为\"删行+每次查表\"，不扩 schema",
+      "status_note": "【项目负责人 2026-12-12】白名单已扩至 5 文件，含 009 迁移（org_config.members JSONB → org_membership，P-01 唯一真相源）",
       "input_baseline": [
         "packages/platform-core/src/org/org-config.repository.ts（members 存储参考）",
         "packages/platform-core/src/org/org-config.controller.ts（controller 范式参考）",
@@ -124,7 +128,7 @@
         "packages/platform-core/src/session/migrations/002_org_membership.up.sql（role 枚举 owner/admin/member）",
         "契约：R1-02 角色与成员（离职/降权即时收敛 fail-closed）"
       ],
-      "whitelist_type": "[file] × 3",
+      "whitelist_type": "[file] × 5",
       "forbid": [
         "org/org.module.ts（I01 独占，只能用其预留注入位）",
         "session/migrations/*（归 I01b）",
@@ -136,7 +140,7 @@
         "收敛机制固定为\"删行+每次查表不缓存\"，不得改为软删/缓存"
       ],
       "rollback": "删除 members.* 文件；org.module.ts 注入位回到未使用状态",
-      "estimate": "0.5 人日 / 3 文件",
+      "estimate": "0.5 人日 / 5 文件",
       "goal": "成员管理 API（邀请/移除/降权/角色变更）"
     },
     {
@@ -456,6 +460,48 @@
       "rollback": "删除 003 迁移",
       "estimate": "0.4 人日 / 4 文件",
       "goal": "四库三表 org_id 补齐 + 跨租户拒绝"
+    },
+    {
+      "id": "B35-I09",
+      "title": "org_config 降为 org_node 的 1:1 配置表（外键 + 回填）",
+      "wave": 1,
+      "depends_on": [
+        "B35-I01"
+      ],
+      "owner": "dev-agent-19",
+      "files": [
+        "packages/platform-core/src/org/migrations/008_org_config_fk.up.sql",
+        "packages/platform-core/src/org/migrations/008_org_config_fk.down.sql"
+      ],
+      "whitelist_type": "[file] × 2",
+      "forbid": [
+        "org/migrations/001_org_config.sql（既有迁移不改，新增 008）",
+        "org/org-node.repository.*（I01 已合并）",
+        "session/*、audit/*、fourlib/*"
+      ],
+      "goal": "org_config 与 org_node 不再各拿 org_id 当独立主键，org_config 通过外键挂到 org_node 上",
+      "input_baseline": [
+        "org/migrations/001_org_config.sql:1-30（org_config 表：org_id PK、name、parent_org_id、members JSONB）",
+        "org/migrations/007_org_node.up.sql（I01 已建：org_id PK、display_name、status）",
+        "真机数据：org_config 1 行（org-a）、org_node 0 行"
+      ],
+      "criteria": [
+        "008 迁移先回填 org_node（从 org_config 取 org_id/name），再加外键 org_config.org_id → org_node(org_id)",
+        "回填幂等（ON CONFLICT DO NOTHING）",
+        "down 可回滚（先删外键，不删 org_node 数据）"
+      ],
+      "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- org",
+      "expected_output": "迁移在真机可执行；org_config 的 org-a 行外键指向 org_node 的 org-a 行",
+      "evidence_tier": "B",
+      "autonomy": [
+        "回填时 display_name 取 org_config.name",
+        "status 默认 active"
+      ],
+      "rollback": "执行 008 down 删外键；org_node 数据保留",
+      "estimate": "0.2 人日 / 2 文件",
+      "on_fail": "org_config 出现无对应 org_node 的孤儿行即退回",
+      "status": "pending",
+      "status_note": "【项目负责人 2026-12-12 拆出】I01 已合并，故不返工；职责收口独立成条。真机 org_config 1 行，迁移成本极低"
     }
   ],
   "ownership_matrix": {
@@ -546,12 +592,6 @@
       "reason": "评审 P1-2 从 I05 移出：usage 表结构未定，先挂账避免超粒度"
     },
     {
-      "id": "B35-DEFER-07",
-      "title": "审计 DDL 两来源分叉风险（audit）",
-      "to": "B35-I05 本次一并修",
-      "reason": "migrate.ts 用 schema.ts 的 AUDIT_EVENTS_DDL 建表，与 001/002 SQL 迁移形成两条来源；批负责人实证"
-    },
-    {
       "id": "B35-DEFER-08",
       "title": "审计功能在 90 机未启用（audit_events 表不存在）",
       "to": "B35 批末/后续",
@@ -562,6 +602,18 @@
       "title": "审计 orgId 无调用方传值",
       "to": "后续 issue（或 I06 顺带）",
       "reason": "AuditEventInput.orgId 为新增可选字段，现有调用方（session.service 等）未传，实际落 NULL。需在调用点补 orgId: handle.orgId"
+    },
+    {
+      "id": "B35-DEFER-10",
+      "title": "设计文档 R1 未提 org_config，导致 org_node 与其职责重叠",
+      "to": "契约/设计文档修订",
+      "reason": "R1 设计 :131/:169 写\"无 org_node 运行时代码\"，但实际已有 org_config(B29-I19) 与 org_membership(DP-4)。设计落后于实现，是本批拆解失误的根源"
+    },
+    {
+      "id": "B35-DEFER-11",
+      "title": "org-node.repository.list() 无参全表 SELECT 与头注释不符",
+      "to": "后续触碰该文件时修",
+      "reason": "批负责人 nit 放行：行为无问题（org 注册表为全局小表、本条无 HTTP 面），但注释声称不接受无 org 的 list"
     }
   ],
   "self_check": {
@@ -597,6 +649,12 @@
       "who": "项目负责人",
       "change": "I05/I08 白名单补 schema.ts DDL 镜像文件",
       "reason": "拆解时漏了「迁移文件与 schema.ts DDL 必须同步」这一模式；I05 执行方实测暴露（audit/migrations/schema.ts），I08 未派前置补"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "项目负责人",
+      "change": "裁定 org_node/org_config 职责分离 + members 真相源收敛",
+      "reason": "执行方报\"两张组织表\"；核实两表同拿 org_id 做主键；真机 org_config 1 行、org_membership 0 行，迁移成本低"
     }
   ]
 }
