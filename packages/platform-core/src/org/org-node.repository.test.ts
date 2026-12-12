@@ -332,7 +332,7 @@ describe('装配：判据 3（org.module 注册 org_node 仓储 + W1 两个槽�
     expect(runtime.scheduleRepository).toBeDefined();
   });
 
-  it('休眠时不为 orgNodeRepository / W1 两个槽位建任何东西（零副作用）', () => {
+  it('休眠时不为 orgNodeRepository 建任何东西（零副作用）', () => {
     let created = 0;
     const runtime = createOrgRuntime(
       {},
@@ -346,23 +346,36 @@ describe('装配：判据 3（org.module 注册 org_node 仓储 + W1 两个槽�
     expect(runtime.dormant).toBe(true);
     expect(created).toBe(0);
     expect(runtime.orgNodeRepository).toBeUndefined();
-    // 判据 3：休眠态两个槽位仍 undefined（不许"没 PG 也把服务建起来"）
-    expect(runtime.orgMembersService).toBeUndefined();
-    expect(runtime.projectAccess).toBeUndefined();
   });
 
   it('W1 两个槽位在激活态是真实例（B35-I11 接线后不再是死槽），token 稳定', () => {
-    const pool = new FakePoolWithEnd();
-    const runtime = createOrgRuntime(PG, { createPool: (): PgPoolWithEnd => pool });
+    const runtime = createOrgRuntime(PG, { createPool: (): PgPoolWithEnd => new FakePoolWithEnd() });
+    // token 稳定性是真契约，与接线状态无关
     expect(ORG_MEMBERS_SERVICE).toBe('ORG_MEMBERS_SERVICE');
     expect(PROJECT_REPOSITORY).toBe('PROJECT_REPOSITORY');
-    // 判据 1/2：实例真的被建出来，不是"工厂返回 runtime.xxx"但没有地方赋值的空转
+    // 判据 1/2：实例真的被建出来，不是"工厂返回 runtime.xxx"但没人赋值的空转
+    expect(runtime.orgMembersService).not.toBeUndefined();
     expect(runtime.orgMembersService).toBeInstanceOf(OrgMembersService);
+    // `PROJECT_REPOSITORY` 只吐仓储；守卫与仓储共用同一个实例（否则守卫读不到仓储写的 project_member 行）
+    expect(runtime.projectAccess).not.toBeUndefined();
     expect(runtime.projectAccess?.repository).toBeInstanceOf(ProjectRepository);
-    // 守卫与仓储共用同一个仓储实例（否则守卫读不到仓储写的 project_member 行）
     expect(runtime.projectAccess?.guard).toBeInstanceOf(ProjectRbacGuard);
-    // 槽位已随 runtime 返回，不再需要外部就地赋值
-    expect(runtime).toHaveProperty('orgMembersService');
-    expect(runtime).toHaveProperty('projectAccess');
+  });
+
+  it('W1 两个槽位在休眠态仍 undefined（没有 PG 就一个实例都不建）', () => {
+    let created = 0;
+    const runtime = createOrgRuntime(
+      {},
+      {
+        createPool: (): PgPoolWithEnd => {
+          created += 1;
+          return new FakePoolWithEnd();
+        },
+      },
+    );
+    expect(runtime.dormant).toBe(true);
+    expect(created).toBe(0);
+    expect(runtime.orgMembersService).toBeUndefined();
+    expect(runtime.projectAccess).toBeUndefined();
   });
 });
