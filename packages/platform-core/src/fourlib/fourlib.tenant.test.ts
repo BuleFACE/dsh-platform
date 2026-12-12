@@ -26,7 +26,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { MemoryFourLibProvider } from './memory-provider.js';
 import { PgFourLibProvider } from './pg-provider.js';
-import { PgOwnershipRegistry } from './pg-ownership.js';
+import { OwnershipCrossOrgConflictError, PgOwnershipRegistry } from './pg-ownership.js';
 import { resolveOrgId } from './provider.js';
 import { mergeResources } from './merge.js';
 import { resolveParams } from './params.js';
@@ -71,6 +71,19 @@ function stripCommentsAndWs(sql: string): string {
     .filter((line) => !line.trimStart().startsWith('--'))
     .join('\n')
     .replace(/\s+/g, '');
+}
+
+/**
+ * 捕获跨租户抢注错误并断言类型（B35-I13）：HTTP 层要能按 `code` / `status` 分流出 403，
+ * 不能靠匹配中文串，也不能与"PG 连不上"混成同一类错误。
+ */
+async function captureCrossOrg(fn: () => Promise<unknown>): Promise<OwnershipCrossOrgConflictError> {
+  const err = await fn().then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(err).toBeInstanceOf(OwnershipCrossOrgConflictError);
+  return err as OwnershipCrossOrgConflictError;
 }
 
 function bodyOf(sql: string): string {
@@ -289,12 +302,22 @@ describe('PG 归属表：写入落 org_id，读写都按 org_id 过滤', () => {
     expect(project?.params[0]).toBe('org-a');
   });
 
-  it('跨组织抢注同一个 assistant_id 被拒（不再静默覆盖原组织归属行）', async () => {
-    // 冲突且 org 不同 → ON CONFLICT ... WHERE 不成立 → RETURNING 无行
+  it('跨组织抢注同一个 assistant_id 被拒（不再静默覆盖原组织归属行），且带可判别错误码', async () => {
+    // 冲突且 org 不同 → ON CONFLICT ... WHERE 不成立 → RETURNING 无行 → 抛类型错误
     const pool = new RecordingPool(() => []);
     const registry = new PgOwnershipRegistry(pool, { orgId: 'org-b' });
-    await expect(registry.registerAssistant('u2', 'a1')).rejects.toThrow(/已被其它组织登记/);
-    await expect(registry.registerProject('u2', 'p1')).rejects.toThrow(/已被其它组织登记/);
+
+    const assistantErr = await captureCrossOrg(() => registry.registerAssistant('u2', 'a1'));
+    expect(assistantErr.code).toBe('OWNERSHIP_CROSS_ORG_CONFLICT');
+    expect(assistantErr.status).toBe(403);
+    expect(assistantErr.subject).toBe('assistant');
+    expect(assistantErr.message).toContain('已被其它组织登记');
+
+    const projectErr = await captureCrossOrg(() => registry.registerProject('u2', 'p1'));
+    expect(projectErr.code).toBe('OWNERSHIP_CROSS_ORG_CONFLICT');
+    expect(projectErr.status).toBe(403);
+    expect(projectErr.subject).toBe('project');
+    expect(projectErr.message).toContain('已被其它组织登记');
   });
 
   it('findAssistant / findProject / list* 选择器带 org_id 谓词', async () => {

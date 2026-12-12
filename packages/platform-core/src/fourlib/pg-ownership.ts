@@ -31,6 +31,26 @@ import type { FourLibProviderOptions } from './provider.js';
 import { normalizeOrgId } from './fourlib.types.js';
 import { resolveOrgId } from './provider.js';
 
+/**
+ * 跨租户抢注（B35-I13）：同一个**全局主键**（`assistant_id` / `project_id`）已被别的组织登记。
+ *
+ * 为什么要有类型而不是裸 `new Error(中文串)`：HTTP 层要能把它映射成 403 而不是把"PG 连不上"一起
+ * 映射成 503，也不该靠匹配中文串分流。`code` 给程序判，`status` 给适配层直接取，错误消息保持原文案。
+ * 触发条件不变（`ON CONFLICT` 命中既有行且 `WHERE org_id` 不匹配 → 0 行 → 抛），本类只补可判别性。
+ */
+export class OwnershipCrossOrgConflictError extends Error {
+  readonly code = 'OWNERSHIP_CROSS_ORG_CONFLICT';
+  readonly status = 403;
+
+  constructor(
+    readonly subject: 'assistant' | 'project',
+    readonly subjectId: string,
+  ) {
+    super(`fourlib ownership: ${subject} ${subjectId} 已被其它组织登记，跨租户抢注被拒绝`);
+    this.name = 'OwnershipCrossOrgConflictError';
+  }
+}
+
 export class PgOwnershipRegistry implements OwnershipRegistry {
   /** PG 持久化归属为生产路径：未登记主体一律拒绝，不允许“未登记”绕过作用域隔离。 */
   readonly strict = true;
@@ -56,9 +76,7 @@ export class PgOwnershipRegistry implements OwnershipRegistry {
       [this.boundOrgId, assistantId.trim(), userId.trim()],
     );
     if (result.rows.length === 0) {
-      throw new Error(
-        `fourlib ownership: assistant ${assistantId.trim()} 已被其它组织登记，跨租户抢注被拒绝`,
-      );
+      throw new OwnershipCrossOrgConflictError('assistant', assistantId.trim());
     }
   }
 
@@ -75,9 +93,7 @@ export class PgOwnershipRegistry implements OwnershipRegistry {
       [this.boundOrgId, projectId.trim(), userId.trim(), assistantId ? assistantId.trim() : null],
     );
     if (result.rows.length === 0) {
-      throw new Error(
-        `fourlib ownership: project ${projectId.trim()} 已被其它组织登记，跨租户抢注被拒绝`,
-      );
+      throw new OwnershipCrossOrgConflictError('project', projectId.trim());
     }
   }
 
