@@ -22,10 +22,20 @@
  *   - 仓储 `listAgents(orgId, {status, limit})` **只有 limit、没有 cursor**，且默认 100。
  *     本条用 `AGENT_SCAN_LIMIT = 1000` 一次取回再在内存里做 cursor 分页；超过 1000 个 agent 的组织
  *     分页会截断（回执 §五-3 登记为 B30 债务）。
+ *
+ * B36-I03 增量（补偿式归属登记，**不是事务**）：
+ *   identity 在库 `dsh`（`createSessionPgPool`），四库归属在库 `dsh_fourlib`
+ *   （`createFourLibPgPool`），两个连接池指向不同数据库，**跨库没有本地事务**。
+ *   因此这里只有补偿式一致性，没有“同事务提交”：
+ *   1. `repository.createAgent` 成功后调用可选的 `ownership.registerAssistant(uid, agentId)`；
+ *   2. 登记抛错 → 立刻 `setAgentStatus(agentId,'retired')` 把 agent 置废，并落审计 `status=failure` 带 code；
+ *   3. 补偿（置 retired）也抛错 → 返回 `503` + `AGENT_ORPHANED` 并落审计，**绝不静默 201**；
+ *   4. 未注入 `ownership` 时维持既有行为（无归属登记），装配接线不在本条白名单内。
  */
 
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AuditEventInput } from '../audit/audit.types.js';
 import {
   AGENT_STATUSES,
   type AgentIdentity,
@@ -70,6 +80,30 @@ export type AgentAuthResult =
 
 export interface AgentAuthPort {
   authorize(headers: Record<string, string | undefined>): AgentAuthResult;
+}
+
+/* ─────────────────────── B36-I03 归属登记 / 审计端口 ─────────────────────── */
+
+/** 归属登记失败、且补偿已把 agent 置 retired 时的错误码（可重试创建）。 */
+export const AGENT_OWNERSHIP_REGISTER_FAILED = 'AGENT_OWNERSHIP_REGISTER_FAILED';
+/** 归属登记与补偿退役**都**失败：agent 处于孤儿态，必须人工对账。 */
+export const AGENT_ORPHANED = 'AGENT_ORPHANED';
+
+/**
+ * 归属登记端口（`fourlib/ownership.ts` 的 `OwnershipRegistry.registerAssistant` 同形）。
+ *
+ * 为什么是可选依赖：identity 与四库分属两个库，装配侧是否把四库归属注册表接进来由
+ * 部署形态决定；缺省时本端点维持既有行为，不因未接线而构造失败。
+ * `orgId` 是可选第三参：四库注册表在构造时按实例绑定组织（`PgOwnershipRegistry`），
+ * 传了也只会被 2 参实现忽略；但适配器 / 测试桩可据此断言落库组织。
+ */
+export interface AgentOwnershipPort {
+  registerAssistant(userId: string, assistantId: string, orgId?: string): Promise<void>;
+}
+
+/** 审计端口（`AuditService.record` 同形）：登记失败与孤儿态都要留痕，且审计自爆不拖垮响应。 */
+export interface AgentAuditPort {
+  record(event: AuditEventInput): Promise<void> | void;
 }
 
 function headerValue(headers: Record<string, string | undefined>, name: string): string | undefined {
@@ -130,8 +164,15 @@ export interface AgentControllerOptions {
    * 由装配侧注入 `PresetRepository.get` 的薄封装；缺省时不做存在性校验（保留既有调用方口径）。
    */
   presetExists?: (presetId: string) => Promise<boolean>;
+  /**
+   * B36-I03：归属登记端口。缺省 = 不登记（保持既有装配口径）；接线后创建成功即登记，
+   * 失败走补偿（置 retired + 审计），补偿失败回 503 `AGENT_ORPHANED`。
+   */
+  ownership?: AgentOwnershipPort;
+  /** B36-I03：审计端口（可选）。登记失败 / 孤儿态各落一条 `status=failure` 事件。 */
+  audit?: AgentAuditPort;
   maxBodyBytes?: number;
-  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' | 'patch' | 'delete' }) => void;
+  onError?: (error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' | 'patch' | 'delete' | 'ownership' }) => void;
 }
 
 function jsonResponse(status: number, payload: unknown): AgentHttpResponse {
@@ -430,23 +471,113 @@ export class AgentController {
       }
     }
 
+    let created: AgentIdentity;
     try {
-      const created = await this.options.repository.createAgent({
+      created = await this.options.repository.createAgent({
         orgId: targetOrgId,
         displayName: body.name,
         // responsibleId 取令牌主体：谁建谁负责（契约里没有该字段，见文件头）
         responsibleId: subject.uid,
         ...(body.presetId === null ? {} : { presetId: body.presetId }),
       });
-      // B30-I24：201 回带 `presetId`（未绑定为 `null`），与 GET 详情同一字段口径；
-      // 列表项视图仍只用 `toAgentView`（不带 presetId）。
-      return jsonResponse(201, { ...toAgentView(created), presetId: created.presetId });
     } catch (error) {
       if (error instanceof IdentityConflictError) {
         return agentError(409, 'CONFLICT', 'agent 已存在', { orgId: targetOrgId, name: body.name });
       }
       this.notify(asError(error), { phase: 'create' });
       return agentError(503, 'UPSTREAM_UNAVAILABLE', 'agent 注册失败，稍后重试');
+    }
+
+    // B36-I03：创建（库 dsh）成功后补偿式登记归属（库 dsh_fourlib）——跨库无本地事务。
+    const ownershipFailure = await this.registerOwnership(created, subject, targetOrgId);
+    if (ownershipFailure !== null) return ownershipFailure;
+
+    // B30-I24：201 回带 `presetId`（未绑定为 `null`），与 GET 详情同一字段口径；
+    // 列表项视图仍只用 `toAgentView`（不带 presetId）。
+    return jsonResponse(201, { ...toAgentView(created), presetId: created.presetId });
+  }
+
+  /**
+   * B36-I03 补偿式归属登记。返回 null = 登记成功（或未接线），否则返回错误响应。
+   *
+   * 顺序不可交换：先 create 后 register，登记失败就**反向补偿**（retired），而不是试图回滚
+   * 一个不存在的跨库事务。登记失败但补偿成功 → 503 `AGENT_OWNERSHIP_REGISTER_FAILED`；
+   * 补偿也失败 → 503 `AGENT_ORPHANED`（agent 留在 active 但无归属，必须人工对账）。
+   */
+  private async registerOwnership(
+    created: AgentIdentity,
+    subject: AgentSubject,
+    orgId: string,
+  ): Promise<AgentHttpResponse | null> {
+    const ownership = this.options.ownership;
+    if (ownership === undefined) return null;
+
+    try {
+      await ownership.registerAssistant(subject.uid, created.agentId, orgId);
+      return null;
+    } catch (error) {
+      const registerError = asError(error);
+      this.notify(registerError, { phase: 'ownership' });
+
+      // 补偿：把刚建好的 agent 置 retired（identity 库本地单库更新，可重试，不需要事务）。
+      try {
+        await this.options.repository.setAgentStatus(created.agentId, 'retired');
+      } catch (compensateError) {
+        const orphaned = asError(compensateError);
+        this.notify(orphaned, { phase: 'ownership' });
+        await this.recordOwnershipFailure(created, subject, orgId, AGENT_ORPHANED, {
+          registerError: registerError.message,
+          compensateError: orphaned.message,
+        });
+        return agentError(
+          503,
+          AGENT_ORPHANED,
+          '归属登记失败且补偿退役失败，agent 处于孤儿状态，需人工对账',
+          { agentId: created.agentId, code: AGENT_ORPHANED, orgId },
+        );
+      }
+
+      await this.recordOwnershipFailure(created, subject, orgId, AGENT_OWNERSHIP_REGISTER_FAILED, {
+        registerError: registerError.message,
+      });
+      return agentError(
+        503,
+        AGENT_OWNERSHIP_REGISTER_FAILED,
+        '归属登记失败，agent 已置为 retired，可稍后重试创建',
+        { agentId: created.agentId, code: AGENT_OWNERSHIP_REGISTER_FAILED, orgId, retired: true },
+      );
+    }
+  }
+
+  /** 登记失败的审计落痕：`status=failure` + `payload.code`；审计自爆不改变响应。 */
+  private async recordOwnershipFailure(
+    created: AgentIdentity,
+    subject: AgentSubject,
+    orgId: string,
+    code: string,
+    extra: Record<string, unknown>,
+  ): Promise<void> {
+    const audit = this.options.audit;
+    if (audit === undefined) return;
+    try {
+      await audit.record({
+        scope: 'assistant',
+        action: 'agent.ownership.register',
+        status: 'failure',
+        resourceType: 'agent',
+        resourceId: created.agentId,
+        orgId,
+        principal: { type: 'user', id: subject.uid },
+        payload: {
+          code,
+          assistantId: created.agentId,
+          ownerUserId: subject.uid,
+          orgId,
+          ...extra,
+        },
+      });
+    } catch (error) {
+      this.notify(asError(error), { phase: 'ownership' });
     }
   }
 
@@ -602,7 +733,10 @@ export class AgentController {
     }
   }
 
-  private notify(error: Error, context: { phase: 'auth' | 'create' | 'list' | 'get' | 'patch' | 'delete' }): void {
+  private notify(
+    error: Error,
+    context: { phase: 'auth' | 'create' | 'list' | 'get' | 'patch' | 'delete' | 'ownership' },
+  ): void {
     try {
       this.options.onError?.(error, context);
     } catch {
