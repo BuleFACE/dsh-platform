@@ -6,7 +6,7 @@
   "base_branch": "main",
   "pr_target": "batch/35",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 16,
+  "total_issues": 17,
   "gates": {
     "G0": {
       "date": "2026-12-12",
@@ -49,6 +49,9 @@
     ],
     "4": [
       "B35-I14"
+    ],
+    "6": [
+      "B35-I17"
     ]
   },
   "critical_path": [
@@ -137,8 +140,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- members",
       "evidence_tier": "B",
       "on_fail": "fail-open（移除后仍可访问）即退回",
-      "status": "merged",
-      "status_note": "2026-12-12 批负责人批准：白名单 5/5、CI 2129da29 5/5；补了顶层 orgId（I05 口径）+ 三处断言 + 跨组织归属用例；rebase 到 49892f70（原 base 早于 I05，无 orgId 字段）。squash 合入 → c8e5d0f5，issue #370 关闭",
+      "status": "merged_unreachable",
+      "status_note": "2026-12-12 批负责人批准：白名单 5/5、CI 2129da29 5/5；补了顶层 orgId（I05 口径）+ 三处断言 + 跨组织归属用例；rebase 到 49892f70（原 base 早于 I05，无 orgId 字段）。squash 合入 → c8e5d0f5，issue #370 关闭 ｜ 2026-12-12 项目负责人核查 + 批负责人复核（app.module.ts:33-34 明确「刻意不 import OrgModule/IdentityModule」）：代码合入但运行时不可达 【2026-12-12 重大标注】**代码已合入但运行时端点未装配**：mount 路径未注册 members/projects 路由，org.module 未被 app.module 挂载。功能不可达，归 I14（members）/ I17（projects）收口。 ｜ 端点装配归 I14（members）/ I17（projects）；本条代码已合但运行时不可达",
       "input_baseline": [
         "packages/platform-core/src/org/org-config.repository.ts（members 存储参考）",
         "packages/platform-core/src/org/org-config.controller.ts（controller 范式参考）",
@@ -188,8 +191,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- project",
       "evidence_tier": "B",
       "on_fail": "跨项目越权用例失败即退回",
-      "status": "merged",
-      "status_note": "2026-12-12 批负责人批准：白名单 4/4、CI 5/5（实际合入 head 1f15952a，事后复核 5/5 + 集成 CI 绿）；外键改 pg_constraint 判重 ALTER（既有库也能补约束）。createProjectAccess 零调用方，DI 归 I11",
+      "status": "merged_unreachable",
+      "status_note": "2026-12-12 批负责人批准：白名单 4/4、CI 5/5（实际合入 head 1f15952a，事后复核 5/5 + 集成 CI 绿）；外键改 pg_constraint 判重 ALTER（既有库也能补约束）。createProjectAccess 零调用方，DI 归 I11 ｜ 2026-12-12 项目负责人核查 + 批负责人复核（app.module.ts:33-34 明确「刻意不 import OrgModule/IdentityModule」）：代码合入但运行时不可达 【2026-12-12 重大标注】**代码已合入但运行时端点未装配**：mount 路径未注册 members/projects 路由，org.module 未被 app.module 挂载。功能不可达，归 I14（members）/ I17（projects）收口。 ｜ 端点装配归 I14（members）/ I17（projects）；本条代码已合但运行时不可达",
       "input_baseline": [
         "packages/platform-core/src/org/migrations/003_task.sql（含 org_id 的表范式参考）",
         "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（已有 project ownership 雏形，可参考命名）",
@@ -649,8 +652,8 @@
       "rollback": "还原 org.module.ts（git checkout）",
       "estimate": "0.3 人日 / 1 文件",
       "on_fail": "dormant 态被破坏（无 PG 也建服务）即退回",
-      "status": "merged",
-      "status_note": "2026-12-12 批负责人批准：2 文件（白名单扩 +1 测试，issue §4 与 §7 判据 3 互斥）、CI 80405be0 5/5；激活态真建实例（dormant 早退后）、projectRepository→projectAccess、PROJECT_REPOSITORY 只吐仓储、更正 I01 错注释。遗留：audit 端口未注入 → 成员操作不写审计（I14）",
+      "status": "merged_unreachable",
+      "status_note": "2026-12-12 批负责人批准：2 文件（白名单扩 +1 测试，issue §4 与 §7 判据 3 互斥）、CI 80405be0 5/5；激活态真建实例（dormant 早退后）、projectRepository→projectAccess、PROJECT_REPOSITORY 只吐仓储、更正 I01 错注释。遗留：audit 端口未注入 → 成员操作不写审计（I14） ｜ 2026-12-12 项目负责人核查 + 批负责人复核（app.module.ts:33-34 明确「刻意不 import OrgModule/IdentityModule」）：代码合入但运行时不可达",
       "github_issue": 387,
       "pr": 394,
       "merged_sha": "e63f8697de554bd51c21e6e90fb7c2dba1fd3cf7"
@@ -763,7 +766,7 @@
     {
       "id": "B35-I14",
       "github_issue": 397,
-      "title": "org 成员操作接入审计端口（AuditModule）",
+      "title": "mount 装配 members 端点 + 传 audit（原 org.module 落点作废）",
       "wave": 4,
       "depends_on": [
         "B35-I02",
@@ -771,25 +774,31 @@
       ],
       "owner": "待派",
       "files": [
-        "packages/platform-core/src/org/org.module.ts"
+        "packages/platform-core/src/mount/mount.runtime.ts",
+        "packages/platform-core/src/mount/route-table.ts",
+        "packages/platform-core/src/mount/mount.module.ts",
+        "packages/platform-core/src/mount/mount.test.ts"
       ],
-      "whitelist_type": "[file] × 1（预期）",
+      "whitelist_type": "[file] × 4",
       "forbid": [
         "org/members.*（I02 地盘）",
         "audit/*"
       ],
       "goal": "成员 invite/changeRole/remove 在生产路径上写入审计事件（含顶层 orgId）",
       "criteria": [
-        "org.module 装配时把 AuditService.record 作为 audit 端口注入 createOrgMembersService",
-        "不伪造第二份 AuditService/池（必须用既有 AuditModule 提供的实例）",
-        "用例断言注入后成员操作产生审计事件且顶层 orgId 为目标组织"
+        "POST /v1/orgs/:orgId/members 经 handle() 可达（返回非 null）",
+        "GET /v1/orgs/:orgId/members 可达",
+        "端点收到的 service 是真实 OrgMembersService（toBeInstanceOf）",
+        "端点 service 内部 audit 是真实 AuditService（toBeInstanceOf）——证明整条链通",
+        "休眠态 membersEndpoint 为 dormantEndpoint，created === 0",
+        "既有 mount 用例不回归"
       ],
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- members",
       "evidence_tier": "B",
       "on_fail": "在 org.module 里 new 一个 AuditService 充当审计即退回",
       "estimate": "0.3 人日 / 1 文件",
       "status": "dispatched",
-      "status_note": "【批负责人 2026-12-12 从 I11 遗留拆出】I11 装配未传 audit（理由成立：audit 自带池与 PLATFORM_CONFIG，自造一份等于伪造审计），故 I02 判据 4「角色变更写审计」目前只在测试成立，生产不写 ｜ 2026-12-12 项目负责人定为硬门：I11 已合入（e63f8697）但未注入 audit，本条必须做（用既有 AuditService 注入，不得 new 第二份）"
+      "status_note": "2026-12-12 项目负责人重裁：I14 扩展为「mount 装配 members + 传 audit」，白名单 4 文件（含 mount.module.ts 注入 AuditService）。原 org.module.ts 落点作废（module 未挂载）。projects 端点因 I03 未交 controller，另开 I17"
     },
     {
       "id": "B35-I15",
@@ -832,7 +841,58 @@
       "estimate": "0.2 人日 / 1 文件",
       "on_fail": "若发现未配 gateway 时身份实际未注入（功能缺陷），立即停手报项目负责人——那就不再是补证据而是修 bug",
       "status": "pending",
-      "status_note": "【项目负责人 2026-12-12 拆出】批负责人最终复核发现：I06 只有纯函数测试，服务级测试里\"对话者\"出现 0 次。这是用户最初提的核心功能，不能只有纯函数级证据。本条只补证据，不改生产代码"
+      "status_note": "【项目负责人 2026-12-12 拆出】批负责人最终复核发现：I06 只有纯函数测试，服务级测试里\"对话者\"出现 0 次。这是用户最初提的核心功能，不能只有纯函数级证据。本条只补证据，不改生产代码 ｜ issue #398（批负责人开）；不阻塞封板，但封板说明须标注 I06 证据等级为\"中\"直到本条完成",
+      "github_issue": 398
+    },
+    {
+      "id": "B35-I17",
+      "title": "project 端点：最小 controller + mount 装配",
+      "wave": 6,
+      "depends_on": [
+        "B35-I03",
+        "B35-I14"
+      ],
+      "owner": "dev-agent-25",
+      "files": [
+        "packages/platform-core/src/org/project.controller.ts",
+        "packages/platform-core/src/org/project.controller.test.ts",
+        "packages/platform-core/src/mount/route-table.ts",
+        "packages/platform-core/src/mount/mount.runtime.ts"
+      ],
+      "whitelist_type": "[file] × 4",
+      "forbid": [
+        "org/project.repository.ts（I03 已合）",
+        "org/members.*",
+        "mount/mount.module.ts",
+        "fourlib/*、identity/*"
+      ],
+      "goal": "`/v1/projects` 经 mount 可达，项目 RBAC 守卫在真实请求链上生效",
+      "input_baseline": [
+        "org/project.repository.ts（I03 交付：ProjectRepository + ProjectRbacGuard + createProjectAccess 返回二元组）",
+        "org/members.controller.ts（controller 范式参考：handleHttp + 令牌作用域）",
+        "mount/route-table.ts:19-27（MOUNT_PATHS）与 :60-74（matchMountRoute）",
+        "mount/mount.runtime.ts:250-259（三元分发）"
+      ],
+      "criteria": [
+        "新增最小 controller：GET/POST `/v1/projects`（按 ProjectRepository 能力定，不贪多）",
+        "`MOUNT_PATHS` 加 `PROJECTS_PATH`；`matchMountRoute` 加 projects 分支",
+        "装配时注入真实 `ProjectRepository` 与 `ProjectRbacGuard`",
+        "判据：跨项目访问经真实请求链返回 403（ProjectRbacGuard 真跑）",
+        "判据：休眠态返回 dormant 响应"
+      ],
+      "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh-platform/core test -- project",
+      "expected_output": "/v1/projects 经 handle() 可达；跨项目 403；休眠态 dormant",
+      "evidence_tier": "B",
+      "autonomy": [
+        "controller 的端点集合按 I03 仓储能力裁剪，不新造业务语义",
+        "scope 从 USER_SCOPE_BY_ROLE 推导"
+      ],
+      "rollback": "删除 project.controller.* + 还原 mount 两文件",
+      "estimate": "0.5 人日 / 4 文件",
+      "on_fail": "跨项目未 403 即退回",
+      "status": "blocked",
+      "status_note": "【项目负责人 2026-12-12 拆出】I03 只交付仓储+guard，无 controller；mount 也未装配 projects 路由 → 功能不可达",
+      "github_issue": 401
     }
   ],
   "ownership_matrix": {
@@ -1063,6 +1123,12 @@
       "title": "I06 服务级证据缺口（至 I15 完成前）",
       "to": "I15 补齐",
       "reason": "session.service.test.ts 实测\"对话者\"0 次；\"未配 gateway 仍注入身份\"这条判据此前只有代码阅读 + 纯函数测试支撑"
+    },
+    {
+      "id": "B35-DEFER-30",
+      "title": "I02/I03 合入至 I14/I17 完成前：members/projects 端点不可达",
+      "to": "I14/I17 收口",
+      "reason": "mount 路径未注册这两条路由；org.module 未被 app.module 挂载（刻意设计，避免重复建池）"
     }
   ],
   "self_check": {
@@ -1260,6 +1326,24 @@
       "who": "B35 批负责人",
       "change": "记 DEFER-28：归属写侧零调用方 + OwnershipCrossOrgConflictError.status 无消费者",
       "reason": "项目负责人要求核查 403 的调用链；实测 register* 全仓 0 调用，status/code 只是可辨识、HTTP 映射未接"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "开 I15 issue #398（I06 服务级证据缺口）；判定不阻塞封板",
+      "reason": "功能代码正确但无服务级用例；证据可封板后补，但封板措辞不得称 R1-F 已\"验证\""
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I02/I03/I11 状态改 merged_unreachable；I14 暂停；记 DEFER-29",
+      "reason": "批负责人复核四条事实全成立：OrgModule 未挂载 → 成员 API 无路由、项目 RBAC 无端点、DI 槽位与 audit 注入均为死代码"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I14 扩为 4 文件（mount 装配 members + audit 注入）；新增 I17（project 端点）",
+      "reason": "OrgModule 未挂载，原落点作废；projects 侧 I03 无 controller，须单独补"
     }
   ],
   "w0_progress": {
