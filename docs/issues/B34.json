@@ -1,7 +1,7 @@
 {
   "batch": "B34",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T16:30:00+08:00",
+  "updated_at": "2026-12-12T16:40:00+08:00",
   "source": "交接提示词 20261212 + B33.json/契约/封板说明/latest.yaml 匿名 API 实读",
   "plan_doc": "docs/issues/B34.md",
   "ledger_doc": "docs/issues/B34.json",
@@ -10,38 +10,29 @@
   "base_sha_now": "28062f90767f3bfa4aef576fb9f6bbfee261295d",
   "pr_target": "batch/34",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 8,
+  "total_issues": 3,
   "gates": {
     "G0": {
       "date": "2026-12-12",
       "result": "passed",
-      "note": "范围全都要/90机升v59/旧栈保留；C7 单独批准加 C14"
+      "note": "2026-12-12 用户二次拍板：选 A 收缩——B34 只做欠账（清单/ARM64/整栈对齐复核）；身份链 R1 另起 B35；契约尾巴移出登记 doc_debt"
     },
     "G1": {
       "date": "2026-12-12",
       "result": "passed",
-      "note": "8 issues/3 waves/所有权互斥/DAG 无环"
+      "note": "收缩后 3 issues / 2 waves，文件所有权互斥，DAG 无环"
     }
   },
   "waves": {
     "0": [
       "B34-I01",
-      "B34-I02",
-      "B34-I03"
+      "B34-I02"
     ],
     "1": [
-      "B34-I04",
-      "B34-I05",
-      "B34-I06"
-    ],
-    "2": [
-      "B34-I07",
       "B34-I08"
     ]
   },
   "critical_path": [
-    "B34-I03",
-    "B34-I04",
     "B34-I08"
   ],
   "evidence_tiers": {
@@ -99,142 +90,67 @@
       "status_note": "无 ARM64 真机，证据止于 C 级，用户已认可"
     },
     {
-      "id": "B34-I03",
-      "title": "C7 暗坑收紧契约条款（C14）",
-      "wave": 0,
-      "depends_on": [],
-      "files": [
-        "docs/design/B33-总线契约-v2.md"
-      ],
-      "criteria": [
-        "§十三新增 C14：全开必须显式 *:*、空名单 fail-closed/ERROR 告警、启动打印生效口径",
-        "§十二加索引行",
-        "文末变更记录 +0.1",
-        "C7 正文一字未改"
-      ],
-      "verify_cmd": "grep -q '^| C14 ' docs/design/B33-总线契约-v2.md && git diff --stat | grep 'B33-总线契约-v2.md'",
-      "evidence_tier": "B",
-      "on_fail": "若 diff 命中 C7 正文即退回；破坏性变更必须新条款不就地改",
-      "status": "pending",
-      "status_note": "用户 2026-12-12 单独批准"
-    },
-    {
-      "id": "B34-I04",
-      "title": "空名单 fail-closed 实现",
-      "wave": 1,
-      "depends_on": [
-        "B34-I03"
-      ],
-      "files": [
-        "packages/platform-core/src/commands/config.ts",
-        "packages/platform-core/src/commands/config.test.ts",
-        "packages/platform-core/src/main.ts"
-      ],
-      "criteria": [
-        "on + 空名单 → 启动 ERROR 并拒绝启动",
-        "on + *:* → 全开且启动日志打印生效口径",
-        "单测覆盖两分支"
-      ],
-      "verify_cmd": "npm test -w @dsh/platform-core -- --runInBand commands/config",
-      "evidence_tier": "B",
-      "on_fail": "回到 I03 重审口径；不许放宽测试替代实现",
-      "status": "pending",
-      "status_note": ""
-    },
-    {
-      "id": "B34-I05",
-      "title": "兼容窗口关闭（C3）",
-      "wave": 1,
-      "depends_on": [],
-      "files": [
-        "packages/engine-bridge/src/runner.ts",
-        "packages/engine-bridge/src/config.ts",
-        "packages/engine-bridge/src/config.test.ts"
-      ],
-      "criteria": [
-        "缺 X-Org-Id 或会话未登记归属 → 400 INVALID_ARGUMENT",
-        "单测断言 v1 缺头被拒",
-        "v2 合法请求不受影响"
-      ],
-      "verify_cmd": "npm test -w @dsh/engine-bridge -- --runInBand config",
-      "evidence_tier": "B",
-      "on_fail": "退回；兼容窗口关闭须真机复验后才能标 A",
-      "status": "pending",
-      "status_note": ""
-    },
-    {
-      "id": "B34-I06",
-      "title": "MAX_DELIVER 与消费者脱钩",
-      "wave": 1,
-      "depends_on": [],
-      "files": [
-        "packages/agentd/src/worker.ts",
-        "packages/agentd/src/main.ts",
-        "packages/agentd/src/org-limiter.ts"
-      ],
-      "criteria": [
-        "MAX_DELIVER=3 常量删除",
-        "env 可配 AGENTD_MAX_DELIVER",
-        "ensureConsumer() 按 env 重建消费者",
-        "单测 env 改小后实际 max_deliver 生效"
-      ],
-      "verify_cmd": "npm test -w @dsh/agentd -- --runInBand",
-      "evidence_tier": "B",
-      "on_fail": "退回；不许只改常量不改消费者",
-      "status": "pending",
-      "status_note": ""
-    },
-    {
-      "id": "B34-I07",
-      "title": "session-persistence TRIMMED 判定接桥",
-      "wave": 2,
-      "depends_on": [],
-      "files": [
-        "packages/session-persistence-nats/src/persistence.ts",
-        "packages/session-persistence-nats/src/write-store.ts",
-        "packages/session-persistence-nats/test/persistence.test.ts",
-        "packages/engine-bridge/src/events/nats-store.ts"
-      ],
-      "criteria": [
-        "真桥产生 SESSION_EVENTS_TRIMMED（不靠假桥）",
-        "KV failed/retryable=false",
-        "单测覆盖 TRIMMED 路径"
-      ],
-      "verify_cmd": "npm test -w @dsh/session-persistence-nats -- --runInBand && npm test -w @dsh/engine-bridge -- --runInBand events/nats-store",
-      "evidence_tier": "B",
-      "on_fail": "拆小重派：若跨包改动 >0.5 人日，拆成判定与接桥两棒",
-      "status": "pending",
-      "status_note": ""
-    },
-    {
       "id": "B34-I08",
-      "title": "90 机升 v59 真机复核",
-      "wave": 2,
-      "depends_on": [
-        "B34-I04",
-        "B34-I05",
-        "B34-I06",
-        "B34-I07"
-      ],
+      "title": "90 机整栈对齐封板物 + 真机复核",
+      "wave": 1,
+      "depends_on": [],
       "files": [
         "docs/reviews/B34-90机-v59-真机复验-回执.md"
       ],
       "criteria": [
-        "9 Deployment 全 Running",
-        "/healthz 200、/health 200",
-        "建会话→turn→close 全通",
-        "未授权 401 对照",
-        "每条判据带机器/镜像 sha/时间"
+        "platform-core / engine-bridge / dsh-runtime = v59，portal = v6（对齐 latest.yaml）",
+        "9 Deployment 全 1/1，无新增重启",
+        "/healthz 200、portal /health 200",
+        "建会话→turn→close 全通；未授权 401 对照",
+        "查清 portal 既有 2 次重启（123m 前）原因，写进回执",
+        "每条判据带机器/镜像 sha/时间（A 级）"
       ],
-      "verify_cmd": "export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; kubectl get deploy -n dsh-agent-platform; curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:30310/healthz",
+      "verify_cmd": "export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; for d in platform-core engine-bridge dsh-runtime portal; do kubectl get deploy $d -n dsh-agent-platform -o jsonpath='{.spec.template.spec.containers[*].image}'; echo; done; curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:30310/healthz",
       "evidence_tier": "A",
-      "on_fail": "未跑真机写未执行；先 df 后 pull；不许 x86 冒充 ARM64",
+      "on_fail": "未跑真机写未执行；先 df；不许 x86 冒充 ARM64；portal 重启原因未查明不得宣称无回归",
       "status": "pending",
-      "status_note": "复核范围＝冒烟五步（用户默认）"
+      "status_note": "用户 2026-12-12 选 A；整栈对齐（非单 tag 切换），先 df 后 pull；旧栈保留作回滚载体"
     }
   ],
   "open_decisions": [],
-  "doc_debt": [],
+  "doc_debt": [
+    {
+      "id": "B34-DEFER-01",
+      "title": "C7 暗坑收紧契约条款（C14）",
+      "from": "原 B34-I03",
+      "to": "B35+",
+      "reason": "用户 2026-12-12 选 A：B34 收缩到欠账线；破坏性契约变更需单独批次报批",
+      "note": "用户已批准加 C14 的口径仍有效，只是移出本批"
+    },
+    {
+      "id": "B34-DEFER-02",
+      "title": "空名单 fail-closed 实现",
+      "from": "原 B34-I04",
+      "to": "B35+",
+      "reason": "依赖 C14；随契约线移出"
+    },
+    {
+      "id": "B34-DEFER-03",
+      "title": "兼容窗口关闭（C3）",
+      "from": "原 B34-I05",
+      "to": "B35+",
+      "reason": "契约尾巴，随线移出"
+    },
+    {
+      "id": "B34-DEFER-04",
+      "title": "MAX_DELIVER 与消费者脱钩",
+      "from": "原 B34-I06",
+      "to": "B35+",
+      "reason": "契约尾巴，随线移出"
+    },
+    {
+      "id": "B34-DEFER-05",
+      "title": "session-persistence TRIMMED 判定接桥",
+      "from": "原 B34-I07",
+      "to": "B35+",
+      "reason": "契约尾巴，随线移出"
+    }
+  ],
   "self_check": {
     "no_new_pvc": true,
     "runtime_dockerfile_untouched": true,
@@ -242,5 +158,9 @@
     "unverified_not_marked_done": true,
     "file_ownership_disjoint": true,
     "dag_acyclic": true
+  },
+  "next_batch": {
+    "id": "B35",
+    "scope": "身份链 R1（org/membership → agent_identity → OBO → 签名密钥），总闸门；另立 G0 立项，未拆解"
   }
 }
