@@ -4,9 +4,18 @@
  * 硬约束：
  * - list / get / upsert / delete / listAll 全部走参数化语句，谓词恒带
  *   `org_id + resource_type + scope + scope_id`（get/delete/upsert 再带 key），禁止全表扫描后内存过滤；
- * - 租户谓词恒以 `org_id IS NOT DISTINCT FROM $1` 打头（B35-I10）。用 IS NOT DISTINCT FROM 而非 `=`：
- *   `=` 在 org_id 为 NULL 时把谓词判成 UNKNOWN，连「未绑定组织」的存量行都读不到，本地/历史形态直接坏掉；
- *   IS NOT DISTINCT FROM 是 NULL 安全的等值比较，null 只命中 null，org-a 只命中 org-a，两个方向都不串；
+ * - 租户谓词恒以 `COALESCE(org_id, '') = COALESCE($1, '')` 打头（B35-I10 引入租户谓词，B35-I13 对齐索引）。
+ *   为什么是 COALESCE 而不是 `=`：`=` 在 org_id 为 NULL 时把谓词判成 UNKNOWN，连「未绑定组织」的存量行都
+ *   读不到，本地/历史形态直接坏掉。COALESCE 把两侧的 NULL 都归一成 ''，因此 NULL 只命中 NULL、
+ *   org-a 只命中 org-a，两个方向都不串 —— 与 IS NOT DISTINCT FROM 在**所有非空串取值上语义等价**
+ *   （唯一差别是 org_id 真的存了空串时会被当成"未绑定组织"；空串已在 `normalizeOrgId` 折叠成 NULL，
+ *   脏数据里的空串归入 NULL 空间属可接受）。
+ *   为什么必须换掉 IS NOT DISTINCT FROM：PostgreSQL 的 btree 用不了它，退化成全表扫描；
+ *   而 004 建的唯一索引是表达式索引
+ *   `(COALESCE(org_id,''), resource_type, scope, COALESCE(scope_id,''), key)` —— 只有写成
+ *   `COALESCE(...) = COALESCE($n, ...)` 才能整条命中该索引，get/delete/upsert 是全列匹配，
+ *   list 命中前缀，listAll 至少命中首列。`scope_id` 同理（platform 层恒 NULL）。
+ *   这条谓词改形的实际收益：把"谓词带 org_id"从正确性保证升级成"带 org_id 且不退化扫描"；
  * - 唯一性由 SQL 唯一索引 `uq_fourlib_resource_org` 保证（见 migrations/004：按 COALESCE 归一 NULL 的
  *   五元组，含 org_id）；
  * - 身份枚举 / 空值约束先在内存侧 `validateIdentity` 校验，SQL CHECK 兜底；
@@ -73,8 +82,8 @@ export class PgFourLibProvider implements FourLibProvider {
     const updated = await this.pool.query(
       `UPDATE fourlib_resources
          SET value = $6, label = $7, payload = $8::jsonb, updated_at = now()
-       WHERE org_id IS NOT DISTINCT FROM $1
-         AND resource_type = $2 AND scope = $3 AND scope_id IS NOT DISTINCT FROM $4 AND key = $5
+       WHERE COALESCE(org_id, '') = COALESCE($1, '')
+         AND resource_type = $2 AND scope = $3 AND COALESCE(scope_id, '') = COALESCE($4, '') AND key = $5
        RETURNING created_at, updated_at`,
       [orgId, input.resourceType, input.scope, scopeId, key, input.value, input.label ?? null, payload],
     );
@@ -115,8 +124,8 @@ export class PgFourLibProvider implements FourLibProvider {
     const orgId = resolveOrgId(this.boundOrgId, selector.orgId);
     const result = await this.pool.query(
       `SELECT * FROM fourlib_resources
-       WHERE org_id IS NOT DISTINCT FROM $1
-         AND resource_type = $2 AND scope = $3 AND scope_id IS NOT DISTINCT FROM $4
+       WHERE COALESCE(org_id, '') = COALESCE($1, '')
+         AND resource_type = $2 AND scope = $3 AND COALESCE(scope_id, '') = COALESCE($4, '')
        ORDER BY key ASC`,
       [orgId, selector.resourceType, selector.scope, selector.scopeId],
     );
@@ -133,8 +142,8 @@ export class PgFourLibProvider implements FourLibProvider {
     const orgId = resolveOrgId(this.boundOrgId, identity.orgId);
     const result = await this.pool.query(
       `SELECT * FROM fourlib_resources
-       WHERE org_id IS NOT DISTINCT FROM $1
-         AND resource_type = $2 AND scope = $3 AND scope_id IS NOT DISTINCT FROM $4 AND key = $5`,
+       WHERE COALESCE(org_id, '') = COALESCE($1, '')
+         AND resource_type = $2 AND scope = $3 AND COALESCE(scope_id, '') = COALESCE($4, '') AND key = $5`,
       [orgId, identity.resourceType, identity.scope, identity.scopeId, identity.key],
     );
     const row = result.rows[0];
@@ -151,8 +160,8 @@ export class PgFourLibProvider implements FourLibProvider {
     const orgId = resolveOrgId(this.boundOrgId, identity.orgId);
     const result = await this.pool.query(
       `DELETE FROM fourlib_resources
-       WHERE org_id IS NOT DISTINCT FROM $1
-         AND resource_type = $2 AND scope = $3 AND scope_id IS NOT DISTINCT FROM $4 AND key = $5
+       WHERE COALESCE(org_id, '') = COALESCE($1, '')
+         AND resource_type = $2 AND scope = $3 AND COALESCE(scope_id, '') = COALESCE($4, '') AND key = $5
        RETURNING id`,
       [orgId, identity.resourceType, identity.scope, identity.scopeId, identity.key],
     );
@@ -163,7 +172,7 @@ export class PgFourLibProvider implements FourLibProvider {
     const scopedOrgId = resolveOrgId(this.boundOrgId, orgId);
     const result = await this.pool.query(
       `SELECT * FROM fourlib_resources
-       WHERE org_id IS NOT DISTINCT FROM $1
+       WHERE COALESCE(org_id, '') = COALESCE($1, '')
        ORDER BY resource_type ASC, scope ASC, scope_id ASC, key ASC`,
       [scopedOrgId],
     );

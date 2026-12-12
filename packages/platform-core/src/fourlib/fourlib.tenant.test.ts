@@ -8,7 +8,10 @@
  *    测试内自写的 filter 证明的是 filter 本身，不是生产查询，比没有用例更危险（I08 的前车之鉴）。
  *
  * 2. SQL 形状闸门（PG provider，录制查询）：`PgFourLibProvider` 发出的每一条语句都必须带
- *    `org_id IS NOT DISTINCT FROM $n` 谓词、INSERT 必须把 org_id 写进列清单、参数必须真的带上租户值。
+ *    `COALESCE(org_id, '') = COALESCE($n, '')` 谓词、INSERT 必须把 org_id 写进列清单、参数必须真的带上租户值。
+ *    谓词用 COALESCE 而非 IS NOT DISTINCT FROM 是 B35-I13 的索引对齐（004 的表达式唯一索引只认 COALESCE
+ *    形式；IS NOT DISTINCT FROM 不走 btree），两者在所有非空取值上语义等价 —— 断言跟着改形，但
+ *    「每条语句都带 org_id」这条语义一条没松。
  *    这一层证明的是「生产 SQL 带谓词、值真的传下去了」；PG 上的行为隔离仍需真库，见
  *    `fourlib.pg.integration.test.ts`（DSH_E2E_PG_URL 存在时才跑，本文件不把它当证据）。
  *
@@ -25,8 +28,12 @@ import { MemoryFourLibProvider } from './memory-provider.js';
 import { PgFourLibProvider } from './pg-provider.js';
 import { PgOwnershipRegistry } from './pg-ownership.js';
 import { resolveOrgId } from './provider.js';
+import { mergeResources } from './merge.js';
+import { resolveParams } from './params.js';
 import { contextLayers } from './scope-context.js';
 import { normalizeOrgId } from './fourlib.types.js';
+import { createFourLibProvider, createOwnershipRegistry, fourLibOrgIdFromConfig } from '../gateway/gateway.module.js';
+import type { PlatformConfig } from '../config/config.loader.js';
 import { FOURLIB_ORG_ID_DDL, FOURLIB_ORG_UNIQUE_DDL, FOURLIB_ORG_UNIQUE_DDL_DOWN } from './migrations/schema.js';
 import type { PgPoolLike, PgQueryRow } from './pg-pool.js';
 
@@ -186,7 +193,7 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
     expect(pool.queries).toHaveLength(2);
     const [update, insert] = pool.queries;
     expect(update?.text).toContain('UPDATE fourlib_resources');
-    expect(update?.text).toContain('WHERE org_id IS NOT DISTINCT FROM $1');
+    expect(update?.text).toContain("WHERE COALESCE(org_id, '') = COALESCE($1, '')");
     expect(update?.params[0]).toBe('org-a');
     expect(insert?.text).toContain('INSERT INTO fourlib_resources (org_id, resource_type, scope, scope_id, key, value, label, payload)');
     expect(insert?.params[0]).toBe('org-a');
@@ -195,7 +202,7 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
     expect(record.key).toBe('m1');
   });
 
-  it('list / get / delete / listAll：全部以 org_id IS NOT DISTINCT FROM $1 打头，参数带租户值', async () => {
+  it("list / get / delete / listAll：全部以 COALESCE(org_id, '') = COALESCE($1, '') 打头，参数带租户值", async () => {
     const pool = new RecordingPool(() => []);
     const provider = new PgFourLibProvider(pool);
 
@@ -206,11 +213,11 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
 
     expect(pool.queries).toHaveLength(4);
     for (const query of pool.queries) {
-      expect(query.text).toContain('org_id IS NOT DISTINCT FROM $1');
+      expect(query.text).toContain("COALESCE(org_id, '') = COALESCE($1, '')");
       expect(query.params[0]).toBe('org-b');
     }
     // listAll 也必须落租户谓词：管理端台账不许跨组织全表捞
-    expect(pool.queries[3]?.text).toContain('WHERE org_id IS NOT DISTINCT FROM $1');
+    expect(pool.queries[3]?.text).toContain("WHERE COALESCE(org_id, '') = COALESCE($1, '')");
     expect(pool.queries[3]?.text).toContain('ORDER BY resource_type ASC, scope ASC, scope_id ASC, key ASC');
   });
 
@@ -251,6 +258,12 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
     expect(pool.queries.length).toBeGreaterThanOrEqual(6);
     for (const query of pool.queries) {
       expect(query.text).toContain('org_id');
+      // B35-I13 加固：不仅"带 org_id"，且带的是**能走 004 表达式索引**的 COALESCE 谓词形态，
+      // 且再没有任何一条语句退回 btree 用不了的 IS NOT DISTINCT FROM。
+      expect(query.text).not.toContain('IS NOT DISTINCT FROM');
+      if (query.text.includes('WHERE')) {
+        expect(query.text).toContain("COALESCE(org_id, '') = COALESCE(");
+      }
     }
   });
 });
@@ -265,10 +278,14 @@ describe('PG 归属表：写入落 org_id，读写都按 org_id 过滤', () => {
 
     const [assistant, project] = pool.queries;
     expect(assistant?.text).toContain('INSERT INTO fourlib_assistant_ownership (org_id, assistant_id, owner_user_id)');
-    expect(assistant?.text).toContain('WHERE fourlib_assistant_ownership.org_id IS NOT DISTINCT FROM EXCLUDED.org_id');
+    expect(assistant?.text).toContain(
+      "WHERE COALESCE(fourlib_assistant_ownership.org_id, '') = COALESCE(EXCLUDED.org_id, '')",
+    );
     expect(assistant?.params[0]).toBe('org-a');
     expect(project?.text).toContain('INSERT INTO fourlib_project_ownership (org_id, project_id, owner_user_id, assistant_id)');
-    expect(project?.text).toContain('WHERE fourlib_project_ownership.org_id IS NOT DISTINCT FROM EXCLUDED.org_id');
+    expect(project?.text).toContain(
+      "WHERE COALESCE(fourlib_project_ownership.org_id, '') = COALESCE(EXCLUDED.org_id, '')",
+    );
     expect(project?.params[0]).toBe('org-a');
   });
 
@@ -290,7 +307,7 @@ describe('PG 归属表：写入落 org_id，读写都按 org_id 过滤', () => {
     await registry.listProjects();
 
     for (const query of pool.queries) {
-      expect(query.text).toContain('org_id IS NOT DISTINCT FROM $1');
+      expect(query.text).toContain("COALESCE(org_id, '') = COALESCE($1, '')");
       expect(query.params[0]).toBe('org-a');
     }
   });
@@ -407,5 +424,87 @@ describe('接线闸门：migrate.ts 必须真的执行 004，且顺序在 001/00
     expect(atOrgId).toBeGreaterThan(atOwnership);
     // 004 引用 org_id 列，必须排在 003 加列之后
     expect(atOrgUnique).toBeGreaterThan(atOrgId);
+  });
+});
+
+/**
+ * B35-I13 · 装配闸门：#393 的故障是「provider 装配时没传 orgId → 线上所有四库写入落 org_id = NULL，
+ * 而任何真实组织的读谓词都命中不了 NULL 行 = 写得进去、谁都读不出来」。
+ * 下面用真实的装配函数 + 录制池断言，不另写过滤器、不硬编码常量：
+ * - orgId 来自 `config.org.orgId`（即 `DSH__ORG__ORGID`，与 org 面 `readOrgAuthEnv` 同键）；
+ * - PG 模式缺组织时 fail-closed 抛错，不允许"起来但静默落 NULL 空间"。
+ */
+describe('装配闸门：GatewayModule 把部署级组织钉进四库 provider（B35-I13）', () => {
+  const configWith = (orgId: string): PlatformConfig => ({ org: { orgId } }) as unknown as PlatformConfig;
+
+  it('fourLibOrgIdFromConfig：取 config.org.orgId（DSH__ORG__ORGID），空白折叠成 null', () => {
+    expect(fourLibOrgIdFromConfig(configWith(' org-a '))).toBe('org-a');
+    expect(fourLibOrgIdFromConfig(configWith(''))).toBeNull();
+    expect(fourLibOrgIdFromConfig(configWith('   '))).toBeNull();
+  });
+
+  it('装配出的 provider 携带真实组织：upsert 的 SQL 参数位就是部署组织，且谓词是索引可用的 COALESCE 形态', async () => {
+    const pool = new RecordingPool((text) =>
+      text.startsWith('INSERT') ? [{ created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' }] : [],
+    );
+    const provider = createFourLibProvider(pool, fourLibOrgIdFromConfig(configWith('org-a')));
+    const record = await provider.upsert({ resourceType: 'param', scope: 'platform', key: 'theme', value: 'v' });
+
+    expect(record.orgId).toBe('org-a');
+    expect(pool.queries.length).toBeGreaterThanOrEqual(2);
+    for (const query of pool.queries) {
+      expect(query.params[0]).toBe('org-a');
+      expect(query.text).not.toContain('IS NOT DISTINCT FROM');
+    }
+    expect(pool.queries[0]?.text).toContain("WHERE COALESCE(org_id, '') = COALESCE($1, '')");
+  });
+
+  it('PG 模式下组织为空 → fail-closed 抛错（不静默落 NULL 组织空间）', () => {
+    const pool = new RecordingPool(() => []);
+    expect(() => createFourLibProvider(pool, null)).toThrow(/DSH__ORG__ORGID/);
+    // 归属注册表同口径：登记与断言必须同一个组织，否则归属闸门退化成"谁都拦"
+    expect(() => createOwnershipRegistry(pool, null)).toThrow(/DSH__ORG__ORGID/);
+    // 有组织时正常装配
+    expect(() => createFourLibProvider(pool, 'org-a')).not.toThrow();
+    expect(() => createOwnershipRegistry(pool, 'org-a')).not.toThrow();
+  });
+
+  it('内存模式（本地/mock）允许不绑组织；绑了就按绑定组织读写', async () => {
+    const unbound = createFourLibProvider(null, null);
+    const nullRecord = await unbound.upsert({ resourceType: 'rule', scope: 'platform', key: 'k', value: 'v' });
+    expect(nullRecord.orgId).toBeNull();
+
+    const bound = createFourLibProvider(null, 'org-a');
+    const boundRecord = await bound.upsert({ resourceType: 'rule', scope: 'platform', key: 'k', value: 'v' });
+    expect(boundRecord.orgId).toBe('org-a');
+    expect(await bound.list({ resourceType: 'rule', scope: 'platform', scopeId: null, orgId: 'org-b' })).toEqual([]);
+  });
+
+  it('接线闸门：模块 provider 工厂把 config 组织传进装配函数（不是只加了个函数没人调）', () => {
+    const source = readFileSync(path.join(__dirname, '..', 'gateway', 'gateway.module.ts'), 'utf8');
+    expect(source).toContain('inject: [FOURLIB_POOL, PLATFORM_CONFIG]');
+    expect(source).toContain('createFourLibProvider(pool, fourLibOrgIdFromConfig(config))');
+    expect(source).toContain('createOwnershipRegistry(pool, fourLibOrgIdFromConfig(config))');
+    // 旧装配（不传 orgId）必须彻底消失
+    expect(source).not.toContain('new PgFourLibProvider(pool)');
+    expect(source).not.toContain('new PgOwnershipRegistry(pool)');
+  });
+
+  it('调用方接入：merge / params 把请求上下文组织透传进选择器（无组织时回落绑定组织）', async () => {
+    const provider = new MemoryFourLibProvider({ orgId: 'org-a' });
+    await provider.upsert({ resourceType: 'param', scope: 'platform', key: 'theme', value: 'org-a 默认' });
+    await provider.upsert({ resourceType: 'rule', scope: 'platform', key: 'rule-a', value: 'org-a 规则' });
+
+    // 别的组织按自己的上下文取数：拿不到 org-a 的行
+    expect((await resolveParams(provider, { userId: 'u1', orgId: 'org-b' })).size).toBe(0);
+    expect((await mergeResources(provider, 'rule', { userId: 'u1', orgId: 'org-b' })).entries).toHaveLength(0);
+
+    // 本组织上下文：拿得到
+    expect((await resolveParams(provider, { userId: 'u1', orgId: 'org-a' })).get('theme')?.value).toBe('org-a 默认');
+    expect((await mergeResources(provider, 'rule', { userId: 'u1', orgId: 'org-a' })).entries).toHaveLength(1);
+
+    // 上下文没带组织（undefined）：显式 null 会把读链路打空，所以必须回落到实例绑定的部署组织
+    expect((await resolveParams(provider, { userId: 'u1' })).get('theme')?.value).toBe('org-a 默认');
+    expect((await mergeResources(provider, 'rule', { userId: 'u1' })).entries).toHaveLength(1);
   });
 });
