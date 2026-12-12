@@ -754,9 +754,11 @@
       "rollback": "还原 3 文件（git checkout）",
       "estimate": "0.5 人日 / 5 文件",
       "on_fail": "provider 仍不带 orgId 或 selector 仍缺 orgId 即退回",
-      "status": "blocked",
-      "status_note": "【项目负责人 2026-12-12 扩充】原判据只做装配；批负责人指出真性能债：索引建在 `COALESCE(org_id,'')`，谓词写 `IS NOT DISTINCT FROM` → PG 不走索引，003/004 索引全白建。故本条一并改谓词。**认 I10 的 004 表达式索引方案**（覆盖 org_id NULL 与 scope_id NULL 两处，优于我原裁的 legacy 部分索引）。 ｜ 004 已核实覆盖 org_id NULL 与 scope_id NULL 两处；003 的 idx_fourlib_resources_org 仍在（004 只删 uq_fourlib_resource 约束与 uq_fourlib_resource_platform 索引）",
-      "github_issue": 393
+      "status": "merged",
+      "status_note": "【项目负责人 2026-12-12 扩充】原判据只做装配；批负责人指出真性能债：索引建在 `COALESCE(org_id,'')`，谓词写 `IS NOT DISTINCT FROM` → PG 不走索引，003/004 索引全白建。故本条一并改谓词。**认 I10 的 004 表达式索引方案**（覆盖 org_id NULL 与 scope_id NULL 两处，优于我原裁的 legacy 部分索引）。 ｜ 004 已核实覆盖 org_id NULL 与 scope_id NULL 两处；003 的 idx_fourlib_resources_org 仍在（004 只删 uq_fourlib_resource 约束与 uq_fourlib_resource_platform 索引） ｜ 2026-12-12 批负责人批准：6 文件、CI 57e13d49 5/5；装配绑 config.org.orgId（PG 空即抛错，useFactory 期）；provider 与归属表同组织；谓词 COALESCE 对齐 004 索引（残留 IS NOT DISTINCT FROM 全在注释）；装配闸门 6 例验真路径 【已合入 5241d829】批负责人实证：requirePgOrgId 在 useFactory 执行期抛（真 fail-closed）；装配闸门 6 例验真路径；createOwnershipRegistry 同绑组织；谓词全换 COALESCE，IS NOT DISTINCT FROM 仅存于注释",
+      "github_issue": 393,
+      "pr": 396,
+      "merged_sha": "5241d829d6a06ddcb71b1db7996523c619d74249"
     },
     {
       "id": "B35-I14",
@@ -1000,6 +1002,12 @@
       "title": "OrgMembersService 将有两个实例（identity.module 与 org.module 各 new 一个）",
       "to": "后续批次收敛为单一实例",
       "reason": "I12 在 identity.module.ts 里 createOrgMembersService({pool}) 供 exchange 只读用；I11 在 org.module.ts 里 createOrgMembersService({pool,audit}) 供成员写用。前者无 audit（只读不写，正确），后者有。行为不冲突但同一定义两处实例化，未来易漂移"
+    },
+    {
+      "id": "B35-DEFER-27",
+      "title": "归属表 list* 仍顺序扫描（003 建的是裸 (org_id) 索引，COALESCE 谓词用不上）；fourlib.types.ts:31 注释残留 IS NOT DISTINCT FROM 字样",
+      "to": "若有真库数据量与慢查询证据再补表达式索引（需新迁移）",
+      "reason": "**判断依据不是\"性能债\"三个字**：归属表数据量 = assistant 数 + project 数（每 entity 一行，通常几十到几百行）；find* 走主键不受影响，只有 list* 全表扫；补索引要新迁移，收益小于成本。注释残留不影响行为"
     }
   ],
   "self_check": {
@@ -1185,10 +1193,16 @@
       "who": "B35 批负责人",
       "change": "I12 批准并合入（PR #392 → 6ec6255a）；关闭 I10 返工 PR #395（项目负责人裁定保留 COALESCE 方案）；I14 转 dispatched（audit 注入硬门）",
       "reason": "I12 三硬约束逐条核实；#395 属优化非纠错，批次收口不切换方案；audit 缺口由 I14 承接"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I13 批准并合入（PR #396 → 5241d829）；#397 正文补 @Global 实现口径；记 DEFER-27",
+      "reason": "装配闸门与 fail-closed 时机均核实；归属表 list* 顺序扫描按\"数据量小、find* 不受影响\"记债不立条"
     }
   ],
   "w0_progress": {
-    "note": "已合 13 条（+I12 → 6ec6255a）；在跑/待补 I13(#393)、I14(#397)；I11 已合但 audit 未注入"
+    "note": "已合 14 条（+I13 → 5241d829）；I14(#397) 硬门待补（audit 注入）；其余全部合并"
   },
   "lessons": {
     "title": "本批病灶：判据只验\"改的那半边\"",
