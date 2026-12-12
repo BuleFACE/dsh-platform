@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PlatformConfig } from '../config/config.loader.js';
 import type { PgPoolLike, PgQueryRow } from './pg-pool.js';
+import { AUDIT_EVENTS_DDL } from './migrations/schema.js';
 import {
   AuditService,
   resolveAuditActor,
@@ -483,5 +486,45 @@ describe('B29-I07 审计主体（payload.principal + actor 前缀）', () => {
     // 降级缓冲里的事件仍带 orgId，PG 恢复后补写不丢组织维度
     const page = await service.query({ action: 'org.create' });
     expect(page.items[0]!.orgId).toBe('org-1');
+  });
+});
+
+/**
+ * B35-I05 判据 5 + 8：`AUDIT_EVENTS_DDL`（运行时建表口径，migrate.ts 只执行它、不读 .sql）
+ * 与 002 迁移的 org_id 定义防漂移。
+ *
+ * 只比 **列名 / 列类型 / 可空性**，不做全文逐字比对——DDL 是整表 CREATE、002 是 ALTER TABLE，
+ * 文本本就不同（见 issue #373 判据 5）。两份定义一旦分叉，本用例就红。
+ */
+describe('B35-I05 AUDIT_EVENTS_DDL ⇄ 002_audit_org_id.up.sql 防漂移', () => {
+  const upSql = readFileSync(path.join(__dirname, 'migrations', '002_audit_org_id.up.sql'), 'utf8');
+
+  /** 取真正声明列的那一行；跳过 `--` 注释行，避免把文件头的契约注释当成定义 */
+  const columnLine = (text: string): string =>
+    text.split('\n').find((line) => !line.trimStart().startsWith('--') && /\borg_id\b/i.test(line)) ?? '';
+
+  it('DDL 含 org_id，且类型/可空性与 002 的 ALTER 一致', () => {
+    expect(AUDIT_EVENTS_DDL).toMatch(/\borg_id\b/);
+    expect(upSql).toMatch(/ALTER\s+TABLE\s+audit_events\s+ADD\s+COLUMN\s+(IF\s+NOT\s+EXISTS\s+)?org_id/i);
+
+    const ddlLine = columnLine(AUDIT_EVENTS_DDL);
+    const sqlLine = columnLine(upSql);
+    expect(ddlLine, 'AUDIT_EVENTS_DDL 里找不到 org_id 列定义').not.toBe('');
+    expect(sqlLine, '002 迁移里找不到 org_id 的 ALTER 定义').not.toBe('');
+
+    // 列类型一致：两边都是 TEXT
+    expect(ddlLine).toMatch(/org_id\s+TEXT\b/i);
+    expect(sqlLine).toMatch(/org_id\s+TEXT\b/i);
+    // 可空性一致：两边都不带 NOT NULL（org_id 可空、历史行留 NULL 不回填）
+    expect(ddlLine).not.toMatch(/org_id\s+TEXT[^,]*NOT\s+NULL/i);
+    expect(sqlLine).not.toMatch(/org_id\s+TEXT[^,]*NOT\s+NULL/i);
+  });
+
+  it('DDL 里 org_id 列位于 payload 之后（新库列序与老库 ALTER 追加末尾对齐）', () => {
+    const lines = AUDIT_EVENTS_DDL.split('\n');
+    const payloadIdx = lines.findIndex((line) => /^\s*payload\s+JSONB/i.test(line));
+    const orgIdx = lines.findIndex((line) => /^\s*org_id\s+TEXT/i.test(line));
+    expect(payloadIdx).toBeGreaterThan(-1);
+    expect(orgIdx).toBeGreaterThan(payloadIdx);
   });
 });
