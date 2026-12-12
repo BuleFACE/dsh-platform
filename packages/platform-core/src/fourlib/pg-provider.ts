@@ -2,17 +2,31 @@
  * 四库 PG provider（IMP-5）：`FourLibProvider` 的真实 SQL 实现。
  *
  * 硬约束：
- * - list / get / upsert / delete 全部走参数化语句，谓词恒带
- *   `resource_type + scope + scope_id`（get/delete 再带 key），禁止全表扫描后内存过滤；
- * - 唯一性由 SQL 唯一约束 `uq_fourlib_resource (resource_type, scope, scope_id, key)` 保证；
+ * - list / get / upsert / delete / listAll 全部走参数化语句，谓词恒带
+ *   `org_id + resource_type + scope + scope_id`（get/delete/upsert 再带 key），禁止全表扫描后内存过滤；
+ * - 租户谓词恒以 `org_id IS NOT DISTINCT FROM $1` 打头（B35-I10）。用 IS NOT DISTINCT FROM 而非 `=`：
+ *   `=` 在 org_id 为 NULL 时把谓词判成 UNKNOWN，连「未绑定组织」的存量行都读不到，本地/历史形态直接坏掉；
+ *   IS NOT DISTINCT FROM 是 NULL 安全的等值比较，null 只命中 null，org-a 只命中 org-a，两个方向都不串；
+ * - 唯一性由 SQL 唯一索引 `uq_fourlib_resource_org` 保证（见 migrations/004：按 COALESCE 归一 NULL 的
+ *   五元组，含 org_id）；
  * - 身份枚举 / 空值约束先在内存侧 `validateIdentity` 校验，SQL CHECK 兜底；
  * - 归属校验不在本层（provider 只按选择器存取），由 service / 端口层归属注册表断言。
+ *
+ * orgId 从哪来：`ResourceInput.orgId` / `ResourceSelector.orgId` / 身份对象上的 orgId 显式传入时优先，
+ * 否则回退到实例绑定的组织（`new PgFourLibProvider(pool, { orgId })`），都没绑 = null（未绑定组织）。
+ * 之所以要实例绑定：`merge.ts` / `params.ts` 拼选择器时只带 scope + scopeId，请求级 provider 实例
+ * 让整条读链路无条件带上租户谓词，不必逐个改调用方。
  */
 import { toIso } from '../common/time.js';
 import type { FourLibResource, ResourceIdentity, ResourceInput } from './fourlib.types.js';
-import { normalizeScopeId, validateIdentity } from './fourlib.types.js';
-import type { FourLibProvider, ResourceSelector } from './provider.js';
+import { normalizeOrgId, normalizeScopeId, validateIdentity } from './fourlib.types.js';
+import type { FourLibProvider, FourLibProviderOptions, ResourceSelector } from './provider.js';
+import { resolveOrgId } from './provider.js';
 import type { PgPoolLike, PgQueryRow } from './pg-pool.js';
+
+function rowOrgId(row: PgQueryRow): string | null {
+  return row.org_id === null || row.org_id === undefined ? null : String(row.org_id);
+}
 
 function rowToResource(row: PgQueryRow): FourLibResource {
   return {
@@ -20,6 +34,7 @@ function rowToResource(row: PgQueryRow): FourLibResource {
     scope: String(row.scope) as FourLibResource['scope'],
     scopeId: row.scope_id === null || row.scope_id === undefined ? null : String(row.scope_id),
     key: String(row.key),
+    orgId: rowOrgId(row),
     value: String(row.value),
     ...(row.label !== null && row.label !== undefined ? { label: String(row.label) } : {}),
     ...(row.payload && typeof row.payload === 'object'
@@ -31,7 +46,14 @@ function rowToResource(row: PgQueryRow): FourLibResource {
 }
 
 export class PgFourLibProvider implements FourLibProvider {
-  constructor(private readonly pool: PgPoolLike) {}
+  private readonly boundOrgId: string | null;
+
+  constructor(
+    private readonly pool: PgPoolLike,
+    options: FourLibProviderOptions = {},
+  ) {
+    this.boundOrgId = normalizeOrgId(options.orgId);
+  }
 
   async upsert(input: ResourceInput): Promise<FourLibResource> {
     validateIdentity({
@@ -40,29 +62,31 @@ export class PgFourLibProvider implements FourLibProvider {
       scopeId: input.scopeId,
       key: input.key,
     });
+    const orgId = resolveOrgId(this.boundOrgId, input.orgId);
     const scopeId = normalizeScopeId(input.scope, input.scopeId);
     const key = input.key.trim();
     const payload = input.payload ? JSON.stringify(input.payload) : null;
 
-    // 先按完整身份谓词 UPDATE；命中则保留原 createdAt。
+    // 先按完整身份谓词（org_id 打头）UPDATE；命中则保留原 createdAt。
     // 不依赖 ON CONFLICT 推断：platform 层 scope_id 恒为 NULL，PG 唯一索引中 NULL 视为互异，
     // 冲突目标推断对 NULL 列不可靠。
     const updated = await this.pool.query(
       `UPDATE fourlib_resources
-         SET value = $5, label = $6, payload = $7::jsonb, updated_at = now()
-       WHERE resource_type = $1 AND scope = $2 AND scope_id IS NOT DISTINCT FROM $3 AND key = $4
+         SET value = $6, label = $7, payload = $8::jsonb, updated_at = now()
+       WHERE org_id IS NOT DISTINCT FROM $1
+         AND resource_type = $2 AND scope = $3 AND scope_id IS NOT DISTINCT FROM $4 AND key = $5
        RETURNING created_at, updated_at`,
-      [input.resourceType, input.scope, scopeId, key, input.value, input.label ?? null, payload],
+      [orgId, input.resourceType, input.scope, scopeId, key, input.value, input.label ?? null, payload],
     );
     let row = updated.rows[0];
 
     if (!row) {
       const inserted = await this.pool.query(
         `INSERT INTO fourlib_resources
-           (resource_type, scope, scope_id, key, value, label, payload)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+           (org_id, resource_type, scope, scope_id, key, value, label, payload)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
          RETURNING created_at, updated_at`,
-        [input.resourceType, input.scope, scopeId, key, input.value, input.label ?? null, payload],
+        [orgId, input.resourceType, input.scope, scopeId, key, input.value, input.label ?? null, payload],
       );
       row = inserted.rows[0];
     }
@@ -72,6 +96,7 @@ export class PgFourLibProvider implements FourLibProvider {
       scope: input.scope,
       scopeId,
       key,
+      orgId,
       value: input.value,
       ...(input.label !== undefined ? { label: input.label } : {}),
       ...(input.payload !== undefined ? { payload: input.payload } : {}),
@@ -87,11 +112,13 @@ export class PgFourLibProvider implements FourLibProvider {
       scopeId: selector.scopeId,
       key: 'list-scope-placeholder',
     });
+    const orgId = resolveOrgId(this.boundOrgId, selector.orgId);
     const result = await this.pool.query(
       `SELECT * FROM fourlib_resources
-       WHERE resource_type = $1 AND scope = $2 AND scope_id IS NOT DISTINCT FROM $3
+       WHERE org_id IS NOT DISTINCT FROM $1
+         AND resource_type = $2 AND scope = $3 AND scope_id IS NOT DISTINCT FROM $4
        ORDER BY key ASC`,
-      [selector.resourceType, selector.scope, selector.scopeId],
+      [orgId, selector.resourceType, selector.scope, selector.scopeId],
     );
     return result.rows.map(rowToResource);
   }
@@ -103,10 +130,12 @@ export class PgFourLibProvider implements FourLibProvider {
       scopeId: identity.scopeId,
       key: identity.key,
     });
+    const orgId = resolveOrgId(this.boundOrgId, identity.orgId);
     const result = await this.pool.query(
       `SELECT * FROM fourlib_resources
-       WHERE resource_type = $1 AND scope = $2 AND scope_id IS NOT DISTINCT FROM $3 AND key = $4`,
-      [identity.resourceType, identity.scope, identity.scopeId, identity.key],
+       WHERE org_id IS NOT DISTINCT FROM $1
+         AND resource_type = $2 AND scope = $3 AND scope_id IS NOT DISTINCT FROM $4 AND key = $5`,
+      [orgId, identity.resourceType, identity.scope, identity.scopeId, identity.key],
     );
     const row = result.rows[0];
     return row ? rowToResource(row) : null;
@@ -119,19 +148,24 @@ export class PgFourLibProvider implements FourLibProvider {
       scopeId: identity.scopeId,
       key: identity.key,
     });
+    const orgId = resolveOrgId(this.boundOrgId, identity.orgId);
     const result = await this.pool.query(
       `DELETE FROM fourlib_resources
-       WHERE resource_type = $1 AND scope = $2 AND scope_id IS NOT DISTINCT FROM $3 AND key = $4
+       WHERE org_id IS NOT DISTINCT FROM $1
+         AND resource_type = $2 AND scope = $3 AND scope_id IS NOT DISTINCT FROM $4 AND key = $5
        RETURNING id`,
-      [identity.resourceType, identity.scope, identity.scopeId, identity.key],
+      [orgId, identity.resourceType, identity.scope, identity.scopeId, identity.key],
     );
     return result.rows.length > 0;
   }
 
-  async listAll(): Promise<FourLibResource[]> {
+  async listAll(orgId?: string | null): Promise<FourLibResource[]> {
+    const scopedOrgId = resolveOrgId(this.boundOrgId, orgId);
     const result = await this.pool.query(
       `SELECT * FROM fourlib_resources
+       WHERE org_id IS NOT DISTINCT FROM $1
        ORDER BY resource_type ASC, scope ASC, scope_id ASC, key ASC`,
+      [scopedOrgId],
     );
     return result.rows.map(rowToResource);
   }
