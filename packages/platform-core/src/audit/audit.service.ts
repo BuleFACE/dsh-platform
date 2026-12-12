@@ -116,6 +116,7 @@ function rowToRecord(row: Record<string, unknown>): AuditEventRecord {
     ...(row.session_id ? { sessionId: String(row.session_id) } : {}),
     status: String(row.status ?? 'unknown') as AuditEventRecord['status'],
     ...(row.latency_ms !== null && row.latency_ms !== undefined ? { latencyMs: Number(row.latency_ms) } : {}),
+    ...(row.org_id ? { orgId: String(row.org_id) } : {}),
     ...(row.payload && typeof row.payload === 'object' ? { payload: row.payload as Record<string, unknown> } : {}),
   };
 }
@@ -175,6 +176,8 @@ export class AuditService {
       ...(input.requestId ? { requestId: input.requestId } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       ...(input.latencyMs !== undefined ? { latencyMs: input.latencyMs } : {}),
+      // B35-I05：组织维度只认入参显式给的值（trim 后非空才落列），缺省不写、不推断
+      ...(typeof input.orgId === 'string' && input.orgId.trim() !== '' ? { orgId: input.orgId.trim() } : {}),
       // 主体先并进去，再统一脱敏：主体里的 id 是标识不是秘密，但仍受 redactKeys 约束
       payload: sanitizeAuditPayload(withAuditPrincipal(input.payload, principal), this.redactKeys()),
     };
@@ -188,11 +191,19 @@ export class AuditService {
     }
   }
 
+  /**
+   * B35-I05：写一行审计。`org_id` 只认入参显式给的 `orgId`（见 `AuditEventInput.orgId`）：
+   * 不从 payload / 配置反推组织，没给就是 `null`——不替调用方猜归属，也不写占位假值。
+   *
+   * 列顺序：`org_id` 追加在末尾（$12），既有 $1..$11 的位置口径一律不动。
+   * 列缺失（002 迁移未应用）等 PG 错误照常向上抛，由 `record()` 既有的
+   * 「WARN + 降级缓冲 + 恢复后补写」接住——不在这里另开第二条静默降级路径。
+   */
   private insertRecord(record: AuditEventRecord): Promise<unknown> {
     return this.pool!.query(
       `INSERT INTO audit_events
-         (ts, actor, scope, action, resource_type, resource_id, request_id, session_id, status, latency_ms, payload)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
+         (ts, actor, scope, action, resource_type, resource_id, request_id, session_id, status, latency_ms, payload, org_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)`,
       [
         record.ts,
         record.actor,
@@ -205,6 +216,7 @@ export class AuditService {
         record.status,
         record.latencyMs ?? null,
         record.payload ? JSON.stringify(record.payload) : null,
+        record.orgId ?? null,
       ],
     );
   }
@@ -283,6 +295,7 @@ export class AuditService {
     if (q.action) list = list.filter((i) => i.action === q.action);
     if (q.sessionId) list = list.filter((i) => i.sessionId === q.sessionId);
     if (q.resourceType) list = list.filter((i) => i.resourceType === q.resourceType);
+    if (q.orgId) list = list.filter((i) => i.orgId === q.orgId);
     if (q.from) list = list.filter((i) => i.ts >= String(q.from));
     if (q.to) list = list.filter((i) => i.ts <= String(q.to));
     return list.sort((a, b) => b.ts.localeCompare(a.ts));
@@ -310,6 +323,7 @@ export class AuditService {
     push('action', q.action);
     push('session_id', q.sessionId);
     push('resource_type', q.resourceType);
+    push('org_id', q.orgId);
     if (q.from) {
       params.push(q.from);
       conditions.push(`ts >= $${params.length}`);
