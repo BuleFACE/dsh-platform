@@ -5,7 +5,8 @@
  *   → `{accessToken, tokenType:"Bearer", expiresIn, orgId, roles, scope}`
  *
  * 链路：验门户令牌（HS256 / `portal-jwt-secret` / `maxTokenAgeSeconds` 卡 `iat`，I13 适配器）
- *      → `sub`（门户 `id`）→ 查 `org_config.members` 定 org 与 role（§2.4：`admin`→`owner`，其余→`member`）
+ *      → `sub`（门户 `id`）→ 查 `org_membership` 定 org 与 role（§2.4：`admin`→`owner`，其余→`member`）
+ *        （B35-I12：读侧从 `org_config` 的 `members` JSONB 切到 `org_membership`，与 I02 的写侧同源）
  *      → 取吊销代数（I12，可选；查不到就 503，不给"没查过 epoch 的令牌"）
  *      → 签 `act=user` 档（3600s）令牌。
  *
@@ -17,7 +18,8 @@
  *   3. **`roles` 只做展示**：不参与鉴权（契约 §2.2），本端点把它原样放进令牌与响应，守卫不许看它。
  *
  * 边界：不建模块（I18 装配）、不做 refresh（B29 不引入第二套生命周期，刷新 = 重新 exchange）、
- * 不写库（只读 `org_config.members`）。框架无关 `handleHttp`，HTTP 挂载归 I18-挂载。
+ * 不写库（只读 `org_membership`，且**成员 SQL 不在本域**——见 `OrgMembershipPort` 的唯一出处约定）。
+ * 框架无关 `handleHttp`，HTTP 挂载归 I18-挂载。
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -61,8 +63,9 @@ export type PlatformRole = 'owner' | 'member';
 
 /**
  * 成员角色归一 → 平台两值（契约 §2.4）。
- * **`org_config.members` 里存的是平台值 `owner|member`**，门户值（`admin`）只在首次建 org 时出现；
- * 两种都认，是因为初始化那一次可能直接把门户角色写进来。判据：只有 `admin`/`owner` 是 owner。
+ * 库里的权威值是 `org_membership.role` 三值 `owner|admin|member`（B35-I12 起唯一运行时来源）；
+ * 历史 `org_config` 成员列里存的是平台两值 `owner|member`，两种都认。
+ * 判据：只有 `admin`/`owner` 是 owner；其余（含未知脏值、非字符串）一律 `member`——脏数据绝不能被折成 owner。
  */
 export function toPlatformRole(portalRole: unknown): PlatformRole {
   if (typeof portalRole !== 'string') return 'member';
@@ -77,12 +80,28 @@ export interface PortalTokenVerifierPort {
   verifyAccessToken(token: string): PortalTokenClaims;
 }
 
-/** org 成员反查端口（`OrgConfigRepository.findByMemberUid` 结构上即满足）。 */
+/** 一行成员归属：该 uid 在某个组织里的角色（`role` 原样透出，归一交给 `toPlatformRole`）。 */
+export interface OrgMembershipEntry {
+  orgId: string;
+  role: string;
+}
+
+/**
+ * 成员归属反查端口（**只读**，B35-I12）。
+ *
+ * 唯一实现出处是 `org/members.service.ts`（`OrgMembersService.listMembershipsByUid` → 一条按
+ * `user_id` 收窄的 `SELECT`）。身份域**不持有任何成员 SQL**：
+ * 设计 P-01（`org_membership` 是唯一运行时成员真相源）与 I02「成员 SQL 单一出处」都要求这一点，
+ * 所以这里只声明端口，不 import 池、不写语句。
+ *
+ * 实现方必须满足的三条（不然 fail-closed 口径就破了）：
+ *   1. **每次调用都真查表，不许缓存**——移除/降权后的下一个请求必须立刻查不到（契约 R1-02）；
+ *   2. 只返回该 uid 自己的行（按 `user_id` 收窄）；
+ *   3. 查询失败**抛错**，不要拿空数组冒充「不是成员」：调用方对抛错回 503、对空数组回 403，
+ *      混了就等于把「库挂了」报成「你没权限」。
+ */
 export interface OrgMembershipPort {
-  findByMemberUid(
-    uid: string,
-    options?: { limit?: number },
-  ): Promise<Array<{ orgId: string; members: Array<{ uid: string; role: string }> }>>;
+  listMembershipsByUid(uid: string): Promise<OrgMembershipEntry[]>;
 }
 
 /** 令牌签发端口（`TokenService` 结构上即满足）。 */
@@ -112,6 +131,7 @@ export interface AuthHttpResponse {
 
 export interface AuthExchangeControllerOptions {
   portal: PortalTokenVerifierPort;
+  /** 成员归属反查（uid → `org_membership` 行）；装配方注入 `OrgMembersService`。 */
   orgs: OrgMembershipPort;
   tokens: TokenIssuerPort;
   /** 可选：给了就必须拿到代数；拿不到 → 503（fail-closed）。 */
@@ -236,15 +256,18 @@ export class AuthExchangeController {
       return authError(400, 'INVALID_ARGUMENT', 'org 不能为空、不能含空白或点号', { field: 'org' });
     }
 
-    let hits: Array<{ orgId: string; members: Array<{ uid: string; role: string }> }>;
+    // B35-I12：组织与角色**只**从 `org_membership` 读（唯一运行时真相源）。这里刻意没有
+    // 「读新表失败/为空就回退旧表」的分支：查询失败就是 503，绝不降级去读 `org_config` 的 `members`
+    // JSONB —— 回退等于把双读分叉留在异常分支里，还会让「移除后立即 403」退化成「移除后仍可能放行」。
+    let entries: OrgMembershipEntry[];
     try {
-      hits = await this.options.orgs.findByMemberUid(uid, { limit: 50 });
+      entries = await this.options.orgs.listMembershipsByUid(uid);
     } catch (error) {
       this.options.onError?.(asError(error), { phase: 'orgs' });
       return authError(503, 'UPSTREAM_UNAVAILABLE', '组织归属查询失败，稍后重试');
     }
 
-    const picked = pickOrg(hits, uid, orgHint);
+    const picked = pickOrg(entries, orgHint);
     if (picked.kind === 'ambiguous') {
       return authError(409, 'ORG_AMBIGUOUS', '该用户属于多个组织，请用 ?org=<orgId> 指定', {
         candidates: picked.candidates,
@@ -305,30 +328,33 @@ type PickOrgResult =
   | { kind: 'ambiguous'; candidates: string[] };
 
 /**
- * 从「该 uid 命中的组织」里挑一个：带 `?org=` 就只认它；不带就必须唯一。
- * `role` 取该组织 members 里这个 uid 的角色（门户 `admin` 的映射在调用方做）。
+ * 从「该 uid 的成员行」里挑一个组织：带 `?org=` 就只认它；不带就必须唯一。
+ * `role` 就是该行在 `org_membership` 里的角色（`admin`→`owner` 的归一由调用方 `toPlatformRole` 做）。
+ *
+ * 入参已由端口按 `user_id` 收窄（每一行都是这个 uid 的），这里只做口径判定：
+ * 零行 → `none`（403）；多行未指定 → `ambiguous`（409）；指定了但不在命中里 → `none`（403，
+ * 不泄露组织存在性）。脏行（`orgId` 非字符串 / 空 / 含空白或点号）**丢弃**：脏数据只许导致少放行。
  */
-export function pickOrg(
-  hits: Array<{ orgId: string; members: Array<{ uid: string; role: string }> }>,
-  uid: string,
-  orgHint: string | null,
-): PickOrgResult {
-  const withMember = hits
-    .map((hit) => ({ orgId: hit.orgId, member: hit.members.find((m) => m.uid === uid) }))
-    .filter((hit): hit is { orgId: string; member: { uid: string; role: string } } => hit.member !== undefined);
+export function pickOrg(entries: readonly OrgMembershipEntry[], orgHint: string | null): PickOrgResult {
+  const byOrg = new Map<string, string>();
+  for (const entry of entries) {
+    const orgId = typeof entry.orgId === 'string' ? entry.orgId.trim() : '';
+    if (!isOrgIdShape(orgId) || byOrg.has(orgId)) continue;
+    byOrg.set(orgId, typeof entry.role === 'string' ? entry.role : '');
+  }
 
-  if (withMember.length === 0) return { kind: 'none' };
+  if (byOrg.size === 0) return { kind: 'none' };
 
   if (orgHint !== null) {
-    const match = withMember.find((hit) => hit.orgId === orgHint);
-    return match === undefined ? { kind: 'none' } : { kind: 'ok', orgId: match.orgId, role: match.member.role };
+    const role = byOrg.get(orgHint);
+    return role === undefined ? { kind: 'none' } : { kind: 'ok', orgId: orgHint, role };
   }
 
-  if (withMember.length === 1) {
-    const only = withMember[0] as { orgId: string; member: { uid: string; role: string } };
-    return { kind: 'ok', orgId: only.orgId, role: only.member.role };
+  if (byOrg.size === 1) {
+    const [orgId, role] = [...byOrg.entries()][0] as [string, string];
+    return { kind: 'ok', orgId, role };
   }
-  return { kind: 'ambiguous', candidates: withMember.map((hit) => hit.orgId) };
+  return { kind: 'ambiguous', candidates: [...byOrg.keys()].sort() };
 }
 
 function asError(error: unknown): Error {
