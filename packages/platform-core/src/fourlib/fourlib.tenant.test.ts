@@ -7,16 +7,18 @@
  *    这里调的是 `MemoryFourLibProvider` 的生产方法，过滤发生在 provider 内部，不是测试里另写一个 filter ——
  *    测试内自写的 filter 证明的是 filter 本身，不是生产查询，比没有用例更危险（I08 的前车之鉴）。
  *
- * 2. SQL 形状闸门（PG provider，录制查询）：`PgFourLibProvider` 发出的每一条语句都必须带
- *    `org_id IS NOT DISTINCT FROM $n` 谓词、INSERT 必须把 org_id 写进列清单、参数必须真的带上租户值。
- *    这一层证明的是「生产 SQL 带谓词、值真的传下去了」；PG 上的行为隔离仍需真库，见
- *    `fourlib.pg.integration.test.ts`（DSH_E2E_PG_URL 存在时才跑，本文件不把它当证据）。
+ * 2. SQL 形状闸门（PG provider，录制查询）：`PgFourLibProvider` / `PgOwnershipRegistry` 发出的每一条语句
+ *    都必须带租户谓词、INSERT 必须把 org_id 写进列清单、参数必须真的带上租户值。
+ *    租户谓词只有两种形态：非空 `org_id = $n`（吃 004 的 org 前缀索引）、NULL `org_id IS NULL`
+ *    （吃 004 的 legacy 部分索引）。这一层证明的是「生产 SQL 带谓词、值真的传下去了」；
+ *    PG 上的行为隔离仍需真库，见 `fourlib.pg.integration.test.ts`（DSH_E2E_PG_URL 存在时才跑，本文件不把它当证据）。
  *
  * 3. 双实现一致：内存与 PG 对同一输入的 orgId 归一化（缺省 / 空串 / 空白 → NULL）、
  *    同 key 不同组织互不覆盖、同组织同 key 覆盖更新，口径必须完全一致。
  *
- * 4. 迁移层：004 唯一键补 org_id 的正文、回滚、与 schema.ts 内嵌常量的防漂移比对、
- *    以及 migrate.ts 的接线顺序（只加常量不接线 = 走 node dist/fourlib/migrate.js 的部署没有这条索引）。
+ * 4. 迁移层：004 唯一键补 org_id 的正文与回滚（四条部分唯一索引 + 正确区分「表级约束」与「独立索引」），
+ *    以及 migrate.ts 的接线顺序（只加常量不接线 = 走 node dist/fourlib/migrate.js 的部署没有这些索引）。
+ *    防漂移闸门（schema.ts 常量 ≡ .sql）挂在 `fourlib.org-id.test.ts`，与 003 的那条放一起。
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -27,7 +29,7 @@ import { PgOwnershipRegistry } from './pg-ownership.js';
 import { resolveOrgId } from './provider.js';
 import { contextLayers } from './scope-context.js';
 import { normalizeOrgId } from './fourlib.types.js';
-import { FOURLIB_ORG_ID_DDL, FOURLIB_ORG_UNIQUE_DDL, FOURLIB_ORG_UNIQUE_DDL_DOWN } from './migrations/schema.js';
+import { FOURLIB_ORG_ID_DDL } from './migrations/schema.js';
 import type { PgPoolLike, PgQueryRow } from './pg-pool.js';
 
 interface RecordedQuery {
@@ -57,21 +59,20 @@ function readMigration(name: string): string {
   return readFileSync(path.join(__dirname, 'migrations', name), 'utf8').replace(/\r\n/g, '\n');
 }
 
-/** 与 fourlib.org-id.test.ts / fourlib.validation.test.ts 同一口径 */
-function stripCommentsAndWs(sql: string): string {
-  return sql
-    .split('\n')
-    .filter((line) => !line.trimStart().startsWith('--'))
-    .join('\n')
-    .replace(/\s+/g, '');
-}
-
 function bodyOf(sql: string): string {
   return sql
     .split('\n')
     .filter((line) => !line.trimStart().startsWith('--'))
     .join('\n')
     .trim();
+}
+
+/** 按分号切语句（迁移里的语句都以 `;` 结尾，够断言粒度） */
+function statementsOf(sql: string): string[] {
+  return bodyOf(sql)
+    .split(';')
+    .map((s) => s.replace(/\s+/g, ' ').trim())
+    .filter((s) => s !== '');
 }
 
 describe('内存 provider：跨组织读写隔离（真实方法，非测试内 filter）', () => {
@@ -168,8 +169,8 @@ describe('内存 provider：跨组织读写隔离（真实方法，非测试内 
   });
 });
 
-describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的 SQL 与参数）', () => {
-  it('upsert：UPDATE 谓词 org_id 打头，未命中时 INSERT 把 org_id 写进列清单', async () => {
+describe('PG provider：每条语句都带租户谓词（录制真实发出的 SQL 与参数）', () => {
+  it('upsert：UPDATE 以 org_id = $1 打头，未命中时 INSERT 把 org_id 写进列清单', async () => {
     const pool = new RecordingPool((text) =>
       text.startsWith('INSERT') ? [{ created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' }] : [],
     );
@@ -186,7 +187,7 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
     expect(pool.queries).toHaveLength(2);
     const [update, insert] = pool.queries;
     expect(update?.text).toContain('UPDATE fourlib_resources');
-    expect(update?.text).toContain('WHERE org_id IS NOT DISTINCT FROM $1');
+    expect(update?.text).toContain('WHERE org_id = $1');
     expect(update?.params[0]).toBe('org-a');
     expect(insert?.text).toContain('INSERT INTO fourlib_resources (org_id, resource_type, scope, scope_id, key, value, label, payload)');
     expect(insert?.params[0]).toBe('org-a');
@@ -195,7 +196,7 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
     expect(record.key).toBe('m1');
   });
 
-  it('list / get / delete / listAll：全部以 org_id IS NOT DISTINCT FROM $1 打头，参数带租户值', async () => {
+  it('list / get / delete / listAll：租户谓词打头，参数带租户值（非空组织走 org_id = $1）', async () => {
     const pool = new RecordingPool(() => []);
     const provider = new PgFourLibProvider(pool);
 
@@ -206,11 +207,11 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
 
     expect(pool.queries).toHaveLength(4);
     for (const query of pool.queries) {
-      expect(query.text).toContain('org_id IS NOT DISTINCT FROM $1');
+      expect(query.text).toContain('org_id = $1');
       expect(query.params[0]).toBe('org-b');
     }
     // listAll 也必须落租户谓词：管理端台账不许跨组织全表捞
-    expect(pool.queries[3]?.text).toContain('WHERE org_id IS NOT DISTINCT FROM $1');
+    expect(pool.queries[3]?.text).toContain('WHERE org_id = $1');
     expect(pool.queries[3]?.text).toContain('ORDER BY resource_type ASC, scope ASC, scope_id ASC, key ASC');
   });
 
@@ -225,7 +226,7 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
     }
   });
 
-  it('未绑定组织落 NULL，且与真实组织不共用参数位（fail-closed 方向的证据）', async () => {
+  it('未绑定组织：谓词是 org_id IS NULL，INSERT 落字面 NULL（不是空串，也不占参数位）', async () => {
     const pool = new RecordingPool((text) =>
       text.startsWith('INSERT') ? [{ created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' }] : [],
     );
@@ -233,10 +234,13 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
     const record = await provider.upsert({ resourceType: 'rule', scope: 'platform', key: 'k', value: 'v' });
 
     expect(record.orgId).toBeNull();
-    expect(pool.queries[1]?.params[0]).toBeNull();
+    expect(pool.queries[0]?.text).toContain('WHERE org_id IS NULL');
+    // NULL 分支不占参数位：INSERT 只剩 7 个参数，org_id 是字面 NULL
+    expect(pool.queries[1]?.text).toContain('VALUES (NULL, $1, $2, $3, $4, $5, $6, $7::jsonb)');
+    expect(pool.queries[1]?.params).toHaveLength(7);
   });
 
-  it('任何一条语句都不许漏 org_id：全量语句逐条断言（漏一条即跨租户越权读写）', async () => {
+  it('任何一条语句都不许漏租户谓词：全量语句逐条断言（漏一条即跨租户越权读写）', async () => {
     const pool = new RecordingPool((text) =>
       text.startsWith('INSERT') ? [{ created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' }] : [],
     );
@@ -251,6 +255,16 @@ describe('PG provider：每条语句都带 org_id 谓词（录制真实发出的
     expect(pool.queries.length).toBeGreaterThanOrEqual(6);
     for (const query of pool.queries) {
       expect(query.text).toContain('org_id');
+      // 明确不许回退到吃不到索引的 IS NOT DISTINCT FROM 写法
+      expect(query.text).not.toContain('org_id IS NOT DISTINCT FROM');
+      if (query.text.startsWith('INSERT')) {
+        // INSERT 的租户维度落在列清单（org_id 是第 1 列），不是 WHERE 谓词
+        expect(query.text).toContain('(org_id, resource_type, scope, scope_id, key, value, label, payload)');
+        expect(query.params[0]).toBe('org-a');
+      } else {
+        // 读/改/删只允许两种形态：吃索引的等值谓词，或 legacy 部分索引的 IS NULL
+        expect(query.text).toMatch(/org_id = \$1|org_id IS NULL/);
+      }
     }
   });
 });
@@ -280,7 +294,7 @@ describe('PG 归属表：写入落 org_id，读写都按 org_id 过滤', () => {
     await expect(registry.registerProject('u2', 'p1')).rejects.toThrow(/已被其它组织登记/);
   });
 
-  it('findAssistant / findProject / list* 选择器带 org_id 谓词', async () => {
+  it('findAssistant / findProject / list* 选择器带租户谓词', async () => {
     const pool = new RecordingPool(() => []);
     const registry = new PgOwnershipRegistry(pool, { orgId: 'org-a' });
 
@@ -290,9 +304,18 @@ describe('PG 归属表：写入落 org_id，读写都按 org_id 过滤', () => {
     await registry.listProjects();
 
     for (const query of pool.queries) {
-      expect(query.text).toContain('org_id IS NOT DISTINCT FROM $1');
+      expect(query.text).toContain('org_id = $1');
       expect(query.params[0]).toBe('org-a');
     }
+  });
+
+  it('未绑定组织：归属查询用 org_id IS NULL，主体 ID 顶到 $1', async () => {
+    const pool = new RecordingPool(() => []);
+    const registry = new PgOwnershipRegistry(pool);
+
+    await registry.findAssistant('a1');
+    expect(pool.queries[0]?.text).toContain('WHERE org_id IS NULL AND assistant_id = $1');
+    expect(pool.queries[0]?.params).toEqual(['a1']);
   });
 });
 
@@ -327,60 +350,95 @@ describe('双实现一致：orgId 归一化与选择器语义', () => {
 
     expect(memoryRecord.orgId).toBeNull();
     expect(pgRecord.orgId).toBeNull();
-    expect(pool.queries[1]?.params[0]).toBeNull();
+    expect(pool.queries[0]?.text).toContain('WHERE org_id IS NULL');
   });
 });
 
-describe('004 迁移：唯一键补 org_id（跨租户同 key 不再撞 23505）', () => {
+describe('004 迁移：唯一键补 org_id（方案 A：org 前缀索引 + legacy NULL 部分索引）', () => {
   const upSql = readMigration('004_fourlib_org_unique.up.sql');
   const downSql = readMigration('004_fourlib_org_unique.down.sql');
-  const upBody = bodyOf(upSql);
+  const upStatements = statementsOf(upSql);
   const downBody = bodyOf(downSql);
 
-  it('撤掉 001 的两条不含 org_id 的旧唯一键（约束 + platform 部分索引）', () => {
-    expect(upBody).toContain('ALTER TABLE fourlib_resources DROP CONSTRAINT IF EXISTS uq_fourlib_resource;');
-    expect(upBody).toContain('DROP INDEX IF EXISTS uq_fourlib_resource_platform;');
+  it('撤掉 001 的两条不含 org_id 的旧唯一键：约束用 DROP CONSTRAINT、独立索引用 DROP INDEX', () => {
+    expect(upStatements).toContain('ALTER TABLE fourlib_resources DROP CONSTRAINT IF EXISTS uq_fourlib_resource');
+    expect(upStatements).toContain('DROP INDEX IF EXISTS uq_fourlib_resource_platform');
+    // 不能把两种对象弄反（对约束用 DROP INDEX / 对索引 DROP CONSTRAINT 都会静默失败或留残骸）
+    expect(upStatements.some((s) => /DROP INDEX IF EXISTS uq_fourlib_resource$/.test(s))).toBe(false);
+    expect(upStatements.some((s) => /DROP CONSTRAINT IF EXISTS uq_fourlib_resource_platform/.test(s))).toBe(false);
   });
 
-  it('新唯一索引覆盖 org_id，且用 COALESCE 归一 NULL（platform 的 scope_id 与历史 NULL org_id 都要互斥）', () => {
-    expect(upBody).toContain('CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_org');
-    expect(upBody).toContain("COALESCE(org_id, '')");
-    expect(upBody).toContain("COALESCE(scope_id, '')");
-    expect(upBody).toContain('resource_type');
-    expect(upBody).toContain('key');
+  it('四条部分唯一索引覆盖「org_id 空/非空 × scope_id 空/非空」全组合', () => {
+    expect(upStatements).toHaveLength(6);
+    expect(upStatements).toContain(
+      'CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_org_scoped ON fourlib_resources (org_id, resource_type, scope, scope_id, key) WHERE org_id IS NOT NULL AND scope_id IS NOT NULL',
+    );
+    expect(upStatements).toContain(
+      'CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_org_platform ON fourlib_resources (org_id, resource_type, scope, key) WHERE org_id IS NOT NULL AND scope_id IS NULL',
+    );
+    expect(upStatements).toContain(
+      'CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_legacy_scoped ON fourlib_resources (resource_type, scope, scope_id, key) WHERE org_id IS NULL AND scope_id IS NOT NULL',
+    );
+    expect(upStatements).toContain(
+      'CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_legacy_platform ON fourlib_resources (resource_type, scope, key) WHERE org_id IS NULL AND scope_id IS NULL',
+    );
   });
 
-  it('不破坏既有迁移：不 DROP TABLE / 不 CREATE TABLE / 不 ALTER COLUMN / 不回填数据', () => {
+  it('org_id IS NULL 的历史行仍有唯一约束保护（legacy 索引带 org_id IS NULL 谓词，且不带 org_id 列）', () => {
+    const legacy = upStatements.filter((s) => s.includes('_legacy_'));
+    expect(legacy).toHaveLength(2);
+    for (const stmt of legacy) {
+      expect(stmt).toContain('WHERE org_id IS NULL');
+      expect(stmt).not.toContain('(org_id,');
+    }
+  });
+
+  it('不用 COALESCE 表达式索引（读写谓词是 org_id = $1 / IS NULL，表达式索引命中不了）', () => {
+    expect(bodyOf(upSql)).not.toContain('COALESCE');
+  });
+
+  it('不破坏既有迁移：只有 ALTER TABLE / DROP INDEX / CREATE UNIQUE INDEX 三类语句', () => {
+    for (const stmt of upStatements) {
+      expect(stmt).toMatch(
+        /^(ALTER TABLE fourlib_resources DROP CONSTRAINT IF EXISTS|DROP INDEX IF EXISTS|CREATE UNIQUE INDEX IF NOT EXISTS)/,
+      );
+    }
+    const upBody = bodyOf(upSql);
     expect(upBody).not.toMatch(/DROP TABLE/i);
     expect(upBody).not.toMatch(/CREATE TABLE/i);
     expect(upBody).not.toMatch(/ALTER COLUMN/i);
     expect(upBody).not.toMatch(/\bUPDATE\b/i);
     expect(upBody).not.toMatch(/\bINSERT\b/i);
     expect(upBody).not.toMatch(/RENAME/i);
-    // 001/002/003 的文件不在本迁移里改：只允许 ALTER/DROP/CREATE INDEX 这几类语句
-    for (const line of upBody.split('\n').map((l) => l.trim()).filter((l) => l !== '')) {
-      expect(line).toMatch(/^(ALTER TABLE|DROP INDEX|CREATE UNIQUE INDEX|ON |COALESCE|resource_type|scope,|key|\);|\(|\))/);
+  });
+
+  it('回滚：先删四条新索引，再重建 001 的约束与独立索引（顺序不能反）', () => {
+    const order = [
+      'DROP INDEX IF EXISTS uq_fourlib_resource_org_scoped',
+      'DROP INDEX IF EXISTS uq_fourlib_resource_org_platform',
+      'DROP INDEX IF EXISTS uq_fourlib_resource_legacy_scoped',
+      'DROP INDEX IF EXISTS uq_fourlib_resource_legacy_platform',
+      'ALTER TABLE fourlib_resources DROP CONSTRAINT IF EXISTS uq_fourlib_resource',
+      'ADD CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key)',
+      'CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_platform',
+    ];
+    let cursor = -1;
+    for (const needle of order) {
+      const at = downBody.indexOf(needle);
+      expect(at).toBeGreaterThan(cursor);
+      cursor = at;
     }
+    // 约束与索引的对象类型不许弄反
+    expect(downBody).not.toMatch(/DROP INDEX IF EXISTS uq_fourlib_resource\n/);
+    expect(downBody).not.toMatch(/DROP CONSTRAINT IF EXISTS uq_fourlib_resource_platform/);
+    expect(downBody).not.toContain('DROP TABLE');
   });
 
-  it('回滚把两条旧唯一键原样加回，索引先撤，幂等可重复执行', () => {
-    expect(downBody).toContain('DROP INDEX IF EXISTS uq_fourlib_resource_org;');
-    expect(downBody).toContain('ADD CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key)');
-    expect(downBody).toContain('CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_platform');
-    expect(downBody).toContain('WHERE scope_id IS NULL;');
-    expect(downBody).toContain('to_regclass');
-    expect(downBody).not.toMatch(/DROP TABLE/i);
-  });
-
-  it('防漂移闸门：schema.ts 的 004 常量与 .sql 逐字一致（去注释/空白后）', () => {
-    expect(stripCommentsAndWs(FOURLIB_ORG_UNIQUE_DDL)).toBe(stripCommentsAndWs(upSql));
-    expect(stripCommentsAndWs(FOURLIB_ORG_UNIQUE_DDL_DOWN)).toBe(stripCommentsAndWs(downSql));
-  });
-
-  it('003 与 004 互不重叠：004 不再动 org_id 列，003 的列 DDL 不被重写', () => {
-    expect(FOURLIB_ORG_UNIQUE_DDL).not.toMatch(/ADD COLUMN/i);
-    expect(FOURLIB_ORG_UNIQUE_DDL).not.toMatch(/DROP COLUMN/i);
+  it('004 与 003 互不重叠：004 不动 org_id 列，003 不建任何 UNIQUE', () => {
     expect(FOURLIB_ORG_ID_DDL).not.toMatch(/UNIQUE/i);
+    const upBody = bodyOf(upSql);
+    expect(upBody).not.toMatch(/ADD COLUMN/i);
+    expect(upBody).not.toMatch(/DROP COLUMN/i);
   });
 });
 

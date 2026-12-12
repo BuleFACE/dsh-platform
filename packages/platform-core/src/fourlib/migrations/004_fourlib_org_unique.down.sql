@@ -1,23 +1,25 @@
--- B35-I10 回滚：撤掉 004 的 org 维度唯一索引，恢复 001 的两条既有唯一键。
+-- B35-I10 回滚：干净回到 001 的原始状态。
 --
--- 与 004.up 严格互为逆操作：DROP uq_fourlib_resource_org → 加回表级 UNIQUE → 加回 platform 部分唯一索引。
--- 注意：若库中已存在「同 (resource_type, scope, scope_id, key) 分属不同组织」的行，
--- 加回旧约束会因重复键失败 —— 这正是旧约束容纳不下租户维度的表现，回滚前需先清理跨组织同键数据。
--- 全部 IF EXISTS / 存在性判断，空库或重复执行不报错。
+-- 001 里那两个唯一性对象是**两种不同对象**，必须分别处理：
+--   CONSTRAINT uq_fourlib_resource UNIQUE (...)            → 表级约束，用 ALTER TABLE ... DROP CONSTRAINT
+--   CREATE UNIQUE INDEX uq_fourlib_resource_platform ...   → 独立索引，用 DROP INDEX
+-- 对独立索引用 DROP CONSTRAINT、或对约束用 DROP INDEX，都会报「对象不存在」或留下残骸。
+--
+-- 顺序：先删 004 新建的四条依赖 org_id 的索引，再重建 001 的两个原始对象
+-- （反了会因新索引仍在、或列上已有等价唯一性而失败）。
+-- 全程 IF EXISTS / IF NOT EXISTS，重复执行安全；约束先 DROP IF EXISTS 再 ADD，因此也是幂等的。
+--
+-- 注意：若库里已存在「同 (resource_type, scope, scope_id, key) 分属不同组织」的行，
+-- 重建旧约束会因重复键失败 —— 这正是旧约束容纳不下租户维度的表现，回滚前需先清理跨组织同键数据。
 
-DROP INDEX IF EXISTS uq_fourlib_resource_org;
+DROP INDEX IF EXISTS uq_fourlib_resource_org_scoped;
+DROP INDEX IF EXISTS uq_fourlib_resource_org_platform;
+DROP INDEX IF EXISTS uq_fourlib_resource_legacy_scoped;
+DROP INDEX IF EXISTS uq_fourlib_resource_legacy_platform;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'uq_fourlib_resource'
-      AND conrelid = to_regclass('fourlib_resources')
-  ) THEN
-    ALTER TABLE fourlib_resources
-      ADD CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key);
-  END IF;
-END $$;
+ALTER TABLE fourlib_resources DROP CONSTRAINT IF EXISTS uq_fourlib_resource;
+ALTER TABLE fourlib_resources
+  ADD CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key);
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_platform
   ON fourlib_resources (resource_type, scope, key)

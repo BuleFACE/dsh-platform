@@ -21,7 +21,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FOURLIB_ORG_ID_DDL, FOURLIB_ORG_ID_DDL_DOWN } from './migrations/schema.js';
+import { FOURLIB_ORG_ID_DDL, FOURLIB_ORG_ID_DDL_DOWN, FOURLIB_ORG_UNIQUE_DDL, FOURLIB_ORG_UNIQUE_DDL_DOWN } from './migrations/schema.js';
 
 const TABLES = ['fourlib_resources', 'fourlib_assistant_ownership', 'fourlib_project_ownership'] as const;
 
@@ -187,5 +187,35 @@ describe('接线闸门：fourlib/migrate.ts 必须真的执行 003 的 DDL', () 
     expect(migrateSource).toContain('pool.query(FOURLIB_RESOURCES_DDL)');
     expect(migrateSource).toContain('pool.query(FOURLIB_OWNERSHIP_DDL)');
     expect(migrateSource).toContain('pool.query(FOURLIB_ORG_ID_DDL)');
+  });
+});
+
+/**
+ * B35-I10 · 004（唯一键补 org_id）的防漂移闸门。
+ *
+ * 为什么挂在这个文件：I08 已经把「schema.ts 内嵌常量 ≡ 迁移 .sql」做成 003 的闸门，004 是同一类工件
+ * （新增迁移 + 单列常量 + migrate.ts 接线），漂移检查放在一处，避免两条迁移各漏一次。
+ * 004 的四条部分唯一索引按「org_id 空/非空 × scope_id 空/非空」分治，语义在 004 的 .sql 注释里。
+ */
+describe('防漂移闸门（B35-I10）：migrations/schema.ts 与 004 .sql 逐字一致', () => {
+  const up004 = readMigration('004_fourlib_org_unique.up.sql');
+  const down004 = readMigration('004_fourlib_org_unique.down.sql');
+
+  it('FOURLIB_ORG_UNIQUE_DDL ≡ 004_fourlib_org_unique.up.sql（去注释/空白后）', () => {
+    expect(stripCommentsAndWs(FOURLIB_ORG_UNIQUE_DDL)).toBe(stripCommentsAndWs(up004));
+  });
+
+  it('FOURLIB_ORG_UNIQUE_DDL_DOWN ≡ 004_fourlib_org_unique.down.sql（去注释/空白后）', () => {
+    expect(stripCommentsAndWs(FOURLIB_ORG_UNIQUE_DDL_DOWN)).toBe(stripCommentsAndWs(down004));
+  });
+
+  it('004 只碰唯一键：不含 ADD/DROP COLUMN，也不回填数据、不动 001/002 的表', () => {
+    const body = bodyOf(FOURLIB_ORG_UNIQUE_DDL);
+    expect(body).not.toMatch(/ADD COLUMN/i);
+    expect(body).not.toMatch(/DROP COLUMN/i);
+    expect(body).not.toMatch(/\bUPDATE\b/i);
+    expect(body).not.toMatch(/\bINSERT\b/i);
+    expect(body).not.toMatch(/CREATE TABLE/i);
+    expect(body).not.toMatch(/DROP TABLE/i);
   });
 });

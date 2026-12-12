@@ -108,12 +108,17 @@ ALTER TABLE fourlib_project_ownership DROP COLUMN IF EXISTS org_id;
 /**
  * 四库唯一键补 org_id（B35-I10），与同目录 004_fourlib_org_unique.up.sql 保持一致。
  * 回滚 DDL 对应 004_fourlib_org_unique.down.sql。两份内容必须同步修改
- * （`fourlib.tenant.test.ts` 设防漂移闸门，去注释/空白后逐字比对）。
+ * （`fourlib.org-id.test.ts` 设防漂移闸门，去注释/空白后逐字比对）。
  *
  * 为什么要单独一份：001 的 `uq_fourlib_resource` / `uq_fourlib_resource_platform` 不含 org_id，
  * 读写路径一带租户谓词，跨租户写同 key 就会 UPDATE 命中 0 行后 INSERT 撞旧唯一键（23505），
  * 结果是 A 组织写过的 key，B 组织永远写不进去。唯一键必须先把 org_id 算进去，
  * 否则 I10 的谓词改动在生产上直接变成写入故障。
+ *
+ * 为什么不把 org_id 直接塞进表级 UNIQUE：唯一索引里 NULL 互不相等，NULL 行会失去唯一约束保护。
+ * 因此按「org_id 空/非空 × scope_id 空/非空」四组合各建一条部分唯一索引（详见 .sql 注释）：
+ * 非空 org 走 (org_id, ...) 前缀，NULL org 走 legacy 部分索引，两条主查询各自吃得到索引。
+ * 不用 COALESCE 表达式索引：读写谓词是 `org_id = $1` / `org_id IS NULL`，表达式索引命中不了。
  *
  * 也不许把 org_id 塞进 FOURLIB_RESOURCES_DDL：那一份被 `fourlib.validation.test.ts` 与冻结的
  * 001 .sql 逐字比对，改动即打破闸门（同 I08 对 003 的处理口径：既有迁移不改，新增迁移单列常量）。
@@ -126,30 +131,32 @@ export const FOURLIB_ORG_UNIQUE_DDL = `
 ALTER TABLE fourlib_resources DROP CONSTRAINT IF EXISTS uq_fourlib_resource;
 DROP INDEX IF EXISTS uq_fourlib_resource_platform;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_org
-  ON fourlib_resources (
-    COALESCE(org_id, ''),
-    resource_type,
-    scope,
-    COALESCE(scope_id, ''),
-    key
-  );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_org_scoped
+  ON fourlib_resources (org_id, resource_type, scope, scope_id, key)
+  WHERE org_id IS NOT NULL AND scope_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_org_platform
+  ON fourlib_resources (org_id, resource_type, scope, key)
+  WHERE org_id IS NOT NULL AND scope_id IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_legacy_scoped
+  ON fourlib_resources (resource_type, scope, scope_id, key)
+  WHERE org_id IS NULL AND scope_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_legacy_platform
+  ON fourlib_resources (resource_type, scope, key)
+  WHERE org_id IS NULL AND scope_id IS NULL;
 `;
 
 export const FOURLIB_ORG_UNIQUE_DDL_DOWN = `
-DROP INDEX IF EXISTS uq_fourlib_resource_org;
+DROP INDEX IF EXISTS uq_fourlib_resource_org_scoped;
+DROP INDEX IF EXISTS uq_fourlib_resource_org_platform;
+DROP INDEX IF EXISTS uq_fourlib_resource_legacy_scoped;
+DROP INDEX IF EXISTS uq_fourlib_resource_legacy_platform;
 
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'uq_fourlib_resource'
-      AND conrelid = to_regclass('fourlib_resources')
-  ) THEN
-    ALTER TABLE fourlib_resources
-      ADD CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key);
-  END IF;
-END $$;
+ALTER TABLE fourlib_resources DROP CONSTRAINT IF EXISTS uq_fourlib_resource;
+ALTER TABLE fourlib_resources
+  ADD CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key);
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_platform
   ON fourlib_resources (resource_type, scope, key)
