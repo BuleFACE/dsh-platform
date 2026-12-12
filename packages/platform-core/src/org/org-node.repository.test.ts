@@ -372,7 +372,7 @@ describe('装配：判据 3（org.module 注册 org_node 仓储 + W1 两个槽�
           created += 1;
           return new FakePoolWithEnd();
         },
-        audit: { record: async (): Promise<void> => undefined },
+        audit: async (): Promise<void> => undefined,
       },
     );
     expect(runtime.dormant).toBe(true);
@@ -389,10 +389,9 @@ describe('装配：判据 3（org.module 注册 org_node 仓储 + W1 两个槽�
     const events: AuditEventInput[] = [];
     const runtime = createOrgRuntime(PG, {
       createPool: (): PgPoolWithEnd => pool,
-      audit: {
-        record: async (event: AuditEventInput): Promise<void> => {
-          events.push(event);
-        },
+      // I02 的端口是**函数** `(input: AuditEventInput) => Promise<void>`（Nest 侧由 AuditService.record 适配而来）
+      audit: async (event: AuditEventInput): Promise<void> => {
+        events.push(event);
       },
     });
     expect(typeof runtime.orgMembersService?.invite).toBe('function');

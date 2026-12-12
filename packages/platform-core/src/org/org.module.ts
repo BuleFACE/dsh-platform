@@ -102,8 +102,8 @@ export interface OrgRuntime {
   taskController?: TaskController;
   /**
    * B35-I11 · 成员服务实例（I02 的 `createOrgMembersService({ pool, audit })`），激活态必有、休眠态无。
-   * `audit` 由 Nest 侧注入真 `AuditService`（见 `ORG_RUNTIME` provider）；纯函数调用方（单测）可不传，
-   * 此时 I02 的契约是"不注入 = 不写审计"，绝不伪造一条审计。
+   * `audit` 由 Nest 侧从真 `AuditService` 适配注入（`(event) => auditService.record(event)`，见 `ORG_RUNTIME`
+   * provider）；纯函数调用方（单测）可不传，此时 I02 的契约是"不注入 = 不写审计"，绝不伪造一条审计。
    */
   orgMembersService?: OrgMembersService;
   /**
@@ -118,7 +118,8 @@ export interface OrgRuntimeDeps {
   /** 建池函数（测试注入假池；生产用 `createSessionPgPool`）。 */
   createPool?: (connectionString: string, poolMax: number) => PgPoolWithEnd;
   /**
-   * 成员变更的审计端口（B35-I11）：Nest 侧注入真 `AuditService`（其 `record()` 与本端口结构兼容）。
+   * 成员变更的审计端口（B35-I11）：Nest 侧由真 `AuditService` 适配而来（`audit: (e) => auditService.record(e)`，
+   * 见 `ORG_RUNTIME` provider）；端口本身是**函数类型**，不是带 `record` 方法的对象。
    * 纯函数调用方不传 → 成员服务不写审计（I02 契约），**这里绝不造假的审计实现**。
    */
   audit?: OrgMembersAuditPort;
@@ -233,7 +234,10 @@ export class OrgBootstrap implements OnModuleInit {
     {
       provide: ORG_RUNTIME,
       inject: [AuditService],
-      useFactory: (audit: AuditService): OrgRuntime => createOrgRuntime(process.env, { audit }),
+      // I02 的审计端口是**函数类型** `(input: AuditEventInput) => Promise<void>`，而 `AuditService` 是带方法的对象，
+      // 故这里做一行适配（箭头函数保住 `this`）；`record()` 的签名与端口逐字一致，适配里不加任何加工。
+      useFactory: (audit: AuditService): OrgRuntime =>
+        createOrgRuntime(process.env, { audit: (event) => audit.record(event) }),
     },
     {
       provide: ORG_PG_POOL,
