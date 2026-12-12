@@ -552,9 +552,13 @@
         "packages/platform-core/src/fourlib/pg-ownership.ts",
         "packages/platform-core/src/fourlib/memory-provider.ts",
         "packages/platform-core/src/fourlib/fourlib.types.ts",
-        "packages/platform-core/src/fourlib/scope-context.ts"
+        "packages/platform-core/src/fourlib/scope-context.ts",
+        "packages/platform-core/src/fourlib/migrations/004_fourlib_org_unique.up.sql",
+        "packages/platform-core/src/fourlib/migrations/004_fourlib_org_unique.down.sql",
+        "packages/platform-core/src/fourlib/migrations/schema.ts",
+        "packages/platform-core/src/fourlib/migrate.ts"
       ],
-      "whitelist_type": "[dir] fourlib/（范围锁死为下列 6 文件）",
+      "whitelist_type": "[dir] fourlib/（范围锁死为下列 10 文件）",
       "forbid": [
         "fourlib/migrations/*（归 I08）",
         "org/*、audit/*、session/*",
@@ -569,12 +573,14 @@
         "fourlib/fourlib.types.ts（ScopeContext / ResourceInput / ResourceSelector）"
       ],
       "criteria": [
+        "**004 迁移重建唯一约束含 org_id**：`uq_fourlib_resource` 改为 `(org_id, resource_type, scope, scope_id, key)`，platform 层唯一索引改为 `(org_id, resource_type, scope, key) WHERE scope_id IS NULL`——否则跨租户写同一 key 必撞 23505",
         "ScopeContext 增加 orgId（必填或显式缺失时 fail-closed）",
         "ResourceInput 带 orgId，INSERT 写入该列",
         "所有 SELECT 加 org_id 谓词（含 list/get/listAll）",
         "跨租户用例走**真实 provider**：A 组织写入 → B 组织查询返回空/403",
         "memory-provider 与 pg-provider 行为对齐（双实现一致）",
-        "既有四库用例（merge/params/render/validation/isolation）不回归"
+        "既有四库用例（merge/params/render/validation/isolation）不回归",
+        "004 的 DDL 常量进 schema.ts 并由 migrate.ts 在 003 之后接线（同 I08 的接线模式）"
       ],
       "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- fourlib",
       "expected_output": "跨租户用例在真实 provider 上 fail-closed；既有四库用例全绿",
@@ -584,10 +590,10 @@
         "索引命名可自定"
       ],
       "rollback": "还原 6 文件（git checkout）；I08 的迁移列保留（不影响旧代码）",
-      "estimate": "0.5 人日 / [dir] 1 个",
+      "estimate": "0.8 人日 / [dir] 1 个（10 文件）",
       "on_fail": "跨租户用例用测试内自定义 filter 冒充生产查询即退回",
       "status": "dispatched",
-      "status_note": "2026-12-12 派单：base batch/35@49892f70。已提示唯一约束风险（uq_fourlib_resource / uq_fourlib_resource_platform 均不含 org_id，跨租户同 key 会 23505）；若必须改索引，须回来申请扩白名单（004 迁移 + schema.ts）",
+      "status_note": "【项目负责人 2026-12-12 裁定扩白名单】批负责人从 001 的 `uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key)` 推出：只加谓词不加索引，跨租户写同 key 会从\"读到别人的\"变成\"谁也写不进去\"（23505）。真机核实 90 机无 fourlib_* 三表，改索引零数据风险。扩 4 文件（004 up/down + schema.ts + migrate.ts），预估 0.8 人日——**超 0.5 是必要的**：唯一约束必须与读写谓词同批改，拆开会产生\"写入全撞\"的不可用中间态。",
       "github_issue": 386
     },
     {
@@ -856,6 +862,12 @@
       "title": "I02 合入至 I12 完成前：双读分叉窗口",
       "to": "I12 完成后消除",
       "reason": "成员写 org_membership、exchange 读 org_config.members；新邀请成员登录会 403 ORG_MISMATCH"
+    },
+    {
+      "id": "B35-DEFER-21",
+      "title": "四库功能在 90 机从未启用（fourlib_* 三表不存在）",
+      "to": "后续批次",
+      "reason": "真机 11 张表不含四库三表，说明四库从未跑过；本批只做 schema 与接线，端到端未验"
     }
   ],
   "self_check": {
@@ -951,6 +963,12 @@
       "who": "B35 批负责人",
       "change": "I08 批准并合入 batch/35（PR #384 → 49892f70）；白名单补登 fourlib/migrate.ts（修法 B）；I10 派单",
       "reason": "补正实读了 003/schema.ts/migrate.ts 源码：003 只 ALTER+CREATE INDEX 不建表，migrate 顺序 001→002→003 成立；假证据 tenantRead 0 残留"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "项目负责人",
+      "change": "I10 扩白名单至 10 文件（含 004 唯一约束重建）",
+      "reason": "批负责人从 001 唯一约束推出跨租户写入必撞 23505；90 机无四库表，零数据风险"
     }
   ],
   "w0_progress": {
