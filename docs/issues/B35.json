@@ -1,7 +1,7 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T21:10:00+08:00",
+  "updated_at": "2026-12-12T21:25:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
@@ -561,7 +561,8 @@
         "packages/platform-core/src/fourlib/migrations/004_fourlib_org_unique.up.sql",
         "packages/platform-core/src/fourlib/migrations/004_fourlib_org_unique.down.sql",
         "packages/platform-core/src/fourlib/migrations/schema.ts",
-        "packages/platform-core/src/fourlib/migrate.ts"
+        "packages/platform-core/src/fourlib/migrate.ts",
+        "packages/platform-core/src/fourlib/fourlib.tenant.test.ts"
       ],
       "whitelist_type": "[dir] fourlib/（范围锁死为下列 10 文件）",
       "forbid": [
@@ -597,9 +598,11 @@
       "rollback": "还原 6 文件（git checkout）；I08 的迁移列保留（不影响旧代码）",
       "estimate": "0.8 人日 / [dir] 1 个（10 文件）",
       "on_fail": "跨租户用例用测试内自定义 filter 冒充生产查询即退回",
-      "status": "dispatched",
-      "status_note": "【项目负责人 2026-12-12 裁定扩白名单】批负责人从 001 的 `uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key)` 推出：只加谓词不加索引，跨租户写同 key 会从\"读到别人的\"变成\"谁也写不进去\"（23505）。真机核实 90 机无 fourlib_* 三表，改索引零数据风险。扩 4 文件（004 up/down + schema.ts + migrate.ts），预估 0.8 人日——**超 0.5 是必要的**：唯一约束必须与读写谓词同批改，拆开会产生\"写入全撞\"的不可用中间态。",
-      "github_issue": 386
+      "status": "merged",
+      "status_note": "2026-12-12 批负责人批准：11 文件（10 白名单 + 新增 tenant 测试）、CI 38c521fe 5/5、26 例真 provider 跨租户用例。三条留档：① 004 用 COALESCE 表达式唯一索引（偏离项目负责人 A 方案，待其确认）② 索引与 `IS NOT DISTINCT FROM` 谓词不匹配（DEFER-24）③ gateway.module.ts:60 未传 orgId，生产装配缺口归 I13(#393)",
+      "github_issue": 386,
+      "pr": 391,
+      "merged_sha": "e8b708297931ce10dff304674104d9ef3c06b6a5"
     },
     {
       "id": "B35-I11",
@@ -708,13 +711,16 @@
       "files": [
         "packages/platform-core/src/gateway/gateway.module.ts",
         "packages/platform-core/src/fourlib/merge.ts",
-        "packages/platform-core/src/fourlib/params.ts"
+        "packages/platform-core/src/fourlib/params.ts",
+        "packages/platform-core/src/fourlib/pg-provider.ts",
+        "packages/platform-core/src/fourlib/pg-ownership.ts"
       ],
-      "whitelist_type": "[file] × 3",
+      "whitelist_type": "[file] × 5",
       "forbid": [
         "fourlib/pg-provider.ts、memory-provider.ts、provider.ts、fourlib.types.ts（I10 地盘）",
         "fourlib/migrations/*",
-        "org/*、audit/*、session/*、identity/*"
+        "org/*、audit/*、session/*、identity/*",
+        "fourlib/migrations/*（004 已由 I10 合入，本条不改迁移）"
       ],
       "goal": "四库的 provider 实例与查询选择器都带上 orgId，线上查询不再落在 NULL 组织空间",
       "input_baseline": [
@@ -725,6 +731,8 @@
       ],
       "criteria": [
         "gateway.module.ts 的 provider 实例化传 orgId（来源需确定：从请求上下文取还是部署级固定，二选一并写清）",
+        "**谓词必须匹配 004 的表达式索引**：把 `org_id IS NOT DISTINCT FROM $1` 改成 `COALESCE(org_id,'') = COALESCE($1,'')`——`IS NOT DISTINCT FROM` 在 PG 里不走 btree，导致 003 与 004 的索引全部失效（`DEFER-24` 的真因）",
+        "`scope_id` 的谓词同样处理（platform 层 `scope_id` 恒 NULL）",
         "merge.ts / params.ts 的 selector 带 orgId",
         "新增断言：装配出的 provider 携带的 orgId 非空（或明确说明为何允许空）",
         "既有四库用例不回归（含 I10 新增的 fourlib.tenant.test.ts）"
@@ -737,10 +745,11 @@
         "不得为\"让编译过\"而留 orgId 可选不传"
       ],
       "rollback": "还原 3 文件（git checkout）",
-      "estimate": "0.4 人日 / 3 文件",
+      "estimate": "0.5 人日 / 5 文件",
       "on_fail": "provider 仍不带 orgId 或 selector 仍缺 orgId 即退回",
       "status": "blocked",
-      "status_note": "【项目负责人 2026-12-12 拆出】I10 自报遗留①核实成立：gateway.module.ts:60 未传 orgId、merge/params 的 selector 无 orgId → 线上全跑 NULL 组织空间。这是本批第 9 例\"改了一半\"（能力交付了，装配与调用方没接）"
+      "status_note": "【项目负责人 2026-12-12 扩充】原判据只做装配；批负责人指出真性能债：索引建在 `COALESCE(org_id,'')`，谓词写 `IS NOT DISTINCT FROM` → PG 不走索引，003/004 索引全白建。故本条一并改谓词。**认 I10 的 004 表达式索引方案**（覆盖 org_id NULL 与 scope_id NULL 两处，优于我原裁的 legacy 部分索引）。",
+      "github_issue": 393
     }
   ],
   "ownership_matrix": {
@@ -941,6 +950,12 @@
       "title": "四库归属表主键仍全局（assistant_id/project_id 无 org_id）",
       "to": "后续批次单独迁移",
       "reason": "I10 遗留②：org_id 可空无法直接扩复合主键，已用 ON CONFLICT 谓词兜住跨租户覆盖，彻底解需重建 002 外键"
+    },
+    {
+      "id": "B35-DEFER-25",
+      "title": "I13 之前：四库查询谓词走不了索引（IS NOT DISTINCT FROM 不进 btree）",
+      "to": "I13 修复",
+      "reason": "索引在 COALESCE(org_id,'')、谓词是 IS NOT DISTINCT FROM $1，两者不匹配 → 全表扫描"
     }
   ],
   "self_check": {
@@ -1090,10 +1105,22 @@
       "who": "B35 批负责人",
       "change": "I12 白名单扩至 5 文件（identity/identity.module.ts、org/members.service.ts、org/members.service.test.ts），估 0.6 人日",
       "reason": "项目负责人 2026-12-12 批准。实证：① org_membership 上无 uid→orgs 读口（idx_org_membership_user 建了但无查询用）② identity.module.ts:238 orgs: new OrgConfigRepository(pool) 注入旧端口，不改 typecheck 红、保留则运行时读旧表"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I10 批准并合入（PR #391 → e8b70829）；开 I13(#393) 承接生产装配缺口；登记 DEFER-24（索引/谓词不匹配）",
+      "reason": "I10 判据 4/5 在 provider 层达成，但 gateway.module.ts:60 未传 orgId → 生产隔离不生效，属本批\"改了一半\"第五例；004 用 COALESCE 索引偏离项目负责人 A 方案，待确认"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "项目负责人",
+      "change": "认 I10 的 004 表达式索引方案；I13 扩至 5 文件（加谓词修正）",
+      "reason": "COALESCE 索引同时覆盖 org_id NULL 与 scope_id NULL；但 IS NOT DISTINCT FROM 不走 btree，须改谓词"
     }
   ],
   "w0_progress": {
-    "note": "已合 10 条：I01/I04/I05/I06/I07/I01b/I08/I09/I02/I03（batch/35=7d70eb59）；在跑 I10；待派 I11(#387)/I12(#389)"
+    "note": "已合 11 条：I01/I02/I03/I04/I05/I06/I07/I01b/I08/I09/I10（batch/35=e8b70829）；在跑 I12；待派 I11(#387)/I13(#393)"
   },
   "lessons": {
     "title": "本批病灶：判据只验\"改的那半边\"",
