@@ -155,8 +155,8 @@
       ],
       "owner": "dev-agent-13",
       "files": [
-        "packages/platform-core/src/org/migrations/008_project.up.sql",
-        "packages/platform-core/src/org/migrations/008_project.down.sql",
+        "packages/platform-core/src/org/migrations/010_project.up.sql",
+        "packages/platform-core/src/org/migrations/010_project.down.sql",
         "packages/platform-core/src/org/project.repository.ts",
         "packages/platform-core/src/org/project.repository.test.ts"
       ],
@@ -164,13 +164,14 @@
         "project 表：project_id PK、org_id FK→org_node、name、status",
         "project_member 表：project_id + user_id 复合 PK、role",
         "项目级 RBAC：非成员访问项目资源 → 403",
-        "不改 org.module.ts"
+        "不改 org.module.ts",
+        "迁移文件必须命名 010_project.*（不得用 008，008 已归 I09）"
       ],
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- project",
       "evidence_tier": "B",
       "on_fail": "跨项目越权用例失败即退回",
       "status": "pending",
-      "status_note": "唯一从零实现的 R1 项",
+      "status_note": "【项目负责人 2026-12-12 修编号】原台账写 008 与 I09 的 008_org_config_fk 撞车；派单已告知用 010，故台账改 010 与派单一致。顺序：007 实体→008 配置外键→009 成员迁移→010 项目",
       "input_baseline": [
         "packages/platform-core/src/org/migrations/003_task.sql（含 org_id 的表范式参考）",
         "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（已有 project ownership 雏形，可参考命名）",
@@ -255,13 +256,14 @@
         "删除 42703 降级兜底（fail-loud）",
         "audit/migrations/schema.ts 的 AUDIT_EVENTS_DDL 含 org_id，与 002 迁移逐字一致（migrate.ts:13,19 用它建表）",
         "audit.service.test.ts 的 fake pool 解构第 12 个参数并断言 org_id 绑定",
-        "迁移可回滚"
+        "迁移可回滚",
+        "在 audit.service.test.ts 内加 DDL⇄SQL 防漂移断言（读 002 迁移文件与 AUDIT_EVENTS_DDL 比对，参照 I01 在 org-node.repository.test.ts 的做法）；不新建 schema.test.ts"
       ],
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- audit",
       "evidence_tier": "B",
       "on_fail": "历史审计被伪造 org_id 即退回；测试未断言 org_id 绑定即退回；出现 payload 猜测逻辑即退回",
       "status": "returned",
-      "status_note": "【项目负责人 2026-12-12 三次裁定】白名单扩至 audit/ 目录 6 文件；裁定 fail-loud；裁定加显式 orgId 字段、禁止多来源猜测。判据从\"必带 org_id\"降为\"给则落、未给 NULL\"——因当前无调用方传值，传值由 doc_debt 跟进",
+      "status_note": "【项目负责人 2026-12-12 三次裁定】白名单扩至 audit/ 目录 6 文件；裁定 fail-loud；裁定加显式 orgId 字段、禁止多来源猜测。判据从\"必带 org_id\"降为\"给则落、未给 NULL\"——因当前无调用方传值，传值由 doc_debt 跟进；另补：DDL 防漂移断言写进 audit.service.test.ts（不新建 schema.test.ts）",
       "input_baseline": [
         "packages/platform-core/src/audit/migrations/001_audit_events.sql（现有字段：actor/scope/action/resource/request/session/status/latency/payload）",
         "packages/platform-core/src/audit/audit.service.ts（写入点）",
@@ -511,7 +513,7 @@
       "estimate": "0.2 人日 / 2 文件",
       "on_fail": "org_config 出现无对应 org_node 的孤儿行即退回",
       "status": "pending",
-      "status_note": "【项目负责人 2026-12-12 拆出】I01 已合并，故不返工；职责收口独立成条。真机 org_config 1 行，迁移成本极低"
+      "status_note": "【项目负责人 2026-12-12 定案】保留 008_org_config_fk（不改 010）。理由：008 紧跟 007 org_node，依赖方向正确；I03 已按 010 派单"
     }
   ],
   "ownership_matrix": {
@@ -693,6 +695,12 @@
       "who": "项目负责人",
       "change": "doc_debt 合并去重重编号（原 DEFER-08/09/10 各撞两份）；删除\"fail-loud 口径待裁\"（已裁定 fail-loud）",
       "reason": "批负责人 9dc853d 与我的 afa1f696 并行加了同号条目"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "项目负责人",
+      "change": "迁移编号定案：I09=008 / I03=010；I05 补 DDL 防漂移断言",
+      "reason": "批负责人报 008 撞车；根因是台账与派单不一致（台账 008、派单 010）"
     }
   ],
   "w0_progress": {
