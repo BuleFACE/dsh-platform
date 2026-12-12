@@ -1,7 +1,7 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T22:05:00+08:00",
+  "updated_at": "2026-12-12T20:10:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
@@ -17,6 +17,11 @@
       "date": "2026-12-12",
       "result": "passed_after_fix",
       "note": "首轮退回（P0×3/P1×2/P2×2/P3×2）。补正：I07 判据改跨仓路径；I01 拆出 I01b（org_membership 外键+schema同步）；I05 缩到审计并解除依赖进 W0；新增 I08（四库三表 org_id）；I02 指定收敛机制；I06 判据改\"新建测试\"。补正后 9 条自检全过（owner/四件套/依赖存在/无波次倒挂）"
+    },
+    "G3": {
+      "date": "2026-12-12",
+      "result": "in_progress",
+      "note": "6/11 已合入（I01/I04/I06/I07/I01b/I09）；I05/I08 打回待补；I02/I03 因配额中断零产出；I10 等 I08"
     }
   },
   "waves": {
@@ -124,8 +129,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- members",
       "evidence_tier": "B",
       "on_fail": "fail-open（移除后仍可访问）即退回",
-      "status": "pending",
-      "status_note": "【项目负责人 2026-12-12】白名单已扩至 5 文件，含 009 迁移（org_config.members JSONB → org_membership，P-01 唯一真相源）",
+      "status": "blocked",
+      "status_note": "子智能体因 429 配额中断，分支未创建（404），零产出",
       "input_baseline": [
         "packages/platform-core/src/org/org-config.repository.ts（members 存储参考）",
         "packages/platform-core/src/org/org-config.controller.ts（controller 范式参考）",
@@ -173,8 +178,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- project",
       "evidence_tier": "B",
       "on_fail": "跨项目越权用例失败即退回",
-      "status": "pending",
-      "status_note": "唯一从零实现的 R1 项；迁移号由 008 改为 010（008 归 I09 org_config_fk，009 归 I02 members）",
+      "status": "blocked",
+      "status_note": "子智能体因 429 配额中断，分支未创建（404），零产出",
       "input_baseline": [
         "packages/platform-core/src/org/migrations/003_task.sql（含 org_id 的表范式参考）",
         "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（已有 project ownership 雏形，可参考命名）",
@@ -265,7 +270,7 @@
       "evidence_tier": "B",
       "on_fail": "历史审计被伪造 org_id 即退回；测试未断言 org_id 绑定即退回；出现 payload 猜测逻辑即退回",
       "status": "returned",
-      "status_note": "【项目负责人 2026-12-12 三裁 + 判据修正】白名单 6 文件；fail-loud（删 42703）；AuditEventInput 加显式 orgId、禁 payload 猜测；防漂移判据从\"逐字一致\"改为\"列类型/可空性一致\"——因 AUDIT_EVENTS_DDL 是整表 CREATE 而 002 是 ALTER，逐字比对不可执行（批负责人指正）",
+      "status_note": "第二次打回后已补 fail-loud（42703 清零）+ 显式 orgId + 6 文件白名单；仍差判据 7（audit.service.test.ts 内 DDL⇄SQL 防漂移断言，实测 0 处 DDL/readFileSync）",
       "input_baseline": [
         "packages/platform-core/src/audit/migrations/001_audit_events.sql（现有字段：actor/scope/action/resource/request/session/status/latency/payload）",
         "packages/platform-core/src/audit/audit.service.ts（写入点）",
@@ -458,7 +463,7 @@
       "evidence_tier": "B",
       "on_fail": "跨租户读到他人资源即退回",
       "status": "returned",
-      "status_note": "【项目负责人 2026-12-12 裁定拆条】原判据 2/3（新写入必带 org_id / 跨租户 fail-closed）必须在生产路径实现，但需改 provider.ts 接口 + pg-provider 5 处 SQL + memory 实现，超 5 文件粒度。故本条收窄为迁移层；读写接线拆为 I10。真机核实：fourlib 已有 Scope(user/assistant/project/platform) 隔离体系但 ScopeContext 无 orgId，故\"隔离缺租户维度\"而非\"无隔离\"。",
+      "status_note": "【2026-12-12 项目负责人代批打回】两个致命问题：① 新建独立常量 FOURLIB_ORG_ID_DDL 但 fourlib/migrate.ts 只 query 旧两常量 → 新部署不建 org_id 列，迁移层失效；② tenantRead() 仍是测试内自定义 filter，非生产查询（pg-provider 5 处 SQL 无 WHERE org_id），跨租户验证为假证据。修法：A 把 org_id 合并进现有 DDL 常量（倾向）/ B 扩白名单到 migrate.ts",
       "input_baseline": [
         "packages/platform-core/src/fourlib/migrations/001_fourlib_resources.up.sql（无 org_id）",
         "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（三表只有 owner_user_id）",
@@ -520,7 +525,7 @@
       "estimate": "0.2 人日 / 2 文件",
       "on_fail": "org_config 出现无对应 org_node 的孤儿行即退回",
       "status": "merged",
-      "status_note": "【项目负责人 2026-12-12 定案】保留 008_org_config_fk（不改 010）。理由：008 紧跟 007 org_node，依赖方向正确；I03 已按 010 派单",
+      "status_note": "已合入 batch/35 @ 0736b8b4（PR #385）",
       "github_pr": 385,
       "merge_sha": "0736b8b41c82fe62ebcbbf0a07964c0d0232dac5"
     },
@@ -797,6 +802,12 @@
       "who": "项目负责人",
       "change": "I05 防漂移判据从\"逐字一致\"改为\"列定义一致\"",
       "reason": "AUDIT_EVENTS_DDL 为整表 CREATE、002 为 ALTER TABLE，文本本就不同，逐字比对不可执行"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "项目负责人",
+      "change": "记录子智能体因 429 配额全部中断；代批 I08 打回",
+      "reason": "配额限制至 2026-12-13 17:09 恢复；批负责人/ i02/i03/i05 均在执行中中断"
     }
   ],
   "w0_progress": {
