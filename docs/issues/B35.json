@@ -1,7 +1,7 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T19:30:00+08:00",
+  "updated_at": "2026-12-12T19:40:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
@@ -67,7 +67,28 @@
       "evidence_tier": "B",
       "on_fail": "迁移破坏既有 org_membership 数据即回滚重做；不得跳过快照校验",
       "status": "pending",
-      "status_note": "已按评审 P1-1 拆出 org_membership 外键到 I01b；已按 P2-1 去掉\"回填\"过度设计"
+      "status_note": "已按评审 P1-1 拆出 org_membership 外键到 I01b；已按 P2-1 去掉\"回填\"过度设计",
+      "input_baseline": [
+        "packages/platform-core/src/org/migrations/（现有 001_org_config~006_preset_archived，新表取 007）",
+        "packages/platform-core/src/identity/migrations/001_identity.up.sql:5-20（表结构范式：PK + CHECK 非空 + created_at）",
+        "packages/platform-core/src/org/org.module.ts（注册点）",
+        "契约：R1-01 租户/组织模型（所有资源带 org_id，跨租户默认拒绝）"
+      ],
+      "whitelist_type": "[file] × 5",
+      "forbid": [
+        "packages/platform-core/src/session/migrations/（org_membership 归 I01b，不在本条）",
+        "packages/platform-core/src/org/members.*、project.*（归 I02/I03）",
+        "packages/platform-core/src/org/org-config.repository.ts（既有表，不动）",
+        "任何 packages/*/src 下非 org/ 目录"
+      ],
+      "expected_output": "pnpm --filter @dsh/platform-core test -- org-node → 新增用例全绿；org.module.ts 注册后既有测试不回归",
+      "autonomy": [
+        "表字段除 PK/display_name/status/created_at 外可自行增补（但不得预埋多租户开关）",
+        "仓储方法签名可自定，但必须含 create/get/list/updateStatus"
+      ],
+      "rollback": "删除 007 迁移文件 + 还原 org.module.ts（git checkout）；rebuild 测试库",
+      "estimate": "0.5 人日 / 5 文件",
+      "goal": "org_node 组织实体表 + 仓储 + 模块注册骨架"
     },
     {
       "id": "B35-I02",
@@ -93,7 +114,28 @@
       "evidence_tier": "B",
       "on_fail": "fail-open（移除后仍可访问）即退回",
       "status": "pending",
-      "status_note": "已按评审 P3-2 指定收敛机制为\"删行+每次查表\"，不扩 schema"
+      "status_note": "已按评审 P3-2 指定收敛机制为\"删行+每次查表\"，不扩 schema",
+      "input_baseline": [
+        "packages/platform-core/src/org/org-config.repository.ts（members 存储参考）",
+        "packages/platform-core/src/org/org-config.controller.ts（controller 范式参考）",
+        "packages/platform-core/src/identity/auth.controller.ts:1-40（role→scope 映射口径 USER_SCOPE_BY_ROLE）",
+        "packages/platform-core/src/session/migrations/002_org_membership.up.sql（role 枚举 owner/admin/member）",
+        "契约：R1-02 角色与成员（离职/降权即时收敛 fail-closed）"
+      ],
+      "whitelist_type": "[file] × 3",
+      "forbid": [
+        "org/org.module.ts（I01 独占，只能用其预留注入位）",
+        "session/migrations/*（归 I01b）",
+        "identity/*（归 I04）"
+      ],
+      "expected_output": "pnpm --filter @dsh/platform-core test -- members → 新增用例全绿，含\"移除后下一请求 403\"用例",
+      "autonomy": [
+        "路由路径可在 /v1/orgs/:orgId/members 下细分",
+        "收敛机制固定为\"删行+每次查表不缓存\"，不得改为软删/缓存"
+      ],
+      "rollback": "删除 members.* 文件；org.module.ts 注入位回到未使用状态",
+      "estimate": "0.5 人日 / 3 文件",
+      "goal": "成员管理 API（邀请/移除/降权/角色变更）"
     },
     {
       "id": "B35-I03",
@@ -119,7 +161,25 @@
       "evidence_tier": "B",
       "on_fail": "跨项目越权用例失败即退回",
       "status": "pending",
-      "status_note": "唯一从零实现的 R1 项"
+      "status_note": "唯一从零实现的 R1 项",
+      "input_baseline": [
+        "packages/platform-core/src/org/migrations/003_task.sql（含 org_id 的表范式参考）",
+        "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（已有 project ownership 雏形，可参考命名）",
+        "契约：R1-03 项目与成员（项目级 RBAC）"
+      ],
+      "whitelist_type": "[file] × 4",
+      "forbid": [
+        "org/org.module.ts（I01 独占）",
+        "fourlib/*（归 I08）",
+        "session/*"
+      ],
+      "expected_output": "pnpm --filter @dsh/platform-core test -- project → 跨项目越权用例返回 403",
+      "autonomy": [
+        "project 表字段除 project_id/org_id/name/status 外可按需增补"
+      ],
+      "rollback": "删除 008 迁移与 project.repository.*",
+      "estimate": "0.5 人日 / 4 文件",
+      "goal": "project / project_member 表 + 项目级 RBAC"
     },
     {
       "id": "B35-I04",
@@ -141,7 +201,25 @@
       "evidence_tier": "B",
       "on_fail": "旧令牌验签失败即退回（破坏兼容不可接受）",
       "status": "pending",
-      "status_note": "契约 v1.1.0 的 act claim 已存在，本条只加 act.sub 子字段"
+      "status_note": "契约 v1.1.0 的 act claim 已存在，本条只加 act.sub 子字段",
+      "input_baseline": [
+        "packages/platform-core/src/identity/token.service.ts:270-280（act claim 构造）",
+        "packages/platform-core/src/identity/token.service.ts:344-352（act 校验与 TokenError bad-claims）",
+        "契约 v1.1.0 §2.2：act claim 表示主体类型；scope/roles 原样透传不推导"
+      ],
+      "whitelist_type": "[file] × 2",
+      "forbid": [
+        "identity/auth.controller.ts（role→scope 策略）",
+        "identity/portal-auth.adapter.ts",
+        "任何 platform-core 外文件"
+      ],
+      "expected_output": "pnpm --filter @dsh/platform-core test -- token.service → 旧令牌（无 act.sub）验签仍通过；新令牌带 act.sub 通过",
+      "autonomy": [
+        "act.sub 字段名固定为 sub（OAuth2 惯例），不得改名"
+      ],
+      "rollback": "还原 token.service.ts（git checkout）",
+      "estimate": "0.3 人日 / 2 文件",
+      "goal": "OBO 委托主体 claim（act.sub=uid）"
     },
     {
       "id": "B35-I05",
@@ -164,7 +242,25 @@
       "evidence_tier": "B",
       "on_fail": "历史审计被伪造 org_id 即退回",
       "status": "pending",
-      "status_note": "已按 P1-2/P4 缩范围（usage 归因移出→doc_debt）并解除对 I01 的依赖，进 W0"
+      "status_note": "已按 P1-2/P4 缩范围（usage 归因移出→doc_debt）并解除对 I01 的依赖，进 W0",
+      "input_baseline": [
+        "packages/platform-core/src/audit/migrations/001_audit_events.sql（现有字段：actor/scope/action/resource/request/session/status/latency/payload）",
+        "packages/platform-core/src/audit/audit.service.ts（写入点）",
+        "R1 设计 :172：审计缺 trace_id/org_id/decision/prev_hash"
+      ],
+      "whitelist_type": "[file] × 3",
+      "forbid": [
+        "audit/migrations/001_audit_events.sql（既有迁移不改，新增 002）",
+        "c7/*（C7 投影）",
+        "org/*"
+      ],
+      "expected_output": "pnpm --filter @dsh/platform-core test -- audit → 新写入记录带 org_id；历史行为不回归",
+      "autonomy": [
+        "org_id 列可空；不建外键（历史数据可能无对应组织）"
+      ],
+      "rollback": "删除 002 迁移；audit.service.ts 还原",
+      "estimate": "0.4 人日 / 3 文件",
+      "goal": "审计表 org_id 补齐"
     },
     {
       "id": "B35-I06",
@@ -189,7 +285,27 @@
       "evidence_tier": "B",
       "on_fail": "身份进 env/token 即退回；导致无 gateway 时对话中断即退回",
       "status": "pending",
-      "status_note": "已按 P2-2 写明\"新建测试\"；已标出 gateway 开关绕过点"
+      "status_note": "已按 P2-2 写明\"新建测试\"；已标出 gateway 开关绕过点",
+      "input_baseline": [
+        "packages/platform-core/src/session/session.service.ts:276-315（withContext：已在 messages 前插 system message；开头 if(!this.gateway) return turn 是必须绕过的开关）",
+        "packages/platform-core/src/gateway/context-prompt.ts:13-32（renderContextPrompt 纯函数，渲染【记忆】【知识】【规则】【参数】【冲突】五块）",
+        "网关传参：dsh-matrix-gateway packages/gateway/src/app.ts:219,228（userId = senderMxid）",
+        "H1 硬约束（R1 设计 :150）：引擎进程不得出现 uid/org_id/token/secret（含 env/命令行/请求体/日志）"
+      ],
+      "whitelist_type": "[file] × 3",
+      "forbid": [
+        "identity/*（归 I04）",
+        "gateway/context-view.ts（上下文装配，不在本条）",
+        "org/*、audit/*、fourlib/*"
+      ],
+      "expected_output": "pnpm --filter @dsh/platform-core test -- context-prompt → 新建 context-prompt.test.ts 全绿，含\"gateway 未配置仍注入\"用例",
+      "autonomy": [
+        "【对话者】段文案可自定，但必须含 MXID；显示名缺失降级为 MXID",
+        "身份只准进 messages 文本，进 env/token/命令行一律打回"
+      ],
+      "rollback": "还原 session.service.ts 与 context-prompt.ts；删除新建测试",
+      "estimate": "0.4 人日 / 3 文件",
+      "goal": "对话者身份注入上下文（R1-F）"
     },
     {
       "id": "B35-I07",
@@ -212,7 +328,27 @@
       "evidence_tier": "B",
       "on_fail": "破坏 B34 思维链隔离即退回",
       "status": "pending",
-      "status_note": "已按 P0-1 修正判据路径：网关为独立仓，原 cd 命令在平台仓必然失败"
+      "status_note": "已按 P0-1 修正判据路径：网关为独立仓，原 cd 命令在平台仓必然失败",
+      "input_baseline": [
+        "dsh-matrix-gateway packages/gateway/src/outbound.ts:92-102（normalizeEvent：第 98 行取 raw.text/raw.delta）",
+        "dsh-matrix-gateway packages/gateway/src/outbound.ts:106（B34 加的 thinking→CUSTOM，不得动）",
+        "dsh-matrix-gateway packages/gateway/src/outbound.ts:122-140（RunAggregator.push，:131 是 B34 加的 thinking 兜底，不得动）",
+        "B34-H1 回执 §五.2/五.3（runId 恒空、stream.done 兜底未过滤）"
+      ],
+      "whitelist_type": "[file] × 2（跨仓：BuleFACE/dsh-matrix-gateway）",
+      "forbid": [
+        "platform-core 任何文件",
+        "outbound.ts 第 106 行与第 131 行的 thinking 判断（B34 修复，动即打回）",
+        "deploy/*"
+      ],
+      "expected_output": "npx vitest run 全绿（含 B34 的 12 条 outbound 用例）；npx tsc -p tsconfig.json --noEmit 退出码 0",
+      "autonomy": [
+        "runId 取值优先 turnId；两者皆无时可留空但需注释说明",
+        "stream.done 兜底若证明 event.text 恒为纯正文，可加断言代替过滤"
+      ],
+      "rollback": "还原 outbound.ts 与 spec（git checkout）",
+      "estimate": "0.3 人日 / 2 文件",
+      "goal": "网关 runId 映射 + stream.done 兜底过滤 thinking"
     },
     {
       "id": "B35-I01b",
@@ -237,7 +373,24 @@
       "evidence_tier": "B",
       "on_fail": "schema.ts 与 SQL 分叉即退回（本项目禁止两条来源）",
       "status": "pending",
-      "status_note": "由原 I01 拆出（评审 P1-1/P0-2）：跨 session/ 域，与原 I01 的 org/ 域分开"
+      "status_note": "由原 I01 拆出（评审 P1-1/P0-2）：跨 session/ 域，与原 I01 的 org/ 域分开",
+      "input_baseline": [
+        "packages/platform-core/src/session/migrations/002_org_membership.up.sql:1-10（现有表定义，含\"与 schema.ts 的 ORG_MEMBERSHIP_DDL 同步修改\"提示）",
+        "packages/platform-core/src/session/migrations/schema.ts（ORG_MEMBERSHIP_DDL 出现 4 处）"
+      ],
+      "whitelist_type": "[file] × 3",
+      "forbid": [
+        "session/session.service.ts（归 I06）",
+        "任何 org/ 下文件（I01 独占）",
+        "other migrations 文件"
+      ],
+      "expected_output": "迁移在空表（真机实测 org_membership 0 行）上可执行；schema.ts DDL 与 SQL 逐字一致",
+      "autonomy": [
+        "外键约束名可自定，须与既有命名风格一致"
+      ],
+      "rollback": "还原 002_org_membership.up/down 与 schema.ts（git checkout）",
+      "estimate": "0.25 人日 / 3 文件",
+      "goal": "org_membership 加 org_node 外键 + schema.ts 同步"
     },
     {
       "id": "B35-I08",
@@ -263,7 +416,25 @@
       "evidence_tier": "B",
       "on_fail": "跨租户读到他人资源即退回",
       "status": "pending",
-      "status_note": "评审 P0-3 新拆：R1-01\"所有资源带 org_id\"的四库缺口"
+      "status_note": "评审 P0-3 新拆：R1-01\"所有资源带 org_id\"的四库缺口",
+      "input_baseline": [
+        "packages/platform-core/src/fourlib/migrations/001_fourlib_resources.up.sql（无 org_id）",
+        "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（三表只有 owner_user_id）",
+        "R1-01：所有资源带 org_id，跨租户默认拒绝"
+      ],
+      "whitelist_type": "[file] × 3 + [glob] fourlib/*.test.ts",
+      "forbid": [
+        "fourlib/migrations/001/002（既有迁移不改，新增 003）",
+        "org/*、audit/*、session/*",
+        "gateway/*"
+      ],
+      "expected_output": "pnpm --filter @dsh/platform-core test -- fourlib → 跨租户读取用例 fail-closed（403 或空）",
+      "autonomy": [
+        "org_id 可空列；历史数据不回填不编造归属"
+      ],
+      "rollback": "删除 003 迁移",
+      "estimate": "0.4 人日 / 3 文件",
+      "goal": "四库三表 org_id 补齐 + 跨租户拒绝"
     }
   ],
   "ownership_matrix": {
@@ -371,5 +542,14 @@
     "p2": 2,
     "p3": 2,
     "p4": 1
+  },
+  "template_version": "v2 十项",
+  "milestone": {
+    "title": "B35",
+    "number": 2
+  },
+  "labels": {
+    "batch": "batch-35",
+    "size": "size-XS"
   }
 }
