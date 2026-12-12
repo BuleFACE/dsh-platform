@@ -1,12 +1,12 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T20:35:00+08:00",
+  "updated_at": "2026-12-12T21:10:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 13,
+  "total_issues": 14,
   "gates": {
     "G0": {
       "date": "2026-12-12",
@@ -44,7 +44,8 @@
       "B35-I12"
     ],
     "3": [
-      "B35-I11"
+      "B35-I11",
+      "B35-I13"
     ]
   },
   "critical_path": [
@@ -133,8 +134,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- members",
       "evidence_tier": "B",
       "on_fail": "fail-open（移除后仍可访问）即退回",
-      "status": "blocked",
-      "status_note": "【项目负责人 2026-12-12 裁定】org.module.ts:212 的 `ORG_MEMBERS_SERVICE` 是死槽位——`createOrgRuntime`(:150-170) 返回对象无该字段，useFactory 恒 undefined。I01 注释称\"I02 在自己工厂填槽\"但工厂在 module 内，I02 无权改。故本条只交实现+单测（直接 new，不经 DI），DI 接线归 I11。 ｜ 2026-12-12 批负责人复审：批准但压着不合，缺 writeAudit() 顶层 orgId（I05 口径：审计 org_id 只认显式入参）。时限：I03 合入时仍未补 → 合并 + 记 doc_debt + 台账标注",
+      "status": "merged",
+      "status_note": "2026-12-12 批负责人批准：白名单 5/5、CI 2129da29 5/5；补了顶层 orgId（I05 口径）+ 三处断言 + 跨组织归属用例；rebase 到 49892f70（原 base 早于 I05，无 orgId 字段）。squash 合入 → c8e5d0f5，issue #370 关闭",
       "input_baseline": [
         "packages/platform-core/src/org/org-config.repository.ts（members 存储参考）",
         "packages/platform-core/src/org/org-config.controller.ts（controller 范式参考）",
@@ -155,7 +156,9 @@
       ],
       "rollback": "删除 members.* 文件；org.module.ts 注入位回到未使用状态",
       "estimate": "0.5 人日 / 5 文件",
-      "goal": "成员管理 API（邀请/移除/降权/角色变更）"
+      "goal": "成员管理 API（邀请/移除/降权/角色变更）",
+      "pr": 388,
+      "merged_sha": "c8e5d0f5099eb4e4506095fc9d79acb40a6a9e68"
     },
     {
       "id": "B35-I03",
@@ -182,8 +185,8 @@
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- project",
       "evidence_tier": "B",
       "on_fail": "跨项目越权用例失败即退回",
-      "status": "blocked",
-      "status_note": "【项目负责人 2026-12-12 裁定】同 I02：`PROJECT_REPOSITORY` 是死槽位，本条只交实现+单测，DI 归 I11",
+      "status": "merged",
+      "status_note": "2026-12-12 批负责人批准：白名单 4/4、CI 5/5（实际合入 head 1f15952a，事后复核 5/5 + 集成 CI 绿）；外键改 pg_constraint 判重 ALTER（既有库也能补约束）。createProjectAccess 零调用方，DI 归 I11",
       "input_baseline": [
         "packages/platform-core/src/org/migrations/003_task.sql（含 org_id 的表范式参考）",
         "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（已有 project ownership 雏形，可参考命名）",
@@ -201,7 +204,9 @@
       ],
       "rollback": "删除 008 迁移与 project.repository.*",
       "estimate": "0.5 人日 / 4 文件",
-      "goal": "project / project_member 表 + 项目级 RBAC"
+      "goal": "project / project_member 表 + 项目级 RBAC",
+      "pr": 390,
+      "merged_sha": "7d70eb590783293e60d9f32c81a7f43edb2d807c"
     },
     {
       "id": "B35-I04",
@@ -606,9 +611,10 @@
       ],
       "owner": "dev-agent-21",
       "files": [
-        "packages/platform-core/src/org/org.module.ts"
+        "packages/platform-core/src/org/org.module.ts",
+        "packages/platform-core/src/org/org-node.repository.test.ts"
       ],
-      "whitelist_type": "[file] × 1",
+      "whitelist_type": "[file] × 2",
       "forbid": [
         "org/members.*（I02 地盘）",
         "org/project.*（I03 地盘）",
@@ -637,8 +643,8 @@
       "rollback": "还原 org.module.ts（git checkout）",
       "estimate": "0.3 人日 / 1 文件",
       "on_fail": "dormant 态被破坏（无 PG 也建服务）即退回",
-      "status": "blocked",
-      "status_note": "【项目负责人 2026-12-12 拆出】I02/I03 只交实现，本条统一接线。批负责人核实：两槽位全仓无填充点",
+      "status": "dispatched",
+      "status_note": "【项目负责人 2026-12-12 拆出】I02/I03 只交实现，本条统一接线。批负责人核实：两槽位全仓无填充点 ｜ 2026-12-12 I02（c8e5d0f5）+ I03（7d70eb59）均已合入，前置解除，可派单。槽位形状：orgMembersService = createOrgMembersService({pool,audit})；projectRepository = createProjectAccess(pool) 返回的 {repository, guard} 二元组 【项目负责人 2026-12-12 批准扩白名单至 2 文件】实读确认 org-node.repository.test.ts:348-359 有一条把死槽位写成契约的用例（标题即\"默认未接线（undefined）\"），填实后必红；须改写为\"激活态非 undefined + dormant 态仍 undefined\"两条。",
       "github_issue": 387
     },
     {
@@ -651,9 +657,12 @@
       "owner": "dev-agent-22",
       "files": [
         "packages/platform-core/src/identity/auth.controller.ts",
-        "packages/platform-core/src/identity/auth.controller.test.ts"
+        "packages/platform-core/src/identity/auth.controller.test.ts",
+        "packages/platform-core/src/identity/identity.module.ts",
+        "packages/platform-core/src/org/members.service.ts",
+        "packages/platform-core/src/org/members.service.test.ts"
       ],
-      "whitelist_type": "[file] × 2",
+      "whitelist_type": "[file] × 5",
       "forbid": [
         "identity/token.service.ts（I04 已合入）",
         "identity/portal-auth.adapter.ts",
@@ -682,11 +691,56 @@
         "是否保留 org_config.members 读取作为回退：**不许**，会留双读分叉"
       ],
       "rollback": "还原 auth.controller.ts（git checkout）",
-      "estimate": "0.4 人日 / 2 文件",
+      "estimate": "0.6 人日 / 5 文件",
       "on_fail": "出现\"先读新表失败再读旧表\"的回退逻辑即退回（双读分叉）",
-      "status": "blocked",
-      "status_note": "issue 已开为 #389（批负责人）；前置 B35-I02 未合入，暂不派单 ｜ issue #389 正文含「已知功能限制」：旧 PUT /v1/orgs/:orgId/config 仍写 org_config.members，I12 切读后旧 PUT 改的成员不影响 exchange 判定（DEFER-22）",
+      "status": "dispatched",
+      "status_note": "issue 已开为 #389（批负责人）；前置 B35-I02 未合入，暂不派单 ｜ issue #389 正文含「已知功能限制」：旧 PUT /v1/orgs/:orgId/config 仍写 org_config.members，I12 切读后旧 PUT 改的成员不影响 exchange 判定（DEFER-22） ｜ 2026-12-12 I02 已合入（c8e5d0f5），前置解除，可派单 ｜ 2026-12-12 项目负责人批准扩白名单至 5 文件：① OrgMembersService 无 uid→orgs 反查（list/resolveAccess 均以 orgId 入参，全仓无 WHERE user_id=$1 单条件）② identity.module.ts:238 注入旧 OrgConfigRepository，不改则 typecheck 红或运行时读旧表",
       "github_issue": 389
+    },
+    {
+      "id": "B35-I13",
+      "title": "四库 orgId 装配与调用方接入（消除 NULL 组织空间）",
+      "wave": 3,
+      "depends_on": [
+        "B35-I10"
+      ],
+      "owner": "dev-agent-23",
+      "files": [
+        "packages/platform-core/src/gateway/gateway.module.ts",
+        "packages/platform-core/src/fourlib/merge.ts",
+        "packages/platform-core/src/fourlib/params.ts"
+      ],
+      "whitelist_type": "[file] × 3",
+      "forbid": [
+        "fourlib/pg-provider.ts、memory-provider.ts、provider.ts、fourlib.types.ts（I10 地盘）",
+        "fourlib/migrations/*",
+        "org/*、audit/*、session/*、identity/*"
+      ],
+      "goal": "四库的 provider 实例与查询选择器都带上 orgId，线上查询不再落在 NULL 组织空间",
+      "input_baseline": [
+        "gateway/gateway.module.ts:59-60（useFactory: pool ? new PgFourLibProvider(pool) : new MemoryFourLibProvider()，未传 orgId）",
+        "fourlib/merge.ts:31（provider.list({resourceType, scope, scopeId})，无 orgId）",
+        "fourlib/params.ts:22（同上）",
+        "I10 交付的 resolveOrgId(bound, explicit)：显式优先、未传回退实例绑定"
+      ],
+      "criteria": [
+        "gateway.module.ts 的 provider 实例化传 orgId（来源需确定：从请求上下文取还是部署级固定，二选一并写清）",
+        "merge.ts / params.ts 的 selector 带 orgId",
+        "新增断言：装配出的 provider 携带的 orgId 非空（或明确说明为何允许空）",
+        "既有四库用例不回归（含 I10 新增的 fourlib.tenant.test.ts）"
+      ],
+      "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- fourlib",
+      "expected_output": "provider 实例带 orgId；merge/params 的 selector 带 orgId；隔离用例仍绿",
+      "evidence_tier": "B",
+      "autonomy": [
+        "orgId 的取值来源：若部署级单组织，可用 DSH__ORG__ORGID 环境变量；若多组织，需从请求上下文透传——二选一必须论证",
+        "不得为\"让编译过\"而留 orgId 可选不传"
+      ],
+      "rollback": "还原 3 文件（git checkout）",
+      "estimate": "0.4 人日 / 3 文件",
+      "on_fail": "provider 仍不带 orgId 或 selector 仍缺 orgId 即退回",
+      "status": "blocked",
+      "status_note": "【项目负责人 2026-12-12 拆出】I10 自报遗留①核实成立：gateway.module.ts:60 未传 orgId、merge/params 的 selector 无 orgId → 线上全跑 NULL 组织空间。这是本批第 9 例\"改了一半\"（能力交付了，装配与调用方没接）"
     }
   ],
   "ownership_matrix": {
@@ -881,6 +935,12 @@
       "title": "004 重建唯一约束后 org_id IS NULL 的历史行失去唯一性保护",
       "to": "有真库数据时补：COALESCE(org_id,'') 表达式索引 或 org_id IS NULL 部分唯一索引",
       "reason": "项目负责人 2026-12-12 裁定：90 机 public schema 无 fourlib_* 三表（零数据），本次不处理 NULL 行唯一性。注意 GUC：PG 唯一索引里 NULL 互不相等，若将来出现 org_id 为 NULL 的行，同 key 可重复插入"
+    },
+    {
+      "id": "B35-DEFER-24",
+      "title": "四库归属表主键仍全局（assistant_id/project_id 无 org_id）",
+      "to": "后续批次单独迁移",
+      "reason": "I10 遗留②：org_id 可空无法直接扩复合主键，已用 ON CONFLICT 谓词兜住跨租户覆盖，彻底解需重建 002 外键"
     }
   ],
   "self_check": {
@@ -1006,10 +1066,34 @@
       "who": "B35 批负责人",
       "change": "#389 正文补「已知功能限制」节；I02 审计缺口设时限（I03 合入时未补即按兜底合并+记债）",
       "reason": "项目负责人要求：旧 PUT config 改 members 不影响登录判定这条必须写在 issue 正文，避免被误认为成员同步已闭环"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I02 批准并合入 batch/35（PR #388 → c8e5d0f5），issue #370 关闭；I12 前置解除",
+      "reason": "审计顶层 orgId 补齐（I05 口径）+ rebase 到含 I05 的 base；集成 CI run 48973353044 5/5 全绿"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I03 批准并合入（PR #390 → 7d70eb59），issue #371 关闭；I11 前置解除",
+      "reason": "合并时 head 已从 c0cc9629 变为 1f15952a（外键改 pg_constraint 判重 + 单测不经 DI），我已事后复核 5/5 并在 #371 留补充记录，承认流程失误：合并前应校 head sha"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "项目负责人",
+      "change": "新增 I13（四库 orgId 装配与调用方接入）",
+      "reason": "I10 遗留①核实：gateway.module.ts:60 与 merge/params 的 selector 均无 orgId"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "I12 白名单扩至 5 文件（identity/identity.module.ts、org/members.service.ts、org/members.service.test.ts），估 0.6 人日",
+      "reason": "项目负责人 2026-12-12 批准。实证：① org_membership 上无 uid→orgs 读口（idx_org_membership_user 建了但无查询用）② identity.module.ts:238 orgs: new OrgConfigRepository(pool) 注入旧端口，不改 typecheck 红、保留则运行时读旧表"
     }
   ],
   "w0_progress": {
-    "note": "W0 全清（I01/I04/I05/I06/I07）；W1 已合 I01b/I08/I09；在跑 I02(#370)/I03(#371)；I10(#386) 已派单；I11(#387) 待 I02+I03"
+    "note": "已合 10 条：I01/I04/I05/I06/I07/I01b/I08/I09/I02/I03（batch/35=7d70eb59）；在跑 I10；待派 I11(#387)/I12(#389)"
   },
   "lessons": {
     "title": "本批病灶：判据只验\"改的那半边\"",
@@ -1049,9 +1133,14 @@
         "id": "DEFER-22",
         "form": "I12 切读，旧 PUT config 仍写 JSONB",
         "symptom": "双写，变更丢失"
+      },
+      {
+        "id": "I11-测试",
+        "form": "I01 把\"预留位默认未接线（undefined）\"写成测试断言",
+        "symptom": "把半成品状态固化成契约 → 任何后续接线都要先改测试"
       }
     ],
-    "rule_for_next_batch": "凡新增列 / 新增服务 / 新增读路径，判据必须包含两条**反向断言**：\n1. **调用方存在**——新东西有谁在用（grep 出至少一处调用点，或断言 provider 非 undefined）\n2. **旧路径已停**——旧通道不再被走（grep 无残留读/写，或旧接口已改指向）",
+    "rule_for_next_batch": "凡新增列 / 新增服务 / 新增读路径，判据必须包含两条**反向断言**：\n1. **调用方存在**——新东西有谁在用（grep 出至少一处调用点，或断言 provider 非 undefined）\n2. **旧路径已停**——旧通道不再被走（grep 无残留读/写，或旧接口已改指向）\n3. **中间态不许写成断言**——若某能力本期不接线，测试里不得断言其\"未接线\"；只断言\"存在性/形状/契约\"，把\"尚未接线\"留在 issue/doc_debt 里",
     "source": "批负责人 b35-batch-owner-2 2026-12-12 提出；项目负责人采纳并写入台账"
   }
 }
