@@ -171,7 +171,7 @@
       "evidence_tier": "B",
       "on_fail": "跨项目越权用例失败即退回",
       "status": "pending",
-      "status_note": "【项目负责人 2026-12-12 修编号】原台账写 008 与 I09 的 008_org_config_fk 撞车；派单已告知用 010，故台账改 010 与派单一致。顺序：007 实体→008 配置外键→009 成员迁移→010 项目",
+      "status_note": "唯一从零实现的 R1 项；迁移号由 008 改为 010（008 归 I09 org_config_fk，009 归 I02 members）",
       "input_baseline": [
         "packages/platform-core/src/org/migrations/003_task.sql（含 org_id 的表范式参考）",
         "packages/platform-core/src/fourlib/migrations/002_fourlib_ownership.up.sql（已有 project ownership 雏形，可参考命名）",
