@@ -160,7 +160,8 @@ export class MountBootstrap implements OnModuleInit {
     const status = this.runtime.status();
     this.log.log(
       `挂载就绪：${status.routes.join(' ')}｜org=${status.org} identity=${status.identity}` +
-        ` platformAuth=${status.platformAuth} agents=${status.agents}（/mcp 与 /v1/ticker/fire 由 butler 中间件接）`,
+        ` platformAuth=${status.platformAuth} agents=${status.agents} fourlib=${status.fourlib}` +
+        `（/mcp 与 /v1/ticker/fire 由 butler 中间件接）`,
     );
   }
 }
@@ -180,6 +181,8 @@ export class MountBootstrap implements OnModuleInit {
       inject: [AuditService],
       // `OrgMembersAuditPort` 是函数签名（members.service.ts:211），这里把既有实例的 `record` 绑上去；
       // 直接传实例会在 `this.audit(event)` 处抛 TypeError 并被 writeAudit 的 try/catch 静默吞掉。
+      // B36-I02 · 四库面同理在 `createMountRuntime()` 内部自建（缺省 `FourLibService(new PgFourLibProvider(pool))`），
+      // 本壳不注入服务实例、也不自建池；归属注册表的透传另条处理（不在此处臆造）。
       useFactory: (audit: AuditService): MountRuntime =>
         createMountRuntime(process.env, { audit: (input) => audit.record(input) }),
     },
