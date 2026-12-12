@@ -104,6 +104,20 @@ class FakeMembersPool implements PgPoolLike {
       return { rows: [{ n: owners }] };
     }
 
+    // B35-I12：按 user_id 反查（exchange 的 uid → orgs）。必须排在「含 ORDER BY 的 SELECT」之前，
+    // 否则会被当成 list(orgId) 分派走（两者都带 ORDER BY）。
+    if (upper.startsWith('SELECT') && upper.includes('WHERE USER_ID = $1')) {
+      const [uid] = params as [string];
+      const out: Record<string, unknown>[] = [];
+      for (const [orgId, table] of [...this.tables.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+        const row = table.get(uid);
+        if (row !== undefined) {
+          out.push({ org_id: orgId, user_id: uid, role: row.role, created_at: row.createdAt });
+        }
+      }
+      return { rows: out };
+    }
+
     if (upper.startsWith('SELECT') && upper.includes('ORDER BY')) {
       const [orgId] = params as [string];
       const entries = [...this.table(orgId).entries()]
@@ -433,6 +447,52 @@ describe('跨组织默认拒绝', () => {
     h.pool.seed('org-a', 'u-bob', 'member');
     expect(await h.service.resolveAccess('org-a', 'u-bob')).toEqual({ allowed: true, role: 'member' });
     expect(await h.service.resolveAccess('org-b', 'u-bob')).toEqual({ allowed: false, reason: 'NOT_A_MEMBER' });
+  });
+});
+
+/* ───────────────────────────── B35-I12：uid 反查口 ───────────────────────────── */
+
+describe('B35-I12 · listMembershipsByUid（exchange 的 uid → orgs 唯一反查口）', () => {
+  it('跨组织列出该 uid 的所有归属行，按 org_id 排序', async () => {
+    const h = harness();
+    h.pool.seed('org-b', 'u-bob', 'admin');
+    h.pool.seed('org-a', 'u-bob', 'member');
+    h.pool.seed('org-a', 'u-alice', 'owner');
+
+    const rows = await h.service.listMembershipsByUid('u-bob');
+    expect(rows.map((row) => [row.orgId, row.uid, row.role])).toEqual([
+      ['org-a', 'u-bob', 'member'],
+      ['org-b', 'u-bob', 'admin'],
+    ]);
+  });
+
+  it('每次都查表：调两次就是两条 SELECT（没有进程内缓存）', async () => {
+    const h = harness();
+    h.pool.seed('org-a', 'u-bob', 'member');
+    await h.service.listMembershipsByUid('u-bob');
+    const first = h.pool.selectCalls().length;
+    await h.service.listMembershipsByUid('u-bob');
+    expect(h.pool.selectCalls().length).toBe(first + 1);
+  });
+
+  it('删行后同一调用立刻查不到（移除 → 下一请求收敛）', async () => {
+    const h = harness();
+    h.pool.seed('org-a', 'u-bob', 'member');
+    expect(await h.service.listMembershipsByUid('u-bob')).toHaveLength(1);
+    await h.service.remove({ orgId: 'org-a', uid: 'u-bob', actor: 'u-owner' });
+    expect(await h.service.listMembershipsByUid('u-bob')).toEqual([]);
+  });
+
+  it('空 uid → INVALID_ARGUMENT（不当成"所有人都匹配"）', async () => {
+    const h = harness();
+    await expect(h.service.listMembershipsByUid('  ')).rejects.toBeInstanceOf(OrgMembersError);
+  });
+
+  it('池挂了 → 抛错，不返回空数组冒充"不是成员"', async () => {
+    const h = harness();
+    h.pool.seed('org-a', 'u-bob', 'member');
+    h.pool.failWith = new Error('ECONNREFUSED');
+    await expect(h.service.listMembershipsByUid('u-bob')).rejects.toThrow(/ECONNREFUSED/);
   });
 });
 

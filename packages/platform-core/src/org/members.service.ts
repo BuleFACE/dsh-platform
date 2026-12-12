@@ -90,13 +90,15 @@ export class OrgMembersError extends Error {
 /* ───────────────────────────── 存储端口 ───────────────────────────── */
 
 /**
- * 成员存储端口（**只有 6 个动作**，都按 `org_id` 收窄）。
+ * 成员存储端口（**7 个动作**：6 个按 `org_id` 收窄的写/读，外加 1 个按 `user_id` 收窄的反查）。
  * 拆端口不是为了"将来换库"，是为了让「删行 + 每次查表」这条收敛机制能在单测里被真实执行
  * （真池 → 假池，业务路径一行不少）。
  */
 export interface OrgMembersStore {
   list(orgId: string): Promise<OrgMemberRecord[]>;
   findOne(orgId: string, uid: string): Promise<OrgMemberRecord | null>;
+  /** uid → 该用户在所有组织里的归属行（B35-I12：`/v1/auth/exchange` 的**唯一**反查口）。 */
+  listByUid(uid: string): Promise<OrgMemberRecord[]>;
   /** 插入；已存在返回 `null`（`ON CONFLICT DO NOTHING`，不悄悄改角色）。 */
   insert(orgId: string, uid: string, role: OrgMemberRole): Promise<OrgMemberRecord | null>;
   /** 改角色；行不存在返回 `null`。 */
@@ -145,6 +147,19 @@ export class PgOrgMembersStore implements OrgMembersStore {
     );
     const row = rows[0];
     return row === undefined ? null : mapRow(row);
+  }
+
+  /**
+   * uid → 归属行（B35-I12 加的**第 7 条**语句，走 `idx_org_membership_user`）。
+   * 与 `findOne` 同一纪律：每次调用都发 SQL，不缓存——`/v1/auth/exchange` 的"移除后立即 403"
+   * 就建立在这一点上。成员 SQL 的唯一出处仍是本文件（identity 只持有端口，不复制语句）。
+   */
+  async listByUid(uid: string): Promise<OrgMemberRecord[]> {
+    const { rows } = await this.pool.query(
+      `SELECT ${COLUMNS} FROM org_membership WHERE user_id = $1 ORDER BY org_id`,
+      [uid],
+    );
+    return rows.map((row) => mapRow(row));
   }
 
   async insert(orgId: string, uid: string, role: OrgMemberRole): Promise<OrgMemberRecord | null> {
@@ -288,6 +303,15 @@ export class OrgMembersService {
     const target = requireUid(uid);
     const found = await this.store.findOne(oid, target);
     return found === null ? { allowed: false, reason: 'NOT_A_MEMBER' } : { allowed: true, role: found.role };
+  }
+
+  /**
+   * uid → 归属（B35-I12：`/v1/auth/exchange` 反查 org/role 的唯一读口）。
+   * 与 `resolveAccess` 同一纪律：**每次都查表**，不缓存、不回退任何旧数据源；
+   * 端口形状 `{orgId, role}[]` 由 `OrgMemberRecord` 结构上满足，装配方不必再包一层。
+   */
+  async listMembershipsByUid(uid: string): Promise<OrgMemberRecord[]> {
+    return this.store.listByUid(requireUid(uid));
   }
 
   /** 邀请：已存在就是 409（不悄悄改角色——改角色有独立入口，且要写审计）。 */
