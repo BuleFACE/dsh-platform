@@ -1,7 +1,7 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T20:45:00+08:00",
+  "updated_at": "2026-12-12T20:10:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
@@ -572,81 +572,79 @@
       "id": "B35-DEFER-01",
       "title": "MCP 鉴权（按用户申领令牌）",
       "to": "B36 候选 1",
-      "reason": "用户 2026-12-12 定为候选项，未立项"
+      "reason": "用户定为候选项，未立项"
     },
     {
       "id": "B35-DEFER-02",
       "title": "portal 启动竞态",
-      "to": "B36 候选 3"
+      "to": "B36 候选 3",
+      "reason": "portal-mongo 未就绪即连库"
     },
     {
       "id": "B35-DEFER-03",
       "title": "portal v6 无 arm64",
-      "to": "B36 候选 4"
+      "to": "B36 候选 4",
+      "reason": "ACR 仅 linux/amd64"
     },
     {
       "id": "B35-DEFER-04",
       "title": "契约尾巴 5 条",
-      "to": "B36 候选 5"
+      "to": "B36 候选 5",
+      "reason": "C14/兼容窗口/MAX_DELIVER/TRIMMED"
     },
     {
       "id": "B35-DEFER-05",
-      "title": "显示名（令通使用名）数据源",
-      "to": "B35-I06 内先以 MXID 兜底，正式来源待定"
+      "title": "显示名（令通使用名）数据源缺失",
+      "to": "另开 issue",
+      "reason": "I06 遗留：桥只回 userId，SessionHandle 无 displayName，线上降级 MXID；speakerOf() 已留取用点"
     },
     {
       "id": "B35-DEFER-06",
       "title": "R7 usage 按 org_id 归因",
-      "to": "B35+ 单独评估",
-      "reason": "评审 P1-2 从 I05 移出：usage 表结构未定，先挂账避免超粒度"
+      "to": "单独评估",
+      "reason": "usage 表结构未定"
+    },
+    {
+      "id": "B35-DEFER-07",
+      "title": "act.sub 契约文档同步",
+      "to": "批末/契约修订",
+      "reason": "扁平 act.sub vs RFC 8693 act 对象；I04 决策正确但文档未同步"
     },
     {
       "id": "B35-DEFER-08",
-      "title": "审计功能在 90 机未启用（audit_events 表不存在）",
-      "to": "B35 批末/后续",
-      "reason": "真机实测 90 机 public schema 无 audit_events 表，说明审计链路从未跑过；非本批范围但需记录"
+      "title": "审计功能在 90 机未启用",
+      "to": "后续批次",
+      "reason": "真机 public schema 无 audit_events 表，审计链路从未跑过"
     },
     {
       "id": "B35-DEFER-09",
       "title": "审计 orgId 无调用方传值",
-      "to": "后续 issue（或 I06 顺带）",
-      "reason": "AuditEventInput.orgId 为新增可选字段，现有调用方（session.service 等）未传，实际落 NULL。需在调用点补 orgId: handle.orgId"
+      "to": "后续 issue",
+      "reason": "AuditEventInput.orgId 为新增可选字段，现有调用方未传，实际落 NULL"
     },
     {
       "id": "B35-DEFER-10",
-      "title": "设计文档 R1 未提 org_config，导致 org_node 与其职责重叠",
-      "to": "契约/设计文档修订",
-      "reason": "R1 设计 :131/:169 写\"无 org_node 运行时代码\"，但实际已有 org_config(B29-I19) 与 org_membership(DP-4)。设计落后于实现，是本批拆解失误的根源"
+      "title": "设计文档 R1 未提 org_config",
+      "to": "契约/设计修订",
+      "reason": "R1 设计 :131/:169 写\"无 org_node 运行时代码\"，实际已有 org_config(B29-I19) 与 org_membership；设计落后于实现"
     },
     {
       "id": "B35-DEFER-11",
-      "title": "org-node.repository.list() 无参全表 SELECT 与头注释不符",
+      "title": "org-node.repository list() 注释与实现不符",
       "to": "后续触碰该文件时修",
-      "reason": "批负责人 nit 放行：行为无问题（org 注册表为全局小表、本条无 HTTP 面），但注释声称不接受无 org 的 list"
+      "reason": "批负责人 nit 放行：行为无问题，注释声称不接受无 org 的 list"
     },
     {
-      "id": "B35-DEFER-07",
-      "title": "act.sub 契约文档同步（RFC 8693 的 act 对象口径 vs 扁平 act.sub）",
-      "to": "批末 / B36 候选",
-      "reason": "I04 采用扁平键以保混部兼容，契约文档不在其白名单，未同步"
+      "id": "B35-DEFER-12",
+      "title": "audit 查询面按 org 过滤未开放",
+      "to": "后续 issue",
+      "reason": "AuditQuery/AuditEventRecord 未开放 orgId"
     },
     {
-      "id": "B35-DEFER-08",
-      "title": "org-node.repository.ts 头注释与 list() 实现不符（称不接受无 org 的 list，实际无过滤即全表）",
-      "to": "后续触碰该文件时修正",
-      "reason": "I01 审批 nit：行为无问题（org 注册表为全局小表、本条无 HTTP 面），仅注释误导"
-    },
-    {
-      "id": "B35-DEFER-09",
-      "title": "audit 查询面按 org 过滤（AuditQuery / AuditEventRecord 未开放 orgId）",
-      "to": "B36 候选",
-      "reason": "I05 报审遗留②：DB 列与索引已就位，读取面未开放，audit.types.ts 不在白名单"
-    },
-    {
-      "id": "B35-DEFER-10",
-      "title": "audit 002 迁移真 PG 冒烟 + 缺迁移 fail-loud/fail-soft 口径裁定",
-      "to": "待项目负责人裁定",
-      "reason": "I05 报审遗留③：本机无 PG；42703 兜底是否保留需口径裁定"
+      "id": "B35-DEFER-13",
+      "title": "audit 002 迁移真 PG 冒烟",
+      "to": "后续 issue",
+      "reason": "本机无 PG，CI 无 PG，仅 DDL 幂等+单测取证"
     }
   ],
   "self_check": {
@@ -688,6 +686,12 @@
       "who": "项目负责人",
       "change": "裁定 org_node/org_config 职责分离 + members 真相源收敛",
       "reason": "执行方报\"两张组织表\"；核实两表同拿 org_id 做主键；真机 org_config 1 行、org_membership 0 行，迁移成本低"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "项目负责人",
+      "change": "doc_debt 合并去重重编号（原 DEFER-08/09/10 各撞两份）；删除\"fail-loud 口径待裁\"（已裁定 fail-loud）",
+      "reason": "批负责人 9dc853d 与我的 afa1f696 并行加了同号条目"
     }
   ],
   "w0_progress": {
