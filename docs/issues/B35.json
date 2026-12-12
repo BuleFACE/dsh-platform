@@ -1,7 +1,7 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T20:10:00+08:00",
+  "updated_at": "2026-12-12T21:10:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
@@ -472,6 +472,7 @@
     },
     {
       "id": "B35-I09",
+      "github_issue": 382,
       "title": "org_config 降为 org_node 的 1:1 配置表（外键 + 回填）",
       "wave": 1,
       "depends_on": [
