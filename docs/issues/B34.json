@@ -1,7 +1,7 @@
 {
   "batch": "B34",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T17:35:00+08:00",
+  "updated_at": "2026-12-12T17:45:00+08:00",
   "source": "交接提示词 20261212 + B33.json/契约/封板说明/latest.yaml 匿名 API 实读",
   "plan_doc": "docs/issues/B34.md",
   "ledger_doc": "docs/issues/B34.json",
@@ -25,12 +25,17 @@
     "G3": {
       "date": "2026-12-12",
       "result": "partial",
-      "note": "I01 完成入仓；I02 blocked 待 ACR 凭据；I08 待 W0 收口"
+      "note": "I01/I02 完成入仓；I08 暂停待拍板（发现无 agentd）"
     },
     "G4": {
       "date": "2026-12-12",
       "result": "passed",
       "note": "I01 四查：契约一致/所有权零越界/判据可执行/证据原始输出"
+    },
+    "G5": {
+      "date": "2026-12-12",
+      "result": "passed_with_findings",
+      "note": "90 机整栈对齐完成；冒烟全通；发现 4 项（思维链外泄/portal竞态/代理残留/portal无arm64），全部登记 doc_debt 不夹带"
     }
   },
   "waves": {
@@ -100,13 +105,14 @@
         "dsh-runtime:v59 在 ACR 上为 OCI index，同时含 linux/amd64 与 linux/arm64",
         "两个子镜像 config 的 os/architecture 分别为 linux/amd64、linux/arm64",
         "platform-core / engine-bridge 同样双臂（对照）",
-        "回执写明：这是镜像索引层面的架构断言，非 ARM64 真机运行验证"
+        "回执写明：这是镜像索引层面的架构断言，非 ARM64 真机运行验证",
+        "四组件 v59 均 rc=0 通过（实跑）"
       ],
       "verify_cmd": "python3 scripts/ci/verify-manifest-arch.py --registry crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com --repository dsh-agent/dsh-runtime --ref v59 --expect linux/amd64 --expect linux/arm64",
       "evidence_tier": "B",
       "on_fail": "ACR 不可达或凭据缺失即写未执行，不伪造；镜像非双臂即退回",
-      "status": "blocked",
-      "status_note": "ACR 私有、凭据缺失（90 机无 ~/.dsh-secrets/、无 registries.yaml、无 acr secret），verify-manifest-arch.py 返回 401，判据未执行。需用户给 ACR 只读凭据或改走 I08 时顺带验",
+      "status": "completed",
+      "status_note": "ACR 凭据到位后实测：dsh-runtime/platform-core/engine-bridge/agentd 四组件 v59 全为 OCI index 双臂，amd64/arm64 config 断言通过 rc=0。证据 B 级（index 层面，非真机）。镜像索引层面 ARM64 欠账可销，麒麟真机运行仍欠",
       "owner": "batch-head",
       "receipts": [
         "docs/reviews/B34-I02-回执.md"
@@ -131,9 +137,12 @@
       "verify_cmd": "export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; for d in platform-core engine-bridge dsh-runtime portal; do kubectl get deploy $d -n dsh-agent-platform -o jsonpath='{.spec.template.spec.containers[*].image}'; echo; done; curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:30310/healthz",
       "evidence_tier": "A",
       "on_fail": "未跑真机写未执行；先 df；不许 x86 冒充 ARM64；portal 重启原因未查明不得宣称无回归",
-      "status": "pending",
-      "status_note": "流程依赖 W0 两棒（波次门控制），无文件依赖；用户 2026-12-12 选 A；整栈对齐非单 tag 切换；先 df 后 pull；旧栈保留作回滚载体",
-      "owner": "batch-head"
+      "status": "completed",
+      "status_note": "A 级真机完成：platform-core/engine-bridge/agentd=v59，NATS 三资源补齐，冒烟全通（建会话201→turn流→close204）。dsh-runtime 跳过（PVC 闭包已 0.2.3-alpha.3，换镜像被幂等跳过）；portal 跳过（ACR v6 无 arm64）。真机发现两缺陷：思维链外泄、portal 启动竞态",
+      "owner": "batch-head",
+      "receipts": [
+        "_ops/B34-I08-回执.md"
+      ]
     }
   ],
   "open_decisions": [],
@@ -173,6 +182,38 @@
       "from": "原 B34-I07",
       "to": "B35+",
       "reason": "契约尾巴，随线移出"
+    },
+    {
+      "id": "B34-FIND-01",
+      "title": "思维链外泄：v59 主线镜像未生效 MG-08 出站清除",
+      "from": "B34-I08 真机发现",
+      "to": "B35+ 另开 issue",
+      "reason": "实测 delta 含模型推理原文（\"The user asks in Chinese...\"）。MG-08 只在 demo 镜像做过，未回灌主线。影响 AaaS 对外交付",
+      "severity": "高"
+    },
+    {
+      "id": "B34-FIND-02",
+      "title": "portal 启动竞态：portal-mongo 未就绪即连库",
+      "from": "B34-I08 真机发现",
+      "to": "B35+ 另开 issue",
+      "reason": "connect ECONNREFUSED 10.43.229.214:27017 → Exit 1，靠重启自愈。建议 initContainer 等待",
+      "severity": "中"
+    },
+    {
+      "id": "B34-FIND-03",
+      "title": "90 机残留代理变量 127.0.0.1:8899 致 ctr pull 失败",
+      "from": "B34-I08 真机发现",
+      "to": "运维手册",
+      "reason": "HTTPS_PROXY 指向未运行代理；清空后正常。影响所有镜像拉取",
+      "severity": "低"
+    },
+    {
+      "id": "B34-FIND-04",
+      "title": "portal v6 无 arm64，90 机无法对其齐",
+      "from": "B34-I08 真机发现",
+      "to": "portal 仓库修复后另批",
+      "reason": "ACR index 仅 linux/amd64 + unknown/unknown；与交接文档\"已知约束\"一致",
+      "severity": "中"
     }
   ],
   "self_check": {
