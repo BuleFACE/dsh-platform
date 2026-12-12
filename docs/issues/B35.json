@@ -1,7 +1,7 @@
 {
   "batch": "B35",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T21:10:00+08:00",
+  "updated_at": "2026-12-12T22:05:00+08:00",
   "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
   "base_branch": "main",
   "pr_target": "batch/35",
@@ -425,7 +425,9 @@
       ],
       "rollback": "还原 002_org_membership.up/down 与 schema.ts（git checkout）",
       "estimate": "0.25 人日 / 3 文件",
-      "goal": "org_membership 加 org_node 外键 + schema.ts 同步"
+      "goal": "org_membership 加 org_node 外键 + schema.ts 同步",
+      "github_pr": 383,
+      "merge_sha": "a6d16317eb89151246abc50e23da039cf378f798"
     },
     {
       "id": "B35-I08",
@@ -474,7 +476,8 @@
       ],
       "rollback": "删除 003 迁移",
       "estimate": "0.4 人日 / 4 文件",
-      "goal": "四库三表具备 org_id 列与索引，为后续读写接线提供 schema 基础"
+      "goal": "四库三表具备 org_id 列与索引，为后续读写接线提供 schema 基础",
+      "github_pr": 384
     },
     {
       "id": "B35-I09",
@@ -516,8 +519,10 @@
       "rollback": "执行 008 down 删外键；org_node 数据保留",
       "estimate": "0.2 人日 / 2 文件",
       "on_fail": "org_config 出现无对应 org_node 的孤儿行即退回",
-      "status": "pending",
-      "status_note": "【项目负责人 2026-12-12 定案】保留 008_org_config_fk（不改 010）。理由：008 紧跟 007 org_node，依赖方向正确；I03 已按 010 派单"
+      "status": "merged",
+      "status_note": "【项目负责人 2026-12-12 定案】保留 008_org_config_fk（不改 010）。理由：008 紧跟 007 org_node，依赖方向正确；I03 已按 010 派单",
+      "github_pr": 385,
+      "merge_sha": "0736b8b41c82fe62ebcbbf0a07964c0d0232dac5"
     },
     {
       "id": "B35-I10",
@@ -709,6 +714,30 @@
       "title": "I08 与 I10 之间窗口期：跨租户隔离在生产路径不成立",
       "to": "I10 完成后消除",
       "reason": "I08 只加列不加读写谓词，org_id 恒 NULL 且查询不过滤；这是拆分带来的已知窗口，必须在批末说明中标注"
+    },
+    {
+      "id": "B35-DEFER-15",
+      "title": "session 迁移不可脱离 org 迁移单跑（002_org_membership 硬依赖 org_node）",
+      "to": "批次说明 / deploy 顺序固化",
+      "reason": "I01b 审批记录：session/migrate.ts 单跑会因 org_node 不存在而失败，deploy 必须 20-org → 30-session"
+    },
+    {
+      "id": "B35-DEFER-16",
+      "title": "组织创建流程缺口：org_config.upsert 在 FK 落地后要求 org_node 行先存在，而目前无创建 org_node 的接口",
+      "to": "建议另开 I10（B35 内或 B36）",
+      "reason": "I09 审批发现：org-config.repository.ts:142,157 upsert 直插 org_config，FK 生效后对新组织会违约；I01 只交付仓储无 controller"
+    },
+    {
+      "id": "B35-DEFER-17",
+      "title": "008_org_config_fk 无 PG 冒烟：需在 90 机真机跑一次（真机 org_config 1 行 org-a）",
+      "to": "批末真机验证",
+      "reason": "I09 审批记录：本机无 PG，判据 1 目前只有静态证据（tier C）"
+    },
+    {
+      "id": "B35-DEFER-18",
+      "title": "I08 跨租户拒绝未在生产读写路径生效（fourlib/pg-provider.ts、pg-ownership.ts 无 org_id）",
+      "to": "待项目负责人裁定 A/B 后落地",
+      "reason": "I08 打回：迁移层已交付，INSERT 无 org_id、SELECT 无 org_id 谓词；测试里的 tenantRead 是本地模拟函数，不构成集成证据"
     }
   ],
   "self_check": {
