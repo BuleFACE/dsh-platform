@@ -16,6 +16,8 @@
  * 与 `fourlib.pg.integration.test.ts` 的分工：那一份验 provider/service 的读写语义与归属断言；
  * 这一份只验「库自己」的约束与迁移，不碰 service 层，也不改任何生产代码。
  */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, beforeAll, afterAll } from 'vitest';
 import { createFourLibPgPool, type PgPoolLike } from './pg-pool.js';
 import { PgFourLibProvider } from './pg-provider.js';
@@ -293,5 +295,155 @@ describe.skipIf(!pgUrl)('fourlib 真库约束（org_id 隔离 / CHECK / 004 唯�
     }
     expect(pgError(caught).code).toBe('23505');
     expect(pgError(caught).constraint).toBe(ORG_UNIQUE_INDEX);
+  });
+});
+
+/**
+ * B36-I12 · down 幂等：空库（无表）/ 表已被 001.down 删掉 / 重复执行三种状态下都不报错。
+ *
+ * 缺陷现场（B36-I06 用真库跑出来的）：`001.down` 先删表后再跑 `004.down`，
+ * `ALTER TABLE ... ADD CONSTRAINT` 与 `CREATE UNIQUE INDEX ... ON fourlib_resources` 都抛
+ * `42P01 relation does not exist`；`003.down` 的 `ALTER TABLE ... DROP COLUMN IF EXISTS` 同理 ——
+ * `IF EXISTS` 只覆盖「列/索引不存在」，不覆盖「表不存在」。
+ *
+ * 本组直接执行 `migrations/*.sql` 本体（psql 部署路径真正跑的文件，也是本 issue 的交付物）。
+ * `schema.ts` 内嵌常量另有漂移闸门（`fourlib.tenant.test.ts` / `fourlib.org-id.test.ts`）
+ * 保证与这些 .sql 去注释/空白后逐字一致，故这里不重复断言常量。
+ * 既有 4 例维持原样：本组只追加，不改动它们的断言与顺序。
+ */
+describe.skipIf(!pgUrl)('fourlib 迁移 down 幂等（空库 / 表已删 / 重复执行）', () => {
+  let pool: PgPoolLike;
+
+  /** 正序 up：001 建表 → 002 归属表 → 003 org_id → 004 唯一键。 */
+  const UP_FILES = [
+    '001_fourlib_resources.up.sql',
+    '002_fourlib_ownership.up.sql',
+    '003_fourlib_org_id.up.sql',
+    '004_fourlib_org_unique.up.sql',
+  ] as const;
+
+  /** 逆序 down 是正确回滚顺序；「001 先行」那条更严苛的顺序单独有用例。 */
+  const DOWN_FILES = [
+    '004_fourlib_org_unique.down.sql',
+    '003_fourlib_org_id.down.sql',
+    '002_fourlib_ownership.down.sql',
+    '001_fourlib_resources.down.sql',
+  ] as const;
+
+  /** down 之后应当一并消失的索引（001/002/003/004 各自建的）。 */
+  const MIGRATION_RELATIONS = [
+    ORG_UNIQUE_INDEX,
+    'uq_fourlib_resource_platform',
+    'idx_fourlib_lookup',
+    'idx_fourlib_key',
+    'idx_fourlib_project_owner',
+    'idx_fourlib_resources_org',
+    'idx_fourlib_assistant_org',
+    'idx_fourlib_project_org',
+  ] as const;
+
+  const readMigration = (name: string): string =>
+    readFileSync(path.join(__dirname, 'migrations', name), 'utf8').replace(/\r\n/g, '\n');
+
+  const runFiles = async (files: readonly string[]): Promise<void> => {
+    for (const name of files) await pool.query(readMigration(name));
+  };
+
+  /** 「全量 down 之后什么都不剩」：表与各迁移建的索引都必须为 NULL。 */
+  const expectAllGone = async (stage: string): Promise<void> => {
+    for (const table of TABLES) {
+      expect(await regclassOf(pool, table), `${stage}: ${table} 应不存在`).toBeNull();
+    }
+    for (const relation of MIGRATION_RELATIONS) {
+      expect(await regclassOf(pool, relation), `${stage}: ${relation} 应不存在`).toBeNull();
+    }
+  };
+
+  /** 判据 3 的「结束态与开始态一致」：把同一组 relname 的 to_regclass 结果整体快照比对。 */
+  const snapshot = async (): Promise<string[]> => {
+    const rows: string[] = [];
+    for (const table of TABLES) rows.push(String(await regclassOf(pool, table)));
+    for (const relation of MIGRATION_RELATIONS) rows.push(String(await regclassOf(pool, relation)));
+    return rows;
+  };
+
+  beforeAll(async () => {
+    pool = createFourLibPgPool(pgUrl as string, 5);
+    // 本组自管起点：先全量 down 落到「无表」基线（表可能已被上一组用例收尾成 up 态）。
+    // 这一步本身也要求 004.down 在有表时照旧把旧唯一键加回来，故顺带覆盖「正常回滚」路径。
+    await runFiles(DOWN_FILES);
+  });
+
+  afterAll(async () => {
+    if (pool) {
+      // 与既有 4 例同一收尾口径：回到 001~004 全 up，供同库其它用例继续用。
+      await applyMigrationsUp(pool);
+      await pool.end();
+    }
+  });
+
+  it('判据 1 · 空库（无表）执行 004.down → 不报错，fourlib_resources 仍为 NULL', async () => {
+    await expectAllGone('空库基线');
+
+    // 缺陷现场：表不存在时 ADD CONSTRAINT / CREATE UNIQUE INDEX 都曾抛 42P01。此处必须 resolve。
+    await expect(runFiles(['004_fourlib_org_unique.down.sql'])).resolves.toBeUndefined();
+
+    // 空转不得「凭空建东西」：表仍 NULL，索引也不得被 CREATE INDEX 造出来。
+    expect(await regclassOf(pool, 'fourlib_resources')).toBeNull();
+    expect(await regclassOf(pool, ORG_UNIQUE_INDEX)).toBeNull();
+    expect(await regclassOf(pool, 'uq_fourlib_resource_platform')).toBeNull();
+
+    // 同一份 down 在空库上重复执行也必须成功（幂等）。
+    await expect(runFiles(['004_fourlib_org_unique.down.sql'])).resolves.toBeUndefined();
+    expect(await regclassOf(pool, 'fourlib_resources')).toBeNull();
+  });
+
+  it('判据 2 · 001~004 全量 down 连跑两次 → 两次均成功，表全程不存在', async () => {
+    await runFiles(UP_FILES);
+    for (const table of TABLES) {
+      expect(await regclassOf(pool, table), `up 后 ${table} 应存在`).toBe(table);
+    }
+
+    await expect(runFiles(DOWN_FILES)).resolves.toBeUndefined();
+    await expectAllGone('第 1 次全量 down');
+
+    // 第 2 次跑在「表已被删掉」的库上：004.down / 003.down 的表级 DDL 必须静默空转。
+    await expect(runFiles(DOWN_FILES)).resolves.toBeUndefined();
+    await expectAllGone('第 2 次全量 down');
+  });
+
+  it('判据 2 附 · 表已删后按 001→004 顺序再跑 down（原始 42P01 场景）→ 不报错', async () => {
+    // 「先删表、后跑 003/004」正是 B36-I06 撞到 42P01 的调用顺序：001.down 之后表已不存在，
+    // 003.down 的 DROP COLUMN 与 004.down 的 ADD CONSTRAINT / CREATE INDEX 都打在空气上。
+    await runFiles(UP_FILES);
+    await runFiles([
+      '001_fourlib_resources.down.sql',
+      '002_fourlib_ownership.down.sql',
+      '003_fourlib_org_id.down.sql',
+      '004_fourlib_org_unique.down.sql',
+    ]);
+    await expectAllGone('001 先行的全量 down');
+  });
+
+  it('判据 3 · up→down→up→down 两轮成功，结束态与开始一致', async () => {
+    await runFiles(DOWN_FILES);
+    const before = await snapshot();
+
+    for (let round = 1; round <= 2; round += 1) {
+      await runFiles(UP_FILES);
+      for (const table of TABLES) {
+        expect(await regclassOf(pool, table), `第 ${round} 轮 up: ${table} 应存在`).toBe(table);
+        expect(await columnCount(pool, table, 'org_id'), `第 ${round} 轮 up: ${table}.org_id 应存在`).toBe(1);
+      }
+      expect(await regclassOf(pool, ORG_UNIQUE_INDEX), `第 ${round} 轮 up: ${ORG_UNIQUE_INDEX} 应存在`).toBe(
+        ORG_UNIQUE_INDEX,
+      );
+
+      await runFiles(DOWN_FILES);
+      await expectAllGone(`第 ${round} 轮 down`);
+    }
+
+    // 结束态与开始态逐项一致（全为 null），不是「表还在但列/索引丢了」的半截态。
+    expect(await snapshot()).toEqual(before);
   });
 });
