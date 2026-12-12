@@ -1,0 +1,239 @@
+{
+  "batch": "B35",
+  "generated_at": "2026-12-12",
+  "updated_at": "2026-12-12T19:20:00+08:00",
+  "source": "main 树真实代码核查（差距矩阵 6/6 未实现已过时）+ 用户 2026-12-12 确认范围",
+  "base_branch": "main",
+  "pr_target": "batch/35",
+  "merge_to_main": "only_at_closeout",
+  "total_issues": 7,
+  "gates": {
+    "G0": {
+      "date": "2026-12-12",
+      "result": "passed",
+      "note": "用户确认范围：R1 五个缺口 + R1-F 对话者身份 + B34 交付的 runId/thinking 债务；D-14 为工程默认不需用户拍板；MCP 鉴权移出本批进 B36 候选"
+    },
+    "G1": {
+      "date": "2026-12-12",
+      "result": "passed",
+      "note": "7 issues / 3 waves，文件所有权互斥，DAG 无环"
+    }
+  },
+  "waves": {
+    "0": ["B35-I01", "B35-I04", "B35-I06", "B35-I07"],
+    "1": ["B35-I02", "B35-I03"],
+    "2": ["B35-I05"]
+  },
+  "critical_path": ["B35-I01", "B35-I05"],
+  "evidence_tiers": {
+    "A": "真机原始输出",
+    "B": "CI/单测",
+    "C": "静态推演/未执行"
+  },
+  "issues": [
+    {
+      "id": "B35-I01",
+      "title": "org_node 组织实体表 + 仓储 + 模块注册骨架",
+      "wave": 0,
+      "depends_on": [],
+      "owner": "dev-agent-11",
+      "files": [
+        "packages/platform-core/src/org/migrations/007_org_node.up.sql",
+        "packages/platform-core/src/org/migrations/007_org_node.down.sql",
+        "packages/platform-core/src/org/org-node.repository.ts",
+        "packages/platform-core/src/org/org-node.repository.test.ts",
+        "packages/platform-core/src/org/org.module.ts"
+      ],
+      "criteria": [
+        "org_node 表存在：org_id PK、display_name NOT NULL、status、created_at",
+        "org_membership 增加 org_id 外键指向 org_node（迁移兼容既有数据：先回填再建约束）",
+        "org-node.repository 提供 create/get/list/updateStatus",
+        "org.module.ts 一次性注册 org_node 仓储，并预留 members/project 的注入位",
+        "迁移 up/down 均可执行且可重复执行"
+      ],
+      "verify_cmd": "pnpm --filter @dsh/platform-core test -- org-node",
+      "evidence_tier": "B",
+      "on_fail": "迁移破坏既有 org_membership 数据即回滚重做；不得跳过快照校验",
+      "status": "pending",
+      "status_note": "org.module.ts 由本条独占（W0），I02/I03 不得改 module，只用本条的注入位"
+    },
+    {
+      "id": "B35-I02",
+      "title": "成员管理 API（邀请/移除/降权/角色变更）",
+      "wave": 1,
+      "depends_on": ["B35-I01"],
+      "owner": "dev-agent-12",
+      "files": [
+        "packages/platform-core/src/org/members.service.ts",
+        "packages/platform-core/src/org/members.controller.ts",
+        "packages/platform-core/src/org/members.service.test.ts"
+      ],
+      "criteria": [
+        "POST/DELETE/PATCH /v1/orgs/:orgId/members 三类操作可用",
+        "离职/移除即时收敛：被移除者后续请求 fail-closed",
+        "角色变更写审计（actor/org/action/resource）",
+        "跨组织操作默认拒绝（orgId 不符 → 403）",
+        "不改 org.module.ts（由 I01 预留注入位）"
+      ],
+      "verify_cmd": "pnpm --filter @dsh/platform-core test -- members",
+      "evidence_tier": "B",
+      "on_fail": "fail-open（移除后仍可访问）即退回",
+      "status": "pending",
+      "status_note": ""
+    },
+    {
+      "id": "B35-I03",
+      "title": "project / project_member 表 + 项目级 RBAC",
+      "wave": 1,
+      "depends_on": ["B35-I01"],
+      "owner": "dev-agent-13",
+      "files": [
+        "packages/platform-core/src/org/migrations/008_project.up.sql",
+        "packages/platform-core/src/org/migrations/008_project.down.sql",
+        "packages/platform-core/src/org/project.repository.ts",
+        "packages/platform-core/src/org/project.repository.test.ts"
+      ],
+      "criteria": [
+        "project 表：project_id PK、org_id FK→org_node、name、status",
+        "project_member 表：project_id + user_id 复合 PK、role",
+        "项目级 RBAC：非成员访问项目资源 → 403",
+        "不改 org.module.ts"
+      ],
+      "verify_cmd": "pnpm --filter @dsh/platform-core test -- project",
+      "evidence_tier": "B",
+      "on_fail": "跨项目越权用例失败即退回",
+      "status": "pending",
+      "status_note": "唯一从零实现的 R1 项"
+    },
+    {
+      "id": "B35-I04",
+      "title": "OBO 委托主体 claim（act.sub=uid）",
+      "wave": 0,
+      "depends_on": [],
+      "owner": "dev-agent-14",
+      "files": [
+        "packages/platform-core/src/identity/token.service.ts",
+        "packages/platform-core/src/identity/token.service.test.ts"
+      ],
+      "criteria": [
+        "签发侧：Agent 代办时可带 act.sub=被代办 uid，act 仍为 agent",
+        "验签侧：act.sub 存在时校验格式；旧令牌无 act.sub 仍可验（前后兼容）",
+        "act.sub 不参与 scope 推导（scope 仍显式）",
+        "无 act.sub 时行为与现状逐字一致"
+      ],
+      "verify_cmd": "pnpm --filter @dsh/platform-core test -- token.service",
+      "evidence_tier": "B",
+      "on_fail": "旧令牌验签失败即退回（破坏兼容不可接受）",
+      "status": "pending",
+      "status_note": "契约 v1.1.0 的 act claim 已存在，本条只加 act.sub 子字段"
+    },
+    {
+      "id": "B35-I05",
+      "title": "org_id 全域化：审计与 usage 归因补齐",
+      "wave": 2,
+      "depends_on": ["B35-I01"],
+      "owner": "dev-agent-15",
+      "files": [
+        "packages/platform-core/src/audit/migrations/002_audit_org_id.up.sql",
+        "packages/platform-core/src/audit/migrations/002_audit_org_id.down.sql",
+        "packages/platform-core/src/audit/audit.service.ts"
+      ],
+      "criteria": [
+        "audit_events 增加 org_id 列（可空，历史数据不回填为假值）",
+        "新写入的审计记录必带 org_id",
+        "至少一个 usage 归因点（R7）能按 org_id 聚合",
+        "迁移可回滚"
+      ],
+      "verify_cmd": "pnpm --filter @dsh/platform-core test -- audit",
+      "evidence_tier": "B",
+      "on_fail": "历史审计被伪造 org_id 即退回",
+      "status": "pending",
+      "status_note": "D-14 工程默认落位；历史数据留空不编造"
+    },
+    {
+      "id": "B35-I06",
+      "title": "对话者身份注入上下文（R1-F）",
+      "wave": 0,
+      "depends_on": [],
+      "owner": "dev-agent-16",
+      "files": [
+        "packages/platform-core/src/session/session.service.ts",
+        "packages/platform-core/src/gateway/context-prompt.ts",
+        "packages/platform-core/src/gateway/context-prompt.test.ts"
+      ],
+      "criteria": [
+        "turn 的 messages 前插入一条 role=system，含【对话者】段：显示名 + MXID",
+        "注入不依赖 gateway 是否配置（gateway 未配也要注入）",
+        "显示名缺失时降级为 MXID，不阻断",
+        "身份只进 messages 文本，不进 env/token/命令行（H1 硬约束）",
+        "既有四库上下文注入行为不变（回归）"
+      ],
+      "verify_cmd": "pnpm --filter @dsh/platform-core test -- context-prompt",
+      "evidence_tier": "B",
+      "on_fail": "身份进 env/token 即退回；导致无 gateway 时对话中断即退回",
+      "status": "pending",
+      "status_note": "显示名来源需确认（网关查 Matrix displayname 还是平台映射表），先在 issue 内以 MXID 兜底"
+    },
+    {
+      "id": "B35-I07",
+      "title": "网关 runId 映射 + stream.done 兜底过滤 thinking",
+      "wave": 0,
+      "depends_on": [],
+      "owner": "dev-agent-17",
+      "files": [
+        "packages/gateway/src/outbound.ts",
+        "packages/gateway/test/outbound.spec.ts"
+      ],
+      "criteria": [
+        "normalizeEvent 把 turnId 映射为 runId（ndjson 无 runId 字段时）",
+        "RUN_FINISHED 能交出非空 runId",
+        "stream.done 的兜底分支 event.text 若含 thinking 特征则不进正文（或证明该字段恒为纯正文并加断言）",
+        "全量测试 294+ 条绿，tsc 0 错",
+        "B34-FIND-01 的 12 条 outbound 用例仍绿（不回归）"
+      ],
+      "verify_cmd": "cd dsh-matrix-gateway && npx vitest run && npx tsc -p tsconfig.json --noEmit",
+      "evidence_tier": "B",
+      "on_fail": "破坏 B34 思维链隔离即退回",
+      "status": "pending",
+      "status_note": "在网关仓 dsh-matrix-gateway，不在 dsh-platform；D-1 与 D-2 合并为一条（同文件，避免所有权冲突）"
+    }
+  ],
+  "ownership_matrix": {
+    "独占文件": {
+      "B35-I01": ["org/org.module.ts", "org/migrations/007_*", "org/org-node.repository.*"],
+      "B35-I02": ["org/members.*"],
+      "B35-I03": ["org/project.*", "org/migrations/008_*"],
+      "B35-I04": ["identity/token.service.ts", "identity/token.service.test.ts"],
+      "B35-I05": ["audit/migrations/002_*", "audit/audit.service.ts"],
+      "B35-I06": ["session/session.service.ts", "gateway/context-prompt.*"],
+      "B35-I07": ["dsh-matrix-gateway: gateway/src/outbound.ts", "gateway/test/outbound.spec.ts"]
+    },
+    "共用文件处置": {
+      "org/org.module.ts": "仅 B35-I01 可改（W0 一次注册完，预留 members/project 注入位，I02/I03 不得动）",
+      "packages/platform-core/src/index.ts": "无（本条不改 barrel）"
+    }
+  },
+  "dag": {
+    "edges": [
+      "I01 → I02",
+      "I01 → I03",
+      "I01 → I05"
+    ],
+    "acyclic": true,
+    "parallel_ok": ["I01", "I04", "I06", "I07"]
+  },
+  "doc_debt": [
+    {"id": "B35-DEFER-01", "title": "MCP 鉴权（按用户申领令牌）", "to": "B36 候选 1", "reason": "用户 2026-12-12 定为候选项，未立项"},
+    {"id": "B35-DEFER-02", "title": "portal 启动竞态", "to": "B36 候选 3"},
+    {"id": "B35-DEFER-03", "title": "portal v6 无 arm64", "to": "B36 候选 4"},
+    {"id": "B35-DEFER-04", "title": "契约尾巴 5 条", "to": "B36 候选 5"},
+    {"id": "B35-DEFER-05", "title": "显示名（令通使用名）数据源", "to": "B35-I06 内先以 MXID 兜底，正式来源待定"}
+  ],
+  "self_check": {
+    "owners_assigned": true,
+    "file_ownership_disjoint": true,
+    "dag_acyclic": true,
+    "each_issue_has_4_pieces": true,
+    "single_batch_capacity": "7 issues，最大预估 3.5 人日，单批可承载"
+  }
+}
