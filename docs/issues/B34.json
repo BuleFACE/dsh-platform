@@ -1,7 +1,7 @@
 {
   "batch": "B34",
   "generated_at": "2026-12-12",
-  "updated_at": "2026-12-12T17:55:00+08:00",
+  "updated_at": "2026-12-12T18:10:00+08:00",
   "source": "交接提示词 20261212 + B33.json/契约/封板说明/latest.yaml 匿名 API 实读",
   "plan_doc": "docs/issues/B34.md",
   "ledger_doc": "docs/issues/B34.json",
@@ -10,7 +10,7 @@
   "base_sha_now": "28062f90767f3bfa4aef576fb9f6bbfee261295d",
   "pr_target": "batch/34",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 3,
+  "total_issues": 4,
   "gates": {
     "G0": {
       "date": "2026-12-12",
@@ -39,8 +39,8 @@
     },
     "HOTFIX": {
       "date": "2026-12-12",
-      "result": "code_done_untested_on_device",
-      "note": "思维链外泄根因纠正（在网关非平台）+ 修复入网关仓；证据 B 级；真机复验欠一轮"
+      "result": "verified",
+      "note": "B34-H1 真机数据对照验证通过（A- 级）；修复有效，源码零残留"
     }
   },
   "waves": {
@@ -50,6 +50,9 @@
     ],
     "1": [
       "B34-I08"
+    ],
+    "2": [
+      "B34-H1"
     ]
   },
   "critical_path": [
@@ -148,6 +151,30 @@
       "receipts": [
         "_ops/B34-I08-回执.md"
       ]
+    },
+    {
+      "id": "B34-H1",
+      "title": "思维链外泄修复的真机验证",
+      "wave": 2,
+      "depends_on": [],
+      "owner": "dev-agent-02",
+      "files": [
+        "_ops/B34-H1-回执.md"
+      ],
+      "criteria": [
+        "turn.ndjson 含 kind=thinking delta ≥1",
+        "修复后最终 text 不含 thinking 片段",
+        "修复前最终 text 含 thinking 片段（对照）",
+        "正文 kind=text 前后都不丢"
+      ],
+      "verify_cmd": "按派单执行：真实 ndjson → normalizeEvent → RunAggregator，修复前后对照",
+      "evidence_tier": "A-（真机真实 turn 数据 + 真实代码路径，非完整端到端 IM）",
+      "on_fail": "未触发 thinking 或对照不成立即写未执行，不伪造",
+      "status": "completed",
+      "status_note": "对照实验成立：修复后 text=480 字 contains_thinking=false；修复前 text=822 字 contains_thinking=true；差值 342=思考链长度。源码哈希前后一致，单测 12/12。批次头独立复验数据一致",
+      "receipts": [
+        "docs/reviews/B34-H1-回执.md"
+      ]
     }
   ],
   "open_decisions": [],
@@ -192,10 +219,10 @@
       "id": "B34-FIND-01",
       "title": "思维链外泄：网关 ndjson 出站未按 kind 过滤 thinking delta",
       "from": "B34-I08 真机发现",
-      "to": "网关仓 PR + 真机复验后销账",
+      "to": "待网关完整部署后端到端复验",
       "reason": "更正定性（2026-12-12 复查）：原判\"v59 镜像未生效 MG-08\"有误。platform-core 侧正确——AG-UI 投影有 thinking-disabled 规则（projector.ts:260）；/internal/sessions 作为内部 ndjson 通道吐出 kind=thinking 的 delta 属设计。真正根因在网关仓 dsh-matrix-gateway：packages/gateway/src/outbound.ts:98 normalizeEvent 只取 raw.text 不看 kind；:121 RunAggregator `this.text += event.delta` 全量拼接；:127 直接作为最终回复文本。即 kind=thinking 与 kind=text 被一视同仁，思维链混入给用户的回复。当前网关未在 90 机部署，缺陷未在链路触发，但代码级缺陷真实存在，B35 网关上线上线前必修。",
       "severity": "高",
-      "status": "已修复（待真机复验）",
+      "status": "已验证（A- 级）",
       "fix": "dsh-matrix-gateway 分支 fix/thinking-leak-b34 @ 9d394f14：normalizeEvent 将 kind=thinking 降级为 CUSTOM + RunAggregator 兜底；outbound 12/12、全量 294/294、tsc 0 错（证据 B）"
     },
     {
