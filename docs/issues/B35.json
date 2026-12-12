@@ -254,16 +254,15 @@
         "audit.types.ts 的 AuditEventInput 增加显式 `orgId?: string`",
         "audit.service.ts 写库时绑定第 12 参数；给出 orgId 则落值，未给则 NULL（不编造、不猜）",
         "删除 42703 降级兜底（fail-loud）",
-        "audit/migrations/schema.ts 的 AUDIT_EVENTS_DDL 含 org_id，与 002 迁移逐字一致（migrate.ts:13,19 用它建表）",
         "audit.service.test.ts 的 fake pool 解构第 12 个参数并断言 org_id 绑定",
         "迁移可回滚",
-        "在 audit.service.test.ts 内加 DDL⇄SQL 防漂移断言（读 002 迁移文件与 AUDIT_EVENTS_DDL 比对，参照 I01 在 org-node.repository.test.ts 的做法）；不新建 schema.test.ts"
+        "在 audit.service.test.ts 内加断言：AUDIT_EVENTS_DDL 含 org_id 列，且列类型与可空性与 002 的 ALTER 一致（**不要求全文逐字**——DDL 是整表 CREATE、002 是 ALTER TABLE，文本本就不同）；不新建 schema.test.ts"
       ],
       "verify_cmd": "pnpm --filter @dsh/platform-core test -- audit",
       "evidence_tier": "B",
       "on_fail": "历史审计被伪造 org_id 即退回；测试未断言 org_id 绑定即退回；出现 payload 猜测逻辑即退回",
       "status": "returned",
-      "status_note": "【项目负责人 2026-12-12 三次裁定】白名单扩至 audit/ 目录 6 文件；裁定 fail-loud；裁定加显式 orgId 字段、禁止多来源猜测。判据从\"必带 org_id\"降为\"给则落、未给 NULL\"——因当前无调用方传值，传值由 doc_debt 跟进；另补：DDL 防漂移断言写进 audit.service.test.ts（不新建 schema.test.ts）",
+      "status_note": "【项目负责人 2026-12-12 三裁 + 判据修正】白名单 6 文件；fail-loud（删 42703）；AuditEventInput 加显式 orgId、禁 payload 猜测；防漂移判据从\"逐字一致\"改为\"列类型/可空性一致\"——因 AUDIT_EVENTS_DDL 是整表 CREATE 而 002 是 ALTER，逐字比对不可执行（批负责人指正）",
       "input_baseline": [
         "packages/platform-core/src/audit/migrations/001_audit_events.sql（现有字段：actor/scope/action/resource/request/session/status/latency/payload）",
         "packages/platform-core/src/audit/audit.service.ts（写入点）",
@@ -281,7 +280,7 @@
         "缺迁移时口径 = **fail-loud**：删除 42703 降级兜底，缺 org_id 列即让写入失败并被看见",
         "测试必须断言第 12 个参数（org_id）被正确绑定",
         "【裁定】AuditEventInput 增加显式 `orgId?: string`；**禁止**从 payload.orgId / payload.org_id / org.orgId 多来源猜测——本项目\"不猜组织\"口径（见 auth.controller 的 ORG_AMBIGUOUS/ORG_MISMATCH）",
-        "schema.ts 的 org_id 列置于 payload 之后，使新库列序与老库 ALTER 追加末尾一致"
+        "schema.ts 的 org_id 列置于 payload 之后、PRIMARY KEY 之前，使新库列序与老库 ALTER 追加末尾一致"
       ],
       "rollback": "删除 002 迁移；audit.service.ts 还原",
       "estimate": "0.5 人日 / [dir] 1 个",
@@ -701,6 +700,12 @@
       "who": "项目负责人",
       "change": "迁移编号定案：I09=008 / I03=010；I05 补 DDL 防漂移断言",
       "reason": "批负责人报 008 撞车；根因是台账与派单不一致（台账 008、派单 010）"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "项目负责人",
+      "change": "I05 防漂移判据从\"逐字一致\"改为\"列定义一致\"",
+      "reason": "AUDIT_EVENTS_DDL 为整表 CREATE、002 为 ALTER TABLE，文本本就不同，逐字比对不可执行"
     }
   ],
   "w0_progress": {
