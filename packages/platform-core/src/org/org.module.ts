@@ -17,9 +17,13 @@
  *   即服务主体语义）、`scopes` 给全六项。**令牌未配置 → 每个控制器都 fail-closed 401**，不会裸奔。
  * - **唯一装配入口是 `createOrgRuntime`**：Nest 侧 provider 全部从它派生，保证"单测断言的装配"与
  *   "运行时装配"是同一份代码。平台令牌落地后只需把 `static*TokenAuth` 换成真校验器，控制器不动。
+ * - **成员操作审计（B35-I14）**：`ORG_RUNTIME` provider 注入既有 `AuditService`，经
+ *   `(input) => audit.record(input)` 适配成 `OrgMembersAuditPort`（函数签名）交给成员服务；
+ *   `invite` / `changeRole` / `remove` 各落一条带顶层 `orgId` 的审计。审计失败只观测、不影响业务。
  */
 
 import { Injectable, Logger, Module, OnModuleInit } from '@nestjs/common';
+import { AuditService } from '../audit/audit.service.js';
 import { createSessionPgPool, type PgPoolWithEnd } from '../session/session-binding.js';
 import {
   ORG_CONFIG_PATH_PREFIX,
@@ -27,7 +31,11 @@ import {
   staticOrgConfigTokenAuth,
   type OrgConfigSubject,
 } from './org-config.controller.js';
-import { createOrgMembersService, type OrgMembersService } from './members.service.js';
+import {
+  createOrgMembersService,
+  type OrgMembersAuditPort,
+  type OrgMembersService,
+} from './members.service.js';
 import { ORG_CONFIG_REPOSITORY, OrgConfigRepository } from './org-config.repository.js';
 import { ORG_NODE_REPOSITORY, OrgNodeRepository } from './org-node.repository.js';
 import { PRESETS_PATH, PresetController, staticPresetTokenAuth, type PresetSubject } from './preset.controller.js';
@@ -99,10 +107,10 @@ export interface OrgRuntime {
   presetController?: PresetController;
   taskController?: TaskController;
   /**
-   * B35-I11 · 成员服务实例（I02 的 `createOrgMembersService({ pool })`），激活态必有、休眠态无。
-   * 装配时**不传 `audit`**：审计端口是 `AuditService.record` 的结构兼容签名，而 audit 有自己的池与
-   * `PLATFORM_CONFIG`，在这里替它造一份等于伪造审计。I02 的契约是"不注入 = 不写审计，绝不 fake"，
-   * 所以这里留空并在回执记为遗留（接 `AuditModule` 时补一行注入）。
+   * B35-I11 · 成员服务实例（I02 的 `createOrgMembersService({ pool, audit })`），激活态必有、休眠态无。
+   * `audit` 由 Nest 侧 `ORG_RUNTIME` provider 注入**既有** `AuditService`（B35-I14）——取 DI 里那一份，
+   * 不在装配处 `new AuditService(...)`（那才是伪造审计）。纯函数调用方（单测）不传 → I02 的契约是
+   * "不注入 = 不写审计"，绝不 fake。
    */
   orgMembersService?: OrgMembersService;
   /**
@@ -116,6 +124,18 @@ export interface OrgRuntime {
 export interface OrgRuntimeDeps {
   /** 建池函数（测试注入假池；生产用 `createSessionPgPool`）。 */
   createPool?: (connectionString: string, poolMax: number) => PgPoolWithEnd;
+  /**
+   * 成员变更的审计端口（B35-I11 装入 / B35-I14 接真实例）：Nest 侧由 `ORG_RUNTIME` provider 传入既有
+   * `AuditService` 的 `record` 适配函数，见该 provider 的 `useFactory`。
+   *
+   * 为什么端口是**函数**而不是 `AuditService` 实例：`OrgMembersAuditPort`（members.service.ts:211）的
+   * 签名是 `(input: AuditEventInput) => Promise<void>`，服务内部按 `this.audit(event)` 调用。直接把实例
+   * 塞进来会在运行时抛 `TypeError: this.audit is not a function`，而 `writeAudit` 的 try/catch 会把它
+   * 静默吞掉 —— 表现为"接线看起来成了、实际零审计"。所以装配侧必须显式适配成函数。
+   *
+   * 纯函数调用方（单测）不传 → 成员服务不写审计（I02 契约），这里绝不造假的审计实现。
+   */
+  audit?: OrgMembersAuditPort;
 }
 
 /** 从 env 读静态令牌三件套；空串视为"未配置"，除 trim 外不做任何加工。 */
@@ -167,8 +187,12 @@ export function createOrgRuntime(
   const scheduleRepository = new ScheduleRepository(pool);
 
   // B35-I11 · W1 两个槽位：与既有五个仓储共用同一个池（守卫/成员存储都挂在它上面）。
+  // B35-I14 · audit 由 Nest 侧注入（既有 AuditService 适配成端口函数）；纯函数调用方不传 → 不写审计。
   // 放在休眠早退之后，所以休眠态永远走不到这里 —— 「没有 PG 就什么都不建」的口径不变。
-  const orgMembersService = createOrgMembersService({ pool });
+  const orgMembersService = createOrgMembersService({
+    pool,
+    ...(deps.audit === undefined ? {} : { audit: deps.audit }),
+  });
   const projectAccess = createProjectAccess(pool);
 
   return {
@@ -217,7 +241,15 @@ export class OrgBootstrap implements OnModuleInit {
 
 @Module({
   providers: [
-    { provide: ORG_RUNTIME, useFactory: (): OrgRuntime => createOrgRuntime() },
+    {
+      provide: ORG_RUNTIME,
+      // B35-I14 · 审计端口注入 DI 里**既有**的 `AuditService`（`AuditModule` 是 @Global 且 exports 了它，
+      // 故此处不需要 `imports: [AuditModule]`）。严禁在这里 `new AuditService(...)`：那等于伪造审计。
+      inject: [AuditService],
+      // `OrgMembersAuditPort` 是函数签名，这里把既有实例的 `record` 绑上去（不是鸭子类型假对象）。
+      useFactory: (audit: AuditService): OrgRuntime =>
+        createOrgRuntime(process.env, { audit: (input) => audit.record(input) }),
+    },
     {
       provide: ORG_PG_POOL,
       inject: [ORG_RUNTIME],

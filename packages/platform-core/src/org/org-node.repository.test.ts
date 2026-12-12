@@ -12,6 +12,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PgPoolLike, PgPoolWithEnd } from '../session/session-binding.js';
+import { AuditService } from '../audit/audit.service.js';
+import type { PlatformConfig } from '../config/config.loader.js';
 import {
   ORG_NODE_DDL,
   ORG_NODE_DDL_DOWN,
@@ -377,5 +379,35 @@ describe('装配：判据 3（org.module 注册 org_node 仓储 + W1 两个槽�
     expect(created).toBe(0);
     expect(runtime.orgMembersService).toBeUndefined();
     expect(runtime.projectAccess).toBeUndefined();
+  });
+
+  it('激活态把审计端口真正接进成员服务：invite 落一条带顶层 orgId 的审计（真实例，不造假对象）', async () => {
+    // B35-I14 · 裁 (a)：用**真实** `AuditService`（pool=null 走内存缓冲，`record()` 走 buildRecord），
+    // 不传 `{ record }` 这种结构兼容假对象 —— 假的证明不了"事件真的落进去了"。
+    const realAudit = new AuditService(null, {
+      audit: { memory: { enabled: true, capacity: 100 } },
+    } as unknown as PlatformConfig);
+    expect(realAudit).toBeInstanceOf(AuditService);
+
+    const pool = new FakePoolWithEnd();
+    pool.enqueue({
+      rows: [{ org_id: 'org-a', user_id: 'u-1', role: 'owner', created_at: '2026-12-12T00:00:00.000Z' }],
+    });
+    const runtime = createOrgRuntime(PG, {
+      createPool: (): PgPoolWithEnd => pool,
+      // 端口是函数签名 `(input) => Promise<void>`（members.service.ts:211），这里绑真实例的 `record`。
+      // 直接传实例会在 `this.audit(event)` 处抛 TypeError 并被 writeAudit 的 try/catch 静默吞掉。
+      audit: (input) => realAudit.record(input),
+    });
+
+    await runtime.orgMembersService?.invite({ orgId: 'org-a', uid: 'u-1', role: 'owner', actor: 'u-admin' });
+
+    // 不传入 audit 的话 I02 的 writeAudit() 第一行就 return —— 事件出现在真实例里才证明接线是真的
+    const page = await realAudit.query({});
+    expect(page.total).toBe(1);
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]?.action).toBe('org.member.invite');
+    // 顶层 orgId（不是 payload.orgId）：audit_events.org_id 只认入参显式给的值
+    expect(page.items[0]?.orgId).toBe('org-a');
   });
 });
