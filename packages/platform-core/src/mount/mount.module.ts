@@ -24,6 +24,9 @@ import {
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { AuditService } from '../audit/audit.service.js';
+import type { PlatformConfig } from '../config/config.loader.js';
+import { PLATFORM_CONFIG } from '../config/config.module.js';
+import { createAgentOwnershipWiring } from '../identity/identity.module.js';
 import {
   createMountRuntime,
   MOUNT_RUNTIME,
@@ -161,6 +164,7 @@ export class MountBootstrap implements OnModuleInit {
     this.log.log(
       `挂载就绪：${status.routes.join(' ')}｜org=${status.org} identity=${status.identity}` +
         ` platformAuth=${status.platformAuth} agents=${status.agents} fourlib=${status.fourlib}` +
+        ` agentOwnership=${status.agentOwnership}` +
         `（/mcp 与 /v1/ticker/fire 由 butler 中间件接）`,
     );
   }
@@ -178,13 +182,22 @@ export class MountBootstrap implements OnModuleInit {
       // B35-I14 · 成员审计端口注入 DI 里**既有**的 `AuditService`（`AuditModule` 是 @Global 且 exports 了它，
       // 故不需要 `imports: [AuditModule]`）。严禁在这里 `new AuditService(...)`：那等于伪造审计，
       // 且内存模式的 AuditService 不能用于生产。
-      inject: [AuditService],
       // `OrgMembersAuditPort` 是函数签名（members.service.ts:211），这里把既有实例的 `record` 绑上去；
       // 直接传实例会在 `this.audit(event)` 处抛 TypeError 并被 writeAudit 的 try/catch 静默吞掉。
       // B36-I02 · 四库面同理在 `createMountRuntime()` 内部自建（缺省 `FourLibService(new PgFourLibProvider(pool))`），
-      // 本壳不注入服务实例、也不自建池；归属注册表的透传另条处理（不在此处臆造）。
-      useFactory: (audit: AuditService): MountRuntime =>
-        createMountRuntime(process.env, { audit: (input) => audit.record(input) }),
+      // 本壳不注入服务实例、也不自建池。
+      // B36-I11 · agent 归属端口 / agent 审计端口在这里**真的接上**（I03 只在控制器上开了口子）：
+      //   · 归属：`createAgentOwnershipWiring(config)` 按 `config.fourlib.pg` 选 PG 注册表（按目标组织取，
+      //     与 `GatewayModule` 同一开关 + 同一组织来源），缺连接串 / 缺部署组织即装配期抛错；
+      //   · 审计：`AgentAuditPort` 是 `{ record(event) }` **对象**形状（与成员面的函数端口不同），
+      //     绑同一个既有 `AuditService` 实例，绝不 `new`。
+      inject: [AuditService, PLATFORM_CONFIG],
+      useFactory: (audit: AuditService, config: PlatformConfig): MountRuntime =>
+        createMountRuntime(process.env, {
+          audit: (input) => audit.record(input),
+          agentAudit: { record: (event) => audit.record(event) },
+          ...createAgentOwnershipWiring(config),
+        }),
     },
     // B30-I24：门面 agentId → presetId 解析端口，复用 MOUNT_RUNTIME 那份 identity 仓储；
     // 休眠（无 PG）时提供 `undefined`，门面按无预设降级。
