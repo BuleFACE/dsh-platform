@@ -1,0 +1,19 @@
+-- B35-I05：audit_events 补组织维度 org_id。
+-- 连接串来自配置 audit.pg.url / 环境变量 DSH__AUDIT__PG__URL，不在本文件写死。
+-- 幂等：可重复执行（ADD COLUMN IF NOT EXISTS / CREATE INDEX IF NOT EXISTS）。
+--
+-- 口径（R1 设计 :172 记录审计缺 trace_id/org_id/decision/prev_hash；本条只补 org_id）：
+-- 1. `org_id` **可空**：既有历史行没有组织归属，留 NULL，**不回填**、不写占位假值；
+-- 2. **不建外键**到 `org_node`：历史数据可能无对应组织节点，建外键会在存量行上校验失败；
+-- 3. 审计表按 ts 月分区（见 001），ALTER 在父表上执行，PG 递归到各分区，分区无需逐个改；
+-- 4. 写入侧 `audit.service.ts` 每次 INSERT 显式给 org_id（调用方 payload 优先，
+--    其次装配面 `org.orgId` 可信单租户口径，两者都没有时写 NULL 而不是编造）。
+--
+-- 回滚见 002_audit_org_id.down.sql。
+
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS org_id TEXT;
+
+COMMENT ON COLUMN audit_events.org_id IS
+  '组织节点 id（可空；历史行留空不回填；不建外键到 org_node，历史数据可能无对应组织）';
+
+CREATE INDEX IF NOT EXISTS idx_audit_events_org_id ON audit_events (org_id);

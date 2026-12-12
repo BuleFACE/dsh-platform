@@ -18,6 +18,35 @@ export const AUDIT_POOL = 'AUDIT_POOL';
 
 const REDACTED = '[REDACTED]';
 
+/** payload 里承载组织维度的键名（调用方显式给了就按给的来，两种写法都收）。 */
+export const AUDIT_ORG_ID_PAYLOAD_KEYS = ['orgId', 'org_id'] as const;
+
+/**
+ * B35-I05：解析本次审计的组织维度（`audit_events.org_id`）。优先级：
+ *   1. `payload.orgId` / `payload.org_id`（调用方对本条事件最清楚，按条生效）；
+ *   2. 装配面 `org.orgId`（可信单租户映射，与 c7/events 面同一口径）；
+ *   3. 都没有 → `null`。
+ *
+ * **绝不为缺组织的事件编造 org_id**：历史行留 NULL 不回填，新行也宁可留空，
+ * 也不写「default / unknown」这类假值把归属伪造出来。空串/纯空白一律当没给。
+ */
+export function resolveAuditOrgId(payload: Record<string, unknown> | undefined, fallback?: string): string | null {
+  if (payload !== undefined && payload !== null) {
+    for (const key of AUDIT_ORG_ID_PAYLOAD_KEYS) {
+      const raw = payload[key];
+      if (typeof raw === 'string' && raw.trim() !== '') return raw.trim();
+    }
+  }
+  const fromConfig = typeof fallback === 'string' ? fallback.trim() : '';
+  return fromConfig === '' ? null : fromConfig;
+}
+
+/** PG `undefined_column`（42703）：002 迁移未应用时 org_id 列还不存在。 */
+function isUndefinedColumnError(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  return (error as { code?: unknown }).code === '42703';
+}
+
 /** payload 里已带主体时读出来（形状不对就当没有，别让脏值挡住推导）。 */
 function readPrincipalFromPayload(payload: Record<string, unknown> | undefined): AuditPrincipalRecord | undefined {
   if (payload === undefined || payload === null) return undefined;
@@ -137,6 +166,8 @@ export class AuditService {
   private memorySeq = 0;
   /** PG 写入失败累计次数（可观测计数；不随缓冲淘汰清零） */
   private degradedFailures = 0;
+  /** B35-I05：org_id 列缺失（002 迁移未应用）的 WARN 只打一次，避免每条审计刷屏 */
+  private orgIdColumnWarned = false;
 
   constructor(
     @Inject(AUDIT_POOL) private readonly pool: PgPoolLike | null,
@@ -188,25 +219,48 @@ export class AuditService {
     }
   }
 
-  private insertRecord(record: AuditEventRecord): Promise<unknown> {
-    return this.pool!.query(
-      `INSERT INTO audit_events
-         (ts, actor, scope, action, resource_type, resource_id, request_id, session_id, status, latency_ms, payload)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
-      [
-        record.ts,
-        record.actor,
-        record.scope,
-        record.action,
-        record.resourceType ?? null,
-        record.resourceId ?? null,
-        record.requestId ?? null,
-        record.sessionId ?? null,
-        record.status,
-        record.latencyMs ?? null,
-        record.payload ? JSON.stringify(record.payload) : null,
-      ],
-    );
+  /**
+   * B35-I05：写一行审计。`org_id` 显式给（见 `resolveAuditOrgId`），不再靠 payload 里翻。
+   *
+   * 列顺序：`org_id` 追加在末尾（$12），既有 $1..$11 的位置口径一律不动——老库/老工具按位置读参不受影响。
+   * 兜底：002 迁移尚未应用的库（42703 undefined_column）降级为不写 org_id 并打一次 WARN，
+   * 宁可本条少组织维度，也不要整条审计写失败把事件全丢进降级缓冲。
+   */
+  private async insertRecord(record: AuditEventRecord): Promise<unknown> {
+    const base = [
+      record.ts,
+      record.actor,
+      record.scope,
+      record.action,
+      record.resourceType ?? null,
+      record.resourceId ?? null,
+      record.requestId ?? null,
+      record.sessionId ?? null,
+      record.status,
+      record.latencyMs ?? null,
+      record.payload ? JSON.stringify(record.payload) : null,
+    ];
+    try {
+      return await this.pool!.query(
+        `INSERT INTO audit_events
+           (ts, actor, scope, action, resource_type, resource_id, request_id, session_id, status, latency_ms, payload, org_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12)`,
+        [...base, resolveAuditOrgId(record.payload, this.config.org?.orgId)],
+      );
+    } catch (error) {
+      if (!isUndefinedColumnError(error) || this.orgIdColumnWarned) throw error;
+      this.orgIdColumnWarned = true;
+      this.logger.warn(
+        '审计表缺 org_id 列（002_audit_org_id 迁移未应用），本条及后续记录暂不写组织维度；请先执行 audit 迁移后再恢复：' +
+          String(error),
+      );
+      return await this.pool!.query(
+        `INSERT INTO audit_events
+           (ts, actor, scope, action, resource_type, resource_id, request_id, session_id, status, latency_ms, payload)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`,
+        base,
+      );
+    }
   }
 
   async record(input: AuditEventInput): Promise<void> {
