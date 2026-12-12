@@ -27,7 +27,11 @@ import {
   staticOrgConfigTokenAuth,
   type OrgConfigSubject,
 } from './org-config.controller.js';
-import { createOrgMembersService, type OrgMembersService } from './members.service.js';
+import {
+  createOrgMembersService,
+  type OrgMembersAuditPort,
+  type OrgMembersService,
+} from './members.service.js';
 import { ORG_CONFIG_REPOSITORY, OrgConfigRepository } from './org-config.repository.js';
 import { ORG_NODE_REPOSITORY, OrgNodeRepository } from './org-node.repository.js';
 import { PRESETS_PATH, PresetController, staticPresetTokenAuth, type PresetSubject } from './preset.controller.js';
@@ -100,9 +104,8 @@ export interface OrgRuntime {
   taskController?: TaskController;
   /**
    * B35-I11 · 成员服务实例（I02 的 `createOrgMembersService({ pool })`），激活态必有、休眠态无。
-   * 装配时**不传 `audit`**：审计端口是 `AuditService.record` 的结构兼容签名，而 audit 有自己的池与
-   * `PLATFORM_CONFIG`，在这里替它造一份等于伪造审计。I02 的契约是"不注入 = 不写审计，绝不 fake"，
-   * 所以这里留空并在回执记为遗留（接 `AuditModule` 时补一行注入）。
+   * `audit` 由装配层经 `OrgRuntimeDeps.audit` 传入（B35-I14：`mount.module.ts` 注入 DI 里既有的
+   * `AuditService`）；纯函数调用方（单测）不传时走 I02 的"不注入 = 不写审计"契约，这里绝不 fake。
    */
   orgMembersService?: OrgMembersService;
   /**
@@ -116,6 +119,12 @@ export interface OrgRuntime {
 export interface OrgRuntimeDeps {
   /** 建池函数（测试注入假池；生产用 `createSessionPgPool`）。 */
   createPool?: (connectionString: string, poolMax: number) => PgPoolWithEnd;
+  /**
+   * 成员变更的审计端口（B35-I14）：装配层把 DI 里**既有** `AuditService` 的 `record` 适配成
+   * `(input) => audit.record(input)` 传进来（端口是函数签名，见 `OrgMembersAuditPort`）；
+   * 激活态透传给 `createOrgMembersService({ pool, audit })`。不传 = 不写审计（I02 契约），绝不 fake。
+   */
+  audit?: OrgMembersAuditPort;
 }
 
 /** 从 env 读静态令牌三件套；空串视为"未配置"，除 trim 外不做任何加工。 */
@@ -168,7 +177,10 @@ export function createOrgRuntime(
 
   // B35-I11 · W1 两个槽位：与既有五个仓储共用同一个池（守卫/成员存储都挂在它上面）。
   // 放在休眠早退之后，所以休眠态永远走不到这里 —— 「没有 PG 就什么都不建」的口径不变。
-  const orgMembersService = createOrgMembersService({ pool });
+  const orgMembersService = createOrgMembersService({
+    pool,
+    ...(deps.audit === undefined ? {} : { audit: deps.audit }),
+  });
   const projectAccess = createProjectAccess(pool);
 
   return {
