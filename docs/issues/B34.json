@@ -1,0 +1,290 @@
+{
+  "batch": "B34",
+  "generated_at": "2026-12-12",
+  "updated_at": "2026-12-12T18:10:00+08:00",
+  "source": "交接提示词 20261212 + B33.json/契约/封板说明/latest.yaml 匿名 API 实读",
+  "plan_doc": "docs/issues/B34.md",
+  "ledger_doc": "docs/issues/B34.json",
+  "base_branch": "main",
+  "base_sha": "28062f90767f3bfa4aef576fb9f6bbfee261295d",
+  "base_sha_now": "28062f90767f3bfa4aef576fb9f6bbfee261295d",
+  "pr_target": "batch/34",
+  "merge_to_main": "only_at_closeout",
+  "total_issues": 4,
+  "gates": {
+    "G0": {
+      "date": "2026-12-12",
+      "result": "passed",
+      "note": "2026-12-12 用户二次拍板：选 A 收缩——B34 只做欠账（清单/ARM64/整栈对齐复核）；身份链 R1 另起 B35；契约尾巴移出登记 doc_debt"
+    },
+    "G1": {
+      "date": "2026-12-12",
+      "result": "passed",
+      "note": "收缩后 3 issues / 2 waves，文件所有权互斥，DAG 无环"
+    },
+    "G3": {
+      "date": "2026-12-12",
+      "result": "partial",
+      "note": "I01/I02 完成入仓；I08 暂停待拍板（发现无 agentd）"
+    },
+    "G4": {
+      "date": "2026-12-12",
+      "result": "passed",
+      "note": "四查全过；turn 两轮实测：多轮记忆正确（42）、回放 20 事件与 B33 基线一致；新增 3 项语义观察登记 doc_debt"
+    },
+    "G5": {
+      "date": "2026-12-12",
+      "result": "passed_with_findings",
+      "note": "90 机整栈对齐完成；冒烟全通；发现 4 项（思维链外泄/portal竞态/代理残留/portal无arm64），全部登记 doc_debt 不夹带"
+    },
+    "HOTFIX": {
+      "date": "2026-12-12",
+      "result": "verified",
+      "note": "B34-H1 真机数据对照验证通过（A- 级）；修复有效，源码零残留"
+    }
+  },
+  "waves": {
+    "0": [
+      "B34-I01",
+      "B34-I02"
+    ],
+    "1": [
+      "B34-I08"
+    ],
+    "2": [
+      "B34-H1"
+    ]
+  },
+  "critical_path": [
+    "B34-I08"
+  ],
+  "evidence_tiers": {
+    "A": "真机原始输出",
+    "B": "CI/单测",
+    "C": "静态推演/未执行"
+  },
+  "issues": [
+    {
+      "id": "B34-I01",
+      "title": "dsh23 清单迁 dsh-agent- 口径",
+      "wave": 0,
+      "depends_on": [],
+      "files": [
+        "deploy/k8s/dsh23/README.md",
+        "deploy/k8s/dsh23/render-hostpaths.sh",
+        "deploy/k8s/dsh23/agentd.yaml",
+        "deploy/k8s/dsh23/engine-bridge.yaml",
+        "deploy/k8s/dsh23/git-standin.yaml",
+        "deploy/k8s/dsh23/headless-profile-configmap.yaml",
+        "deploy/k8s/dsh23/postgres.yaml",
+        "deploy/k8s/dsh23/sdk-profile-configmap.yaml",
+        "deploy/k8s/dsh23/dsh-pg-secret.example.yaml"
+      ],
+      "criteria": [
+        "deploy/k8s/dsh23/*.yaml 中无 `namespace: dsh23` 残留（全部 dsh-agent-platform）",
+        "集群内 DNS 引用无 `dsh23.svc.cluster.local` 残留",
+        "render-hostpaths.sh 的 DSH_GITEA_BASE_URL 默认值不指向 192.168.66.10",
+        "render-hostpaths.sh 的 hostPath 默认值不指向 /home/raticat/dsh23-src",
+        "render-hostpaths.sh 的 192.168.66.10 告警逻辑保留（case 分支不得删）",
+        "bash -n render-hostpaths.sh 通过",
+        "9 份 yaml 全部可 yaml.safe_load_all 解析"
+      ],
+      "verify_cmd": "cd deploy/k8s/dsh23 && ! grep -rn 'namespace: dsh23' *.yaml && ! grep -rn 'dsh23.svc.cluster.local' . && ! grep -E ':=http://192\\.168\\.66\\.10:3300' render-hostpaths.sh && ! grep -E ':=/home/raticat/dsh23-src' render-hostpaths.sh && grep -q '192.168.66.10' render-hostpaths.sh && bash -n render-hostpaths.sh && python3 -c \"import yaml,glob;[list(yaml.safe_load_all(open(f))) for f in glob.glob('*.yaml')]\" && echo ALL_PASS",
+      "evidence_tier": "B",
+      "on_fail": "退回重做；不扩大到 90 机现网清单",
+      "status": "completed",
+      "status_note": "批次头独立复验七条判据全 PASS；9 文件零越界；证据 B 级（静态，非真机 apply）",
+      "owner": "dev-agent-01",
+      "scope_note": "hostPath 默认值改为必填或改指 90 机 /opt/dsh-platform 口径；不改清单结构（Deployment→PVC 形态差异超出本条）",
+      "merge_sha": "37e99e9914f2",
+      "receipts": [
+        "docs/reviews/B34-I01-回执.md"
+      ]
+    },
+    {
+      "id": "B34-I02",
+      "title": "ARM64 运行时闭包确认",
+      "wave": 0,
+      "depends_on": [],
+      "files": [
+        "docs/reviews/B34-ARM64-闭包-回执.md"
+      ],
+      "criteria": [
+        "dsh-runtime:v59 在 ACR 上为 OCI index，同时含 linux/amd64 与 linux/arm64",
+        "两个子镜像 config 的 os/architecture 分别为 linux/amd64、linux/arm64",
+        "platform-core / engine-bridge 同样双臂（对照）",
+        "回执写明：这是镜像索引层面的架构断言，非 ARM64 真机运行验证",
+        "四组件 v59 均 rc=0 通过（实跑）"
+      ],
+      "verify_cmd": "python3 scripts/ci/verify-manifest-arch.py --registry crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com --repository dsh-agent/dsh-runtime --ref v59 --expect linux/amd64 --expect linux/arm64",
+      "evidence_tier": "B",
+      "on_fail": "ACR 不可达或凭据缺失即写未执行，不伪造；镜像非双臂即退回",
+      "status": "completed",
+      "status_note": "ACR 凭据到位后实测：dsh-runtime/platform-core/engine-bridge/agentd 四组件 v59 全为 OCI index 双臂，amd64/arm64 config 断言通过 rc=0。证据 B 级（index 层面，非真机）。镜像索引层面 ARM64 欠账可销，麒麟真机运行仍欠",
+      "owner": "batch-head",
+      "receipts": [
+        "docs/reviews/B34-I02-回执.md"
+      ]
+    },
+    {
+      "id": "B34-I08",
+      "title": "90 机整栈对齐封板物 + 真机复核",
+      "wave": 1,
+      "depends_on": [],
+      "files": [
+        "docs/reviews/B34-90机-v59-真机复验-回执.md"
+      ],
+      "criteria": [
+        "platform-core / engine-bridge / dsh-runtime = v59，portal = v6（对齐 latest.yaml）",
+        "9 Deployment 全 1/1，无新增重启",
+        "/healthz 200、portal /health 200",
+        "建会话→turn→close 全通；未授权 401 对照",
+        "查清 portal 既有 2 次重启（123m 前）原因，写进回执",
+        "每条判据带机器/镜像 sha/时间（A 级）"
+      ],
+      "verify_cmd": "export KUBECONFIG=/etc/rancher/k3s/k3s.yaml; for d in platform-core engine-bridge dsh-runtime portal; do kubectl get deploy $d -n dsh-agent-platform -o jsonpath='{.spec.template.spec.containers[*].image}'; echo; done; curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:30310/healthz",
+      "evidence_tier": "A",
+      "on_fail": "未跑真机写未执行；先 df；不许 x86 冒充 ARM64；portal 重启原因未查明不得宣称无回归",
+      "status": "completed",
+      "status_note": "A 级真机完成：platform-core/engine-bridge/agentd=v59，NATS 三资源补齐，冒烟全通（建会话201→turn流→close204）。dsh-runtime 跳过（PVC 闭包已 0.2.3-alpha.3，换镜像被幂等跳过）；portal 跳过（ACR v6 无 arm64）。真机发现两缺陷：思维链外泄、portal 启动竞态",
+      "owner": "batch-head",
+      "receipts": [
+        "_ops/B34-I08-回执.md"
+      ]
+    },
+    {
+      "id": "B34-H1",
+      "title": "思维链外泄修复的真机验证",
+      "wave": 2,
+      "depends_on": [],
+      "owner": "dev-agent-02",
+      "files": [
+        "_ops/B34-H1-回执.md"
+      ],
+      "criteria": [
+        "turn.ndjson 含 kind=thinking delta ≥1",
+        "修复后最终 text 不含 thinking 片段",
+        "修复前最终 text 含 thinking 片段（对照）",
+        "正文 kind=text 前后都不丢"
+      ],
+      "verify_cmd": "按派单执行：真实 ndjson → normalizeEvent → RunAggregator，修复前后对照",
+      "evidence_tier": "A-（真机真实 turn 数据 + 真实代码路径，非完整端到端 IM）",
+      "on_fail": "未触发 thinking 或对照不成立即写未执行，不伪造",
+      "status": "completed",
+      "status_note": "对照实验成立：修复后 text=480 字 contains_thinking=false；修复前 text=822 字 contains_thinking=true；差值 342=思考链长度。源码哈希前后一致，单测 12/12。批次头独立复验数据一致",
+      "receipts": [
+        "docs/reviews/B34-H1-回执.md"
+      ]
+    }
+  ],
+  "open_decisions": [],
+  "doc_debt": [
+    {
+      "id": "B34-DEFER-01",
+      "title": "C7 暗坑收紧契约条款（C14）",
+      "from": "原 B34-I03",
+      "to": "B35+",
+      "reason": "用户 2026-12-12 选 A：B34 收缩到欠账线；破坏性契约变更需单独批次报批",
+      "note": "用户已批准加 C14 的口径仍有效，只是移出本批"
+    },
+    {
+      "id": "B34-DEFER-02",
+      "title": "空名单 fail-closed 实现",
+      "from": "原 B34-I04",
+      "to": "B35+",
+      "reason": "依赖 C14；随契约线移出"
+    },
+    {
+      "id": "B34-DEFER-03",
+      "title": "兼容窗口关闭（C3）",
+      "from": "原 B34-I05",
+      "to": "B35+",
+      "reason": "契约尾巴，随线移出"
+    },
+    {
+      "id": "B34-DEFER-04",
+      "title": "MAX_DELIVER 与消费者脱钩",
+      "from": "原 B34-I06",
+      "to": "B35+",
+      "reason": "契约尾巴，随线移出"
+    },
+    {
+      "id": "B34-DEFER-05",
+      "title": "session-persistence TRIMMED 判定接桥",
+      "from": "原 B34-I07",
+      "to": "B35+",
+      "reason": "契约尾巴，随线移出"
+    },
+    {
+      "id": "B34-FIND-01",
+      "title": "思维链外泄：网关 ndjson 出站未按 kind 过滤 thinking delta",
+      "from": "B34-I08 真机发现",
+      "to": "待网关完整部署后端到端复验",
+      "reason": "更正定性（2026-12-12 复查）：原判\"v59 镜像未生效 MG-08\"有误。platform-core 侧正确——AG-UI 投影有 thinking-disabled 规则（projector.ts:260）；/internal/sessions 作为内部 ndjson 通道吐出 kind=thinking 的 delta 属设计。真正根因在网关仓 dsh-matrix-gateway：packages/gateway/src/outbound.ts:98 normalizeEvent 只取 raw.text 不看 kind；:121 RunAggregator `this.text += event.delta` 全量拼接；:127 直接作为最终回复文本。即 kind=thinking 与 kind=text 被一视同仁，思维链混入给用户的回复。当前网关未在 90 机部署，缺陷未在链路触发，但代码级缺陷真实存在，B35 网关上线上线前必修。",
+      "severity": "高",
+      "status": "已验证（A- 级）",
+      "fix": "dsh-matrix-gateway 分支 fix/thinking-leak-b34 @ 9d394f14：normalizeEvent 将 kind=thinking 降级为 CUSTOM + RunAggregator 兜底；outbound 12/12、全量 294/294、tsc 0 错（证据 B）"
+    },
+    {
+      "id": "B34-FIND-02",
+      "title": "portal 启动竞态：portal-mongo 未就绪即连库",
+      "from": "B34-I08 真机发现",
+      "to": "B35+ 另开 issue",
+      "reason": "connect ECONNREFUSED 10.43.229.214:27017 → Exit 1，靠重启自愈。建议 initContainer 等待",
+      "severity": "中"
+    },
+    {
+      "id": "B34-FIND-03",
+      "title": "90 机残留代理变量 127.0.0.1:8899 致 ctr pull 失败",
+      "from": "B34-I08 真机发现",
+      "to": "运维手册",
+      "reason": "HTTPS_PROXY 指向未运行代理；清空后正常。影响所有镜像拉取",
+      "severity": "低"
+    },
+    {
+      "id": "B34-FIND-04",
+      "title": "portal v6 无 arm64，90 机无法对其齐",
+      "from": "B34-I08 真机发现",
+      "to": "portal 仓库修复后另批",
+      "reason": "ACR index 仅 linux/amd64 + unknown/unknown；与交接文档\"已知约束\"一致",
+      "severity": "中"
+    },
+    {
+      "id": "B34-FIND-05",
+      "title": "流式事件数随回复长度变化，B33 \"4 事件\"非固定判据",
+      "from": "B34 评审 turn 实测",
+      "to": "B35+ 契约措辞",
+      "reason": "turn1/turn2 各 3 事件（单 token 回复）；B33 记录 4 事件是长回复产物。建议判据改\"事件序\"而非\"事件数\"",
+      "severity": "低"
+    },
+    {
+      "id": "B34-FIND-06",
+      "title": "session.opened 每轮 turn 都发（turn 内去重，非 session 级）",
+      "from": "B34 评审代码核实",
+      "to": "B35+ 语义修正",
+      "reason": "bridge-events.ts openedEmitted 按 turn 创建。客户端易误判\"会话重开\"。建议改名 turn.opened 或加 turnId",
+      "severity": "中"
+    },
+    {
+      "id": "B34-FIND-07",
+      "title": "/v1/sessions/{sid} 的 lastSeq 恒 0，与 C7 实际 20 事件不符",
+      "from": "B34 评审实测",
+      "to": "B35+ 字段语义",
+      "reason": "lastSeq/sourceVersion 平台侧登记未随 C7 事件更新，误导排障",
+      "severity": "低"
+    }
+  ],
+  "self_check": {
+    "no_new_pvc": true,
+    "runtime_dockerfile_untouched": true,
+    "pr_builds_image": false,
+    "unverified_not_marked_done": true,
+    "file_ownership_disjoint": true,
+    "dag_acyclic": true,
+    "owners_assigned": true
+  },
+  "next_batch": {
+    "id": "B35",
+    "scope": "身份链 R1（org/membership → agent_identity → OBO → 签名密钥），总闸门；另立 G0 立项，未拆解"
+  }
+}

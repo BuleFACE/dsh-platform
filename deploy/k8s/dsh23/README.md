@@ -1,6 +1,6 @@
 # deploy/k8s/dsh23 · 最小可用集清单
 
-`dsh23` 命名空间下「引擎 + 门面 + 依赖」的可 apply 清单。**本目录只放清单与渲染器，不放镜像构建**。
+`dsh-agent-platform` 命名空间下「引擎 + 门面 + 依赖」的可 apply 清单。**本目录只放清单与渲染器，不放镜像构建**。
 发布口径以 `deploy/releases/latest.yaml` 为准；本目录的镜像 tag 与之一致（当前 `v31`）。
 
 ## 1. 文件
@@ -21,7 +21,8 @@
 ## 2. 渲染器 `render-hostpaths.sh`
 
 清单里不写死任何「某台机器/某个环境」的取值，一律留占位，由渲染器注入。三类占位同一套设计：
-**占位名 `__DSH_<名>__`、env 名 `DSH_<名>`、默认值 = 改前的字面值**（所以不设变量时输出与改前逐字一致）。
+**占位名 `__DSH_<名>__`、env 名 `DSH_<名>`、默认值 = `dsh-agent-platform` / 90 机口径**（下表），
+所以不设变量也能直接 apply；目标机布局不同用同名 env 覆盖，不必改清单。
 
 | 占位 | env | 默认（=改前值） | 影响 |
 |---|---|---|---|
@@ -44,7 +45,7 @@ bash deploy/k8s/dsh23/render-hostpaths.sh \
 DSH_RUNTIME_HOSTPATH=/opt/dsh/runtime \
 DSH_SHIM_HOSTPATH=/opt/dsh/shim \
 DSH_B32PKG_HOSTPATH=/opt/dsh/b32-pkg \
-DSH_GITEA_BASE_URL=http://git-standin.dsh23.svc.cluster.local:3300 \
+DSH_GITEA_BASE_URL=http://git-standin.dsh-agent-platform.svc.cluster.local:3300 \
 DSH_ENGINE_RESOLVER=static \
   bash deploy/k8s/dsh23/render-hostpaths.sh --out /tmp/engine-bridge.yaml --platform-core-out /tmp/01-config.yaml
 ```
@@ -74,7 +75,7 @@ DSH_ENGINE_RESOLVER=static \
 | 取值 | 行为 | 适用 | 必需条件 |
 |---|---|---|---|
 | `scheduler` | `POST {SCHEDULERURL}/v1/allocate` 取 `engineUrl`，`close` 时 `POST /v1/release`，请求头 `X-Scheduler-Token` | 多 Pod 暖池 / 会话-Pod 形态；老环境默认 | ① `DSH__ENGINE__SCHEDULERURL` 可达；② `platform-core-secret` 里有 `engine-scheduler-token` |
-| `static` | 直接用 `DSH__ENGINE__BASEURL`，不访问调度器；`release` / `markBusy` 为空操作 | 单实例桥（`dsh23` 只有 1 个 engine-bridge）、无调度器的新机、ARM64 单机联调 | `DSH__ENGINE__BASEURL` 必须指向**有 Service 的**桥地址（如 `http://engine-bridge.dsh23.svc.cluster.local:8100`） |
+| `static` | 直接用 `DSH__ENGINE__BASEURL`，不访问调度器；`release` / `markBusy` 为空操作 | 单实例桥（`dsh23` 只有 1 个 engine-bridge）、无调度器的新机、ARM64 单机联调 | `DSH__ENGINE__BASEURL` 必须指向**有 Service 的**桥地址（如 `http://engine-bridge.dsh-agent-platform.svc.cluster.local:8100`） |
 
 **选型口诀**：集群里有没有 `scheduler`（`deploy/scheduler/`，Service `:8200`）？
 没有就 `static`，别留默认的 `scheduler` 让请求去撞一个不存在的地址。
@@ -112,8 +113,8 @@ clone 配置仓，取 profile 三件。这一步是 **fail-closed**：clone 失�
 
 ```bash
 kubectl apply -f deploy/k8s/dsh23/git-standin.yaml
-kubectl -n dsh23 rollout status deploy/git-standin --timeout=180s
-kubectl -n dsh23 get svc git-standin          # 期望 3300/TCP
+kubectl -n dsh-agent-platform rollout status deploy/git-standin --timeout=180s
+kubectl -n dsh-agent-platform get svc git-standin          # 期望 3300/TCP
 ```
 
 ### 5.2 灌入配置仓内容
@@ -123,19 +124,19 @@ kubectl -n dsh23 get svc git-standin          # 期望 3300/TCP
 ```bash
 # 从现网/既有 Gitea 镜像拉一份，再推进替身
 git clone --mirror http://<既有Gitea>/dsh-user-1/dsh-config.git dsh-config.git
-kubectl -n dsh23 port-forward svc/git-standin 13300:3300 &
+kubectl -n dsh-agent-platform port-forward svc/git-standin 13300:3300 &
 git -C dsh-config.git push --mirror http://<user>:<token>@127.0.0.1:13300/dsh-user-1/dsh-config.git
 ```
 
 ### 5.3 建账号与令牌（一次性）
 
 ```bash
-POD=$(kubectl -n dsh23 get pod -l app=git-standin -o jsonpath='{.items[0].metadata.name}')
+POD=$(kubectl -n dsh-agent-platform get pod -l app=git-standin -o jsonpath='{.items[0].metadata.name}')
 # 官方镜像里 gitea 必须以 git(1000) 身份跑 CLI（与 deploy/gitea/README.md §5 同口径）
-kubectl -n dsh23 exec "$POD" -- su-exec git gitea admin user create \
+kubectl -n dsh-agent-platform exec "$POD" -- su-exec git gitea admin user create \
   --username dsh-user-1 --password '<随机强口令>' --email dsh-user-1@example.invalid \
   --admin --must-change-password=false
-kubectl -n dsh23 exec "$POD" -- su-exec git gitea admin user generate-access-token \
+kubectl -n dsh-agent-platform exec "$POD" -- su-exec git gitea admin user generate-access-token \
   --username dsh-user-1 --token-name dsh-bridge --scopes write:repository
 ```
 
@@ -145,22 +146,22 @@ kubectl -n dsh23 exec "$POD" -- su-exec git gitea admin user generate-access-tok
 令牌写进 engine-bridge 引用的 Secret（键名固定 `DSH_GITEA_TOKEN`）：
 
 ```bash
-kubectl -n dsh23 create secret generic gitea-config \
+kubectl -n dsh-agent-platform create secret generic gitea-config \
   --from-literal=DSH_GITEA_TOKEN='<上一步输出>' --dry-run=client -o yaml | kubectl apply -f -
 ```
 
 ### 5.4 把 engine-bridge 指向替身并验证
 
 ```bash
-DSH_GITEA_BASE_URL=http://git-standin.dsh23.svc.cluster.local:3300 \
+DSH_GITEA_BASE_URL=http://git-standin.dsh-agent-platform.svc.cluster.local:3300 \
   bash deploy/k8s/dsh23/render-hostpaths.sh --out /tmp/engine-bridge.yaml
 kubectl apply -f /tmp/engine-bridge.yaml
-kubectl -n dsh23 rollout restart deploy/engine-bridge
-kubectl -n dsh23 rollout status deploy/engine-bridge --timeout=180s
+kubectl -n dsh-agent-platform rollout restart deploy/engine-bridge
+kubectl -n dsh-agent-platform rollout status deploy/engine-bridge --timeout=180s
 
 # clone 判据（在桥容器里跑，证明「Pod 内 + 集群 DNS + 凭据」三件事同时成立）
-kubectl -n dsh23 exec deploy/engine-bridge -c engine-bridge -- \
-  git ls-remote http://dsh-user-1:$DSH_GITEA_TOKEN@git-standin.dsh23.svc.cluster.local:3300/dsh-user-1/dsh-config.git
+kubectl -n dsh-agent-platform exec deploy/engine-bridge -c engine-bridge -- \
+  git ls-remote http://dsh-user-1:$DSH_GITEA_TOKEN@git-standin.dsh-agent-platform.svc.cluster.local:3300/dsh-user-1/dsh-config.git
 ```
 
 `git ls-remote` 有输出（列出 refs）即 clone 通；再发一轮 turn，应无
@@ -172,7 +173,7 @@ kubectl -n dsh23 exec deploy/engine-bridge -c engine-bridge -- \
 
 | 改哪里 | 从 | 到 |
 |---|---|---|
-| `DSH_GITEA_BASE_URL`（渲染变量） | `http://git-standin.dsh23.svc.cluster.local:3300` | 真实 Gitea 地址（集群内 DNS 或 `http://<主机>:<端口>`） |
+| `DSH_GITEA_BASE_URL`（渲染变量） | `http://git-standin.dsh-agent-platform.svc.cluster.local:3300` | 真实 Gitea 地址（集群内 DNS 或 `http://<主机>:<端口>`） |
 | `DSH_GITEA_REPO`（清单 env） | `dsh-user-1/dsh-config` | 真实仓的 `owner/repo` 全名 |
 | Secret `gitea-config` / `DSH_GITEA_TOKEN` | 替身令牌 | 真实 Gitea 的访问令牌（该仓读权限足够） |
 

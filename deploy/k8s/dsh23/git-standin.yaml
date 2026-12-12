@@ -26,13 +26,13 @@
 #   生产必须接真实 Gitea（外部托管或按 deploy/gitea/ 的正式形态），本文件只服务于测试验收。
 #
 # 落地顺序：先本文件（Deployment + Service），再改 engine-bridge 的 DSH_GITEA_BASE_URL
-#   指向 http://git-standin.dsh23.svc.cluster.local:3300，最后重建 engine-bridge Pod。
+#   指向 http://git-standin.dsh-agent-platform.svc.cluster.local:3300，最后重建 engine-bridge Pod。
 # 注意：本文件不含任何 hostPath / PVC，符合「不新增 PVC/PV」红线。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: git-standin
-  namespace: dsh23
+  namespace: dsh-agent-platform
   labels:
     app: git-standin
   annotations:
@@ -75,9 +75,9 @@ spec:
               value: "true"
             # 对外地址：与 Service 名/端口逐字对应，否则 webhook/克隆 URL 会写错主机名
             - name: GITEA__server__ROOT_URL
-              value: http://git-standin.dsh23.svc.cluster.local:3300/
+              value: http://git-standin.dsh-agent-platform.svc.cluster.local:3300/
             - name: GITEA__server__DOMAIN
-              value: git-standin.dsh23.svc.cluster.local
+              value: git-standin.dsh-agent-platform.svc.cluster.local
             - name: GITEA__server__HTTP_PORT
               value: "3000"
             # 只做 smart-HTTP：关掉 ssh 与 LFS，替身不承载这两条链路
@@ -133,7 +133,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: git-standin
-  namespace: dsh23
+  namespace: dsh-agent-platform
   labels:
     app: git-standin
   annotations:

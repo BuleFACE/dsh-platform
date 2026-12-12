@@ -1,0 +1,47 @@
+# B34-I08 · agentd 命令消费者（90 机 dsh-agent-platform 专用）
+#
+# 与仓内 deploy/k8s/dsh23/agentd.yaml 的差异（已在 B34-I08 回执登记）：
+#   1. 镜像：测试占位 `agentd-test:b30-<sha7>` → 正式 `agentd:v59`（ACR，双臂已验 rc=0）
+#   2. 组织 ID：`org-dsh-test`（仓内测试值）→ `org-a`（90 机 platform-core 实际值）
+#   3. 内部令牌：`dsh-tokens/INTERNAL_TOKEN`（90 机无此 secret）
+#      → `dsh-platform-env/DSH_INTERNAL_TOKEN`（90 机实际持有）
+#   4. 并发：16 → 4（与 90 机 AGENTD_MAX_INFLIGHT 口径一致，单组织测试）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentd
+  namespace: dsh-agent-platform
+  labels:
+    app: agentd
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agentd
+  template:
+    metadata:
+      labels:
+        app: agentd
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: agentd
+          image: crpi-93ikroyfx4jxaoyi.cn-beijing.personal.cr.aliyuncs.com/dsh-agent/agentd:v59
+          imagePullPolicy: IfNotPresent
+          env:
+            - { name: NATS_URL, value: "nats://nats:4222" }
+            - { name: AGENTD_MAX_INFLIGHT, value: "4" }
+            - { name: AGENTD_MAX_INFLIGHT_PER_ORG, value: "4" }
+            - { name: AGENTD_DEFAULT_ORG_ID, value: "org-a" }
+            - { name: AGENTD_STREAM, value: "DSH_COMMANDS" }
+            - { name: AGENTD_DURABLE, value: "agentd-worker" }
+            - { name: AGENTD_STATE_KV, value: "dsh_command_state" }
+            - { name: AGENTD_SESSION_HEADERS_KV, value: "dsh_session_headers" }
+            - { name: AGENTD_ENGINE_BASEURL, value: "http://engine-bridge:8100" }
+            - name: AGENTD_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: dsh-platform-env
+                  key: DSH_INTERNAL_TOKEN
+            - { name: AGENTD_ENGINE_TIMEOUT_MS, value: "120000" }
+          resources: {}
