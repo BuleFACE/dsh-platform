@@ -19,7 +19,14 @@ export async function resolveParams(
   const layers = contextLayers(context);
 
   for (const layer of layers) {
-    const rows = await provider.list({ resourceType: 'param', scope: layer.scope, scopeId: layer.scopeId });
+    // 租户维度（B35-I13）口径同 merge.ts：有请求组织就透传，没有则回落到 provider 实例绑定的
+    // 部署级组织；不传显式 null（那会把读链路限定到未绑定组织的存量行）。
+    const rows = await provider.list({
+      resourceType: 'param',
+      scope: layer.scope,
+      scopeId: layer.scopeId,
+      ...(layer.orgId === null ? {} : { orgId: layer.orgId }),
+    });
     for (const row of rows) {
       if (resolved.has(row.key)) continue; // 高优先层已占坑，低层不覆盖
       resolved.set(row.key, {
