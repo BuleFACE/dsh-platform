@@ -14,4 +14,4 @@ data:
 kind: ConfigMap
 metadata:
   name: dsh-headless-profile
-  namespace: dsh23
+  namespace: dsh-agent-platform

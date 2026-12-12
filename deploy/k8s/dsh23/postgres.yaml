@@ -13,7 +13,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: postgres
-  namespace: dsh23
+  namespace: dsh-agent-platform
   labels:
     dsh/app: postgres
 spec:
@@ -26,12 +26,12 @@ spec:
       targetPort: 5432
       protocol: TCP
 ---
-# StatefulSet 的归属服务（headless）：pod 网络标识 postgres-0.postgres-headless.dsh23.svc.cluster.local
+# StatefulSet 的归属服务（headless）：pod 网络标识 postgres-0.postgres-headless.dsh-agent-platform.svc.cluster.local
 apiVersion: v1
 kind: Service
 metadata:
   name: postgres-headless
-  namespace: dsh23
+  namespace: dsh-agent-platform
   labels:
     dsh/app: postgres
 spec:
@@ -48,7 +48,7 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: postgres
-  namespace: dsh23
+  namespace: dsh-agent-platform
   labels:
     dsh/app: postgres
 spec:

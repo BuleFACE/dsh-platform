@@ -10,18 +10,18 @@
 # 背景（B33-W0-C / D2）：deploy/platform-core/01-config.yaml 的 DSH__ENGINE__RESOLVER 写死
 #   scheduler，没部署调度器的新机只能部署时手改，别人复现不了。
 #
-# 做法：清单里只留占位，由本脚本渲染。**不设任何环境变量时输出与改前逐字一致**（默认值见下），
-#   所以「默认保持现网值」和「可被 env / overlay 覆盖」两件事同时成立。
-#   三类占位同一套设计：占位名 = __DSH_<名>__，env 名 = DSH_<名>，默认值 = 改前字面值。
+# 做法：清单里只留占位，由本脚本渲染。默认值见下方（B34-I01 起为 dsh-agent-platform / 90 机口径），
+#   全部可用 env 覆盖（同名变量），所以「开箱可跑」和「可被 env / overlay 覆盖」两件事同时成立。
+#   三类占位同一套设计：占位名 = __DSH_<名>__，env 名 = DSH_<名>，默认值 = 本脚本下方 DEFAULT 段。
 #
 # 用法（测试机或发布机）：
 #   bash deploy/k8s/dsh23/render-hostpaths.sh --out /tmp/engine-bridge.yaml
 #   bash deploy/k8s/dsh23/render-hostpaths.sh --out /tmp/engine-bridge.yaml \
 #        --platform-core-out /tmp/01-config.yaml                     # 两份一起渲
-#   DSH_RUNTIME_HOSTPATH=/opt/dsh/runtime \
-#   DSH_SHIM_HOSTPATH=/opt/dsh/shim \
-#   DSH_B32PKG_HOSTPATH=/opt/dsh/b32-pkg \
-#   DSH_GITEA_BASE_URL=http://git-standin.dsh23.svc.cluster.local:3300 \
+#   DSH_RUNTIME_HOSTPATH=/opt/dsh-agent/runtime/dsh \
+#   DSH_SHIM_HOSTPATH=/opt/dsh-agent/shim \
+#   DSH_B32PKG_HOSTPATH=/opt/dsh-agent/b32-pkg \
+#   DSH_GITEA_BASE_URL=http://git-standin.dsh-agent-platform.svc.cluster.local:3300 \
 #     bash deploy/k8s/dsh23/render-hostpaths.sh --out /tmp/engine-bridge.yaml
 #   DSH_ENGINE_RESOLVER=static \
 #     bash deploy/k8s/dsh23/render-hostpaths.sh --platform-core-out /tmp/01-config.yaml
@@ -46,13 +46,16 @@ OUT=""
 PC_OUT=""
 CHECK_PATHS=0
 
-# ===== 现网默认值（= 改前清单里的字面值，勿随意改）=====
-# 三个 hostPath 取自 B32 现网 x86 测试机实测路径；gitea 地址取自改前清单的写死值；
-# resolver 取自改前清单的 scheduler（有调度器的老环境行为不变）。
-: "${DSH_RUNTIME_HOSTPATH:=/home/raticat/b31-runtime/runtime/dsh}"
-: "${DSH_SHIM_HOSTPATH:=/home/raticat/dsh23-src/deploy/docker}"
-: "${DSH_B32PKG_HOSTPATH:=/home/raticat/b32-pkg}"
-: "${DSH_GITEA_BASE_URL:=http://192.168.66.10:3300}"
+# ===== 默认值（B34-I01：90 机 / dsh-agent-platform 口径）=====
+# 改前默认值是已退役 x86 测试机（raticat@192.168.66.10）的个人家目录与地址，换机无法复现，
+# 故一并归位：hostPath 统一到目标机的 /opt/dsh-agent/<件>（与机器/用户无关，90 机按此落盘），
+# gitea 默认走集群内 DNS 的替身（先 apply git-standin.yaml 即可跑通链路，生产按 README §5.5 换真 Gitea）。
+# resolver 保持 scheduler（有调度器的老环境行为不变；无调度器的新机置 DSH_ENGINE_RESOLVER=static）。
+# 目标机目录布局不同不必改本文件：用同名 env 覆盖即可，--check-paths 会把缺失目录报成 MISS。
+: "${DSH_RUNTIME_HOSTPATH:=/opt/dsh-agent/runtime/dsh}"
+: "${DSH_SHIM_HOSTPATH:=/opt/dsh-agent/shim}"
+: "${DSH_B32PKG_HOSTPATH:=/opt/dsh-agent/b32-pkg}"
+: "${DSH_GITEA_BASE_URL:=http://git-standin.dsh-agent-platform.svc.cluster.local:3300}"
 : "${DSH_ENGINE_RESOLVER:=scheduler}"
 
 usage() { sed -n '1,37p' "${BASH_SOURCE[0]}"; }

@@ -12,7 +12,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: agentd
-  namespace: dsh23
+  namespace: dsh-agent-platform
   labels:
     app: agentd
 spec:
