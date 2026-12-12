@@ -14,8 +14,12 @@ import {
   actToSubjectType,
   matchMountRoute,
   toControllerScopes,
+  MEMBERS_PATH_PREFIX,
   MOUNT_PATHS,
 } from './route-table.js';
+import { AuditService } from '../audit/audit.service.js';
+import type { PlatformConfig } from '../config/config.loader.js';
+import { OrgMembersService } from '../org/members.service.js';
 import { authorizePlatformRequest, currentSubject, runWithSubject, alsSubjectAuth } from './platform-subject.js';
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
@@ -43,12 +47,22 @@ const ORG_ROW = {
   updated_at: '2026-12-04T00:00:00.000Z',
 };
 
+/** 成员行（`org_membership` 的 RETURNING 列序，见 members.service COLUMNS）。 */
+const ORG_MEMBER_ROW = {
+  org_id: 'org-a',
+  user_id: 'u-1',
+  role: 'owner',
+  created_at: '2026-12-04T00:00:00.000Z',
+};
+
 /** 假池：只认少量 SQL 关键字，够把四个面的 happy path 打通。 */
 function fakePool(): { query: (text: string) => Promise<{ rows: Record<string, unknown>[] }>; end: () => Promise<void> } {
   return {
     async query(text: string) {
       const sql = text.toLowerCase();
       if (sql.includes('from org_config') && sql.includes('org_id = $1')) return { rows: [ORG_ROW] };
+      // B35-I14：成员邀请的 INSERT 要回一行（否则 service.insert 拿不到行 → 抛 MEMBER_EXISTS 409）
+      if (sql.includes('insert into org_membership')) return { rows: [ORG_MEMBER_ROW] };
       return { rows: [] };
     },
     async end() {
@@ -359,5 +373,132 @@ describe('createMountRuntime · 激活（假池 + 真令牌）', () => {
     // 门户适配器未配置（本夹具没给 DSH__AUTH__PORTALJWTSECRET）→ I18 的休眠端点直接 403 FORBIDDEN
     expect([400, 401, 403]).toContain(exchange?.status);
     expect(JSON.parse(exchange?.body ?? '{}').error).toBeDefined();
+  });
+});
+
+/* ───────────────────────────── B35-I14 · members 面 ───────────────────────────── */
+
+/** 与激活态里的 `call` 同款（本 describe 独立，不依赖别的 describe 的局部夹具）。 */
+async function callMount(
+  run: ReturnType<typeof createMountRuntime>,
+  method: string,
+  url: string,
+  extra: { token?: string; body?: string } = {},
+): Promise<{ status: number; json: { orgId?: string; members?: unknown[]; error?: { code?: string; details?: Record<string, unknown> } } }> {
+  const result = await run.handle({
+    method,
+    url,
+    headers: extra.token === undefined ? {} : bearer(extra.token),
+    ...(extra.body === undefined ? {} : { body: extra.body }),
+  });
+  if (result === null) throw new Error(`${method} ${url} 不该落到 null`);
+  return { status: result.status, json: JSON.parse(result.body) as { orgId?: string; members?: unknown[]; error?: { code?: string } } };
+}
+
+describe('createMountRuntime · members 面（B35-I14）', () => {
+  /** 真 AuditService（`pool=null` → 内存缓冲）+ 真池桩：装配、端点、审计三层都是真的。 */
+  function membersFixture() {
+    const { privateKeyPem } = keyPair();
+    const realAudit = new AuditService(null, {
+      audit: { memory: { enabled: true, capacity: 100 } },
+    } as unknown as PlatformConfig);
+    const run = createMountRuntime(mountEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: () => fakePool() as never,
+      // 与生产装配同一写法：端口是函数，绑定真实例的 record
+      audit: (input) => realAudit.record(input),
+    });
+    const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
+    return { run, service, realAudit };
+  }
+
+  it('判据 1/2：集合与单成员路径都归 members（不是 orgs），scope 取读级别', () => {
+    expect(matchMountRoute('POST', '/v1/orgs/org-a/members')?.route).toBe('members');
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/members')?.route).toBe('members');
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/members/u-1')?.route).toBe('members');
+    expect(matchMountRoute('PATCH', '/v1/orgs/org-a/members/u-1')?.route).toBe('members');
+    expect(matchMountRoute('DELETE', '/v1/orgs/org-a/members/u-1')?.route).toBe('members');
+    // 近似段不被 members 抢走（matchMembersPath 按整段判定），仍归 orgs
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/membersX')?.route).toBe('orgs');
+    // 写权限由控制器判：route 层只到 org:read，GET 不会 403
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/members')?.requiredScope).toBe('org:read');
+    expect(matchMountRoute('POST', '/v1/orgs/org-a/members')?.requiredScope).toBe('org:read');
+    expect(matchMountRoute('GET', '/v1/orgs/org-a/members')?.selfAuth).toBe(false);
+  });
+
+  it('status().routes 带上成员面（读的是 MOUNT_PATHS，没有硬编码字符串）', () => {
+    const { run } = membersFixture();
+    expect(run.status().routes).toContain(MEMBERS_PATH_PREFIX);
+    expect(run.status().routes).toEqual([...MOUNT_PATHS]);
+  });
+
+  it('判据 3/8：service 是真实 OrgMembersService；only-org:read 的 subject 能 GET', async () => {
+    const { run, service } = membersFixture();
+    expect(run.orgMembersService).toBeInstanceOf(OrgMembersService);
+
+    const token = service.issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['org:read'] }).token;
+    const res = await callMount(run, 'GET', '/v1/orgs/org-a/members', { token });
+    expect(res.status).toBe(200);
+    expect(res.json.orgId).toBe('org-a');
+    expect(res.json.members).toEqual([]);
+  });
+
+  it('判据 4/6：POST 邀请经 handle() 可达，且事件真落进注入的真实 AuditService（顶层 orgId）', async () => {
+    const { run, service, realAudit } = membersFixture();
+    const token = service.issue({
+      subject: 'u-admin',
+      orgId: 'org-a',
+      actorType: 'user',
+      scope: ['org:read', 'org:write'],
+    }).token;
+
+    const res = await callMount(run, 'POST', '/v1/orgs/org-a/members', {
+      token,
+      body: JSON.stringify({ uid: 'u-1', role: 'owner' }),
+    });
+    expect(res.status).toBe(201);
+
+    // 行为证据：audit 是 `(input) => auditService.record(input)` 适配函数，事件真写进真实例的缓冲。
+    // 传实例（而非适配函数）时 `this.audit(event)` 会抛 TypeError 被静默吞掉 → 这里会是 0 条。
+    const page = await realAudit.query({});
+    expect(page.total).toBe(1);
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0]?.action).toBe('org.member.invite');
+    expect(page.items[0]?.orgId).toBe('org-a');
+  });
+
+  it('写操作仍要 org:write：只有 org:read 的令牌 POST → 403 TOKEN_SCOPE_MISMATCH（route 层不误伤 GET）', async () => {
+    const { run, service, realAudit } = membersFixture();
+    const token = service.issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['org:read'] }).token;
+    const res = await callMount(run, 'POST', '/v1/orgs/org-a/members', {
+      token,
+      body: JSON.stringify({ uid: 'u-1', role: 'owner' }),
+    });
+    expect(res.status).toBe(403);
+    expect(res.json.error?.code).toBe('TOKEN_SCOPE_MISMATCH');
+    // 没写成就没有审计
+    expect((await realAudit.query({})).total).toBe(0);
+  });
+
+  it('判据 7：休眠态成员面 fail-closed 403（不是 404），且不建池', async () => {
+    let created = 0;
+    const run = createMountRuntime(
+      {},
+      {
+        now: () => NOW,
+        createPool: () => {
+          created += 1;
+          return fakePool() as never;
+        },
+      },
+    );
+    expect(created).toBe(0);
+    expect(run.orgMembersService).toBeUndefined();
+    const result = await run.handle({ method: 'POST', url: '/v1/orgs/org-a/members', headers: {}, body: '{}' });
+    // 403 FORBIDDEN 而不是 404：挂载点不靠"存不存在"判断（全休眠时平台令牌验签先拦，属同一条 fail-closed 口径）
+    expect(result?.status).toBe(403);
+    const body = JSON.parse(result?.body ?? '{}') as { error?: { code?: string; details?: { endpoint?: string } } };
+    expect(body.error?.code).toBe('FORBIDDEN');
+    expect(typeof body.error?.details?.endpoint).toBe('string');
   });
 });

@@ -16,20 +16,32 @@ export type ResourceType = (typeof RESOURCE_TYPES)[number];
 /** 合并与参数解析的优先级顺序：高 → 低 */
 export const SCOPE_PRIORITY: readonly Scope[] = ['user', 'assistant', 'project', 'platform'];
 
-/** 请求上下文：一次检索能看到哪些作用域的 actor */
+/** 请求上下文：一次检索能看到哪些作用域的 actor（orgId 为租户维度，叠加在四个作用域之上） */
 export interface ScopeContext {
   userId?: string;
   assistantId?: string;
   projectId?: string;
+  /**
+   * 组织（租户）维度（B35-I10）。四库全部读写按 orgId 隔离，它是作用域之上再加的一层谓词：
+   * 同一个 user / assistant / project 层在不同组织里是两份互不可见的数据。
+   *
+   * 缺省/空串 → 未绑定组织，按 NULL 落库、也按 NULL 查询（见 `normalizeOrgId`）。
+   * 为什么不做「缺失即抛错」的 fail-closed：ScopeContext 的构造点分布在 gateway / mnemon /
+   * admin 等模块（本批白名单外），强制必填会在编译期打断它们；而 NULL 在 SQL 三值逻辑下
+   * 对 `org_id IS NOT DISTINCT FROM $1` 不命中任何真实组织，隔离性不减（详见 pg-provider.ts 头注释）。
+   */
+  orgId?: string | null;
 }
 
-/** 资源定位三元组 + 业务 key */
+/** 资源定位三元组 + 业务 key（orgId 为租户定位的前缀维度） */
 export interface ResourceIdentity {
   resourceType: ResourceType;
   scope: Scope;
   /** platform 作用域必须为 null；其余作用域必须为非空字符串 */
   scopeId: string | null;
   key: string;
+  /** 租户维度：缺省 = 未绑定组织（NULL）；非空串即组织 ID */
+  orgId?: string | null;
 }
 
 export interface FourLibResource extends ResourceIdentity {
@@ -48,6 +60,8 @@ export interface ResourceInput {
   value: string;
   label?: string;
   payload?: Record<string, unknown>;
+  /** 写入落库的租户维度：缺省 = 未绑定组织（NULL），provider 侧按绑定组织兜底 */
+  orgId?: string | null;
 }
 
 export type ConflictStatus = 'unique' | 'conflict';
@@ -135,4 +149,17 @@ export function normalizeScopeId(scope: Scope, scopeId: string | null | undefine
   if (scope === 'platform') return null;
   if (scopeId === null || scopeId === undefined) return null;
   return scopeId.trim();
+}
+
+/**
+ * 规范化 orgId（B35-I10）：缺省 / 纯空白 → null（未绑定组织）；其余去空白。
+ *
+ * 空串必须折叠成 null：`org_id` 列在唯一索引里以 `COALESCE(org_id, '')` 归一
+ * （见 migrations/004），若允许 '' 与 NULL 并存，两者会落进同一个唯一键槽位，
+ * 出现「明明不同组织却互撞 23505」的假冲突。折叠比在 SQL 里加 CHECK 更早、更难绕过。
+ */
+export function normalizeOrgId(orgId: string | null | undefined): string | null {
+  if (orgId === null || orgId === undefined) return null;
+  const trimmed = orgId.trim();
+  return trimmed === '' ? null : trimmed;
 }

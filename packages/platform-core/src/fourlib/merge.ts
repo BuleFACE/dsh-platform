@@ -28,7 +28,16 @@ export async function mergeResources(
   const byKey = new Map<string, MergedLayerEntry[]>();
 
   for (const layer of layers) {
-    const rows = await provider.list({ resourceType, scope: layer.scope, scopeId: layer.scopeId });
+    const rows = await provider.list({
+      resourceType,
+      scope: layer.scope,
+      scopeId: layer.scopeId,
+      // 租户维度（B35-I13）：请求上下文带了组织就显式透传，让读谓词用请求所属组织而不是实例绑定值。
+      // 上下文没有组织时**不传**（undefined）交给 provider 实例绑定的部署级组织兜底；
+      // 刻意不传显式 null —— 显式 null 是「只看未绑定组织存量行」的管理口径（见 provider.resolveOrgId），
+      // 请求级读链路用它会把线上读全打成空集。
+      ...(layer.orgId === null ? {} : { orgId: layer.orgId }),
+    });
     const seenInLayer = new Set<string>();
     for (const row of rows) {
       // 同层去重：同 key 只取第一条

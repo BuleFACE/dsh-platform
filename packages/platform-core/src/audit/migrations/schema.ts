@@ -1,6 +1,11 @@
 /**
- * audit_events 建表 DDL（与同目录 001_audit_events.sql 保持一致）。
+ * audit_events 建表 DDL（与同目录 001_audit_events.sql + 002_audit_org_id.up.sql 保持一致）。
  * 脚本内嵌一份字符串，避免编译产物丢失 .sql 资源文件；两份内容必须同步修改。
+ *
+ * 增量同步（B35-I05）：002_audit_org_id.up.sql 的 `org_id TEXT` 与其索引已并入本文件。
+ * **这份 DDL 就是运行时建表口径**——`audit/migrate.ts` 只执行本常量、不读 .sql，
+ * 漏同步等于新部署建出的表根本没有 org_id 列（写入侧只能留空）。002 之后再增列，
+ * 必须在本文件同步一次，保持 001 + 002 两条来源逐字对齐。
  *
  * 生产口径：按 ts 月分区；default 分区兜底历史/异常时间戳。已有非分区表升级需维护窗口，
  * 见 `docs/audit-pg-production.md`（不在启动路径自动重建，避免锁表）。
@@ -19,6 +24,9 @@ CREATE TABLE IF NOT EXISTS audit_events (
   status        TEXT NOT NULL,
   latency_ms    INTEGER,
   payload       JSONB,
+  -- B35-I05：组织维度（002_audit_org_id.up.sql 同步）。可空；历史行留 NULL 不回填；
+  -- 不建外键到 org_node——历史数据可能无对应组织，建外键会在存量行上校验失败。
+  org_id        TEXT,
   PRIMARY KEY (id, ts)
 ) PARTITION BY RANGE (ts);
 
@@ -27,6 +35,7 @@ CREATE TABLE IF NOT EXISTS audit_events_default PARTITION OF audit_events DEFAUL
 CREATE INDEX IF NOT EXISTS idx_audit_events_ts     ON audit_events (ts);
 CREATE INDEX IF NOT EXISTS idx_audit_events_actor  ON audit_events (actor);
 CREATE INDEX IF NOT EXISTS idx_audit_events_action ON audit_events (action);
+CREATE INDEX IF NOT EXISTS idx_audit_events_org_id ON audit_events (org_id);
 `;
 
 /** 生成某月分区名与边界；month 为 0-based（与 Date.UTC 一致）。 */

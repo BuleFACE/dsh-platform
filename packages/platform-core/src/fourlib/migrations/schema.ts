@@ -67,3 +67,91 @@ DROP INDEX IF EXISTS idx_fourlib_project_owner;
 DROP TABLE IF EXISTS fourlib_project_ownership;
 DROP TABLE IF EXISTS fourlib_assistant_ownership;
 `;
+
+/**
+ * 四库三表补 org_id（B35-I08 / R1-01），与同目录 003_fourlib_org_id.up.sql 保持一致。
+ * 回滚 DDL 对应 003_fourlib_org_id.down.sql。两份内容必须同步修改
+ * （`fourlib.org-id.test.ts` 设防漂移闸门，去注释/空白后逐字比对）。
+ *
+ * 调用方（两处，缺一即新库/旧库有一侧拿不到列）：
+ * - `fourlib/migrate.ts`：`pool.query(FOURLIB_ORG_ID_DDL)`，与 001/002 的建表 DDL 同批执行；
+ * - `003_fourlib_org_id.up.sql`：psql 手跑同一份语句，供只认 .sql 的部署流程使用。
+ *
+ * 只加列加索引，不重写 001/002 的 DDL：既有迁移不改，新增迁移单列一份常量
+ * （因此 001/002 的 CREATE TABLE 里没有 org_id，新库靠本常量在 migrate 时补齐）。
+ * 不用「把 org_id 塞进 001/002 的 DDL」的写法：`fourlib.validation.test.ts` 按去注释/空白后
+ * 逐字比对 FOURLIB_RESOURCES_DDL 与 001 .sql，而 001 是冻结的既有迁移，动它会直接打破那道闸门。
+ *
+ * org_id 可空、无 DEFAULT、不回填——历史归属未知时留空，NULL 在三值逻辑下不命中
+ * `WHERE org_id = $1`，旧行对任何组织都不可见（fail-closed）。
+ */
+export const FOURLIB_ORG_ID_DDL = `
+ALTER TABLE fourlib_resources ADD COLUMN IF NOT EXISTS org_id TEXT;
+ALTER TABLE fourlib_assistant_ownership ADD COLUMN IF NOT EXISTS org_id TEXT;
+ALTER TABLE fourlib_project_ownership ADD COLUMN IF NOT EXISTS org_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_fourlib_resources_org ON fourlib_resources (org_id, resource_type, scope, scope_id);
+CREATE INDEX IF NOT EXISTS idx_fourlib_assistant_org ON fourlib_assistant_ownership (org_id);
+CREATE INDEX IF NOT EXISTS idx_fourlib_project_org ON fourlib_project_ownership (org_id);
+`;
+
+export const FOURLIB_ORG_ID_DDL_DOWN = `
+DROP INDEX IF EXISTS idx_fourlib_resources_org;
+DROP INDEX IF EXISTS idx_fourlib_assistant_org;
+DROP INDEX IF EXISTS idx_fourlib_project_org;
+
+ALTER TABLE fourlib_resources DROP COLUMN IF EXISTS org_id;
+ALTER TABLE fourlib_assistant_ownership DROP COLUMN IF EXISTS org_id;
+ALTER TABLE fourlib_project_ownership DROP COLUMN IF EXISTS org_id;
+`;
+
+/**
+ * 四库唯一键补 org_id（B35-I10），与同目录 004_fourlib_org_unique.up.sql 保持一致。
+ * 回滚 DDL 对应 004_fourlib_org_unique.down.sql。两份内容必须同步修改
+ * （`fourlib.tenant.test.ts` 设防漂移闸门，去注释/空白后逐字比对）。
+ *
+ * 为什么要单独一份：001 的 `uq_fourlib_resource` / `uq_fourlib_resource_platform` 不含 org_id，
+ * 读写路径一带租户谓词，跨租户写同 key 就会 UPDATE 命中 0 行后 INSERT 撞旧唯一键（23505），
+ * 结果是 A 组织写过的 key，B 组织永远写不进去。唯一键必须先把 org_id 算进去，
+ * 否则 I10 的谓词改动在生产上直接变成写入故障。
+ *
+ * 也不许把 org_id 塞进 FOURLIB_RESOURCES_DDL：那一份被 `fourlib.validation.test.ts` 与冻结的
+ * 001 .sql 逐字比对，改动即打破闸门（同 I08 对 003 的处理口径：既有迁移不改，新增迁移单列常量）。
+ *
+ * 调用方（两处，缺一即新库/旧库有一侧没有租户维度唯一键）：
+ * - `fourlib/migrate.ts`：`pool.query(FOURLIB_ORG_UNIQUE_DDL)`，顺序在 001/002/003 之后；
+ * - `004_fourlib_org_unique.up.sql`：psql 手跑同一份语句。
+ */
+export const FOURLIB_ORG_UNIQUE_DDL = `
+ALTER TABLE fourlib_resources DROP CONSTRAINT IF EXISTS uq_fourlib_resource;
+DROP INDEX IF EXISTS uq_fourlib_resource_platform;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_org
+  ON fourlib_resources (
+    COALESCE(org_id, ''),
+    resource_type,
+    scope,
+    COALESCE(scope_id, ''),
+    key
+  );
+`;
+
+export const FOURLIB_ORG_UNIQUE_DDL_DOWN = `
+DROP INDEX IF EXISTS uq_fourlib_resource_org;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'uq_fourlib_resource'
+      AND conrelid = to_regclass('fourlib_resources')
+  ) THEN
+    ALTER TABLE fourlib_resources
+      ADD CONSTRAINT uq_fourlib_resource UNIQUE (resource_type, scope, scope_id, key);
+  END IF;
+END $$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_fourlib_resource_platform
+  ON fourlib_resources (resource_type, scope, key)
+  WHERE scope_id IS NULL;
+`;

@@ -2,9 +2,11 @@ import { createPrivateKey, sign } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { isUlid } from '@dsh/shared';
 import {
+  ACT_SUB_CLAIM,
   CLOCK_SKEW_SECONDS,
   MAX_CLAIM_ITEM_LENGTH,
   MAX_CLAIM_LIST_ITEMS,
+  MAX_DELEGATED_SUBJECT_LENGTH,
   TOKEN_ENV_KEYS,
   TOKEN_SERVICE,
   TOKEN_TTL_SECONDS,
@@ -270,6 +272,171 @@ describe('可选 claim：scope / roles（契约 v1.1.0 §2.2）', () => {
       () => service.issue({ ...base, scope: ['x'.repeat(MAX_CLAIM_ITEM_LENGTH + 1)] }),
       'bad-claims',
     );
+  });
+});
+
+describe('OBO 委托主体 claim act.sub（B35-I04）', () => {
+  /** 用平台私钥重签任意 payload：验签侧的对手是能签名的签发方，签发侧入参校验拦不住他。 */
+  function signPayload(payload: Record<string, unknown>): string {
+    const header = Buffer.from(
+      JSON.stringify({ alg: 'ES256', typ: 'JWT', kid: 'k-2026-12' }),
+    ).toString('base64url');
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const key = createPrivateKey({ key: keys.privateKeyPem, format: 'pem' });
+    const signature = sign('sha256', Buffer.from(`${header}.${body}`), {
+      key,
+      dsaEncoding: 'ieee-p1363',
+    }).toString('base64url');
+    return `${header}.${body}.${signature}`;
+  }
+
+  const IAT = 1_800_000_000;
+  const baseClaims = {
+    iss: 'dsh',
+    sub: 'agt_01HX',
+    org: 'org-1',
+    act: 'agent',
+    epoch: 0,
+    iat: IAT,
+    exp: IAT + TOKEN_TTL_SECONDS.agent,
+    jti: 'tok_obo',
+  };
+  /** 时钟停在 IAT+100：重签的 payload 不会因时间窗先被判掉，bad-claims 才是被验到的那个错。 */
+  const clocked = () => makeService({ now: () => (IAT + 100) * 1000 });
+
+  it('签发：agent 代办时带 act.sub=被代办 uid，act 仍是 agent 字符串，验签回带 delegatedSubject', () => {
+    const service = makeService();
+    const issued = service.issue({
+      subject: 'agt_01HX',
+      orgId: 'org-1',
+      actorType: 'agent',
+      delegatedSubject: 'usr_01JUSER',
+    });
+    const payload = decodeSegment(issued.token.split('.')[1]);
+    expect(payload.act).toBe('agent'); // 主体类型不变：act 不是 {type, sub} 对象
+    expect(payload[ACT_SUB_CLAIM]).toBe('usr_01JUSER');
+    expect(payload.sub).toBe('agt_01HX'); // sub 仍是 Agent 自己
+
+    const verified = service.verify(issued.token);
+    expect(verified.actorType).toBe('agent');
+    expect(verified.subject).toBe('agt_01HX');
+    expect(verified.delegatedSubject).toBe('usr_01JUSER');
+  });
+
+  it('【前后兼容】旧令牌（无 act.sub）照常验签，载荷里没有该键，delegatedSubject 为 undefined', () => {
+    const service = makeService();
+    const legacy = service.issue({ subject: 'agt_01HX', orgId: 'org-1', actorType: 'agent' });
+    const payload = decodeSegment(legacy.token.split('.')[1]);
+    expect(ACT_SUB_CLAIM in payload).toBe(false);
+    const verified = service.verify(legacy.token);
+    expect(verified.actorType).toBe('agent');
+    expect(verified.delegatedSubject).toBeUndefined();
+    expect(verified.scope).toEqual([]);
+  });
+
+  it('【逐字一致】无委托时载荷键集合与改动前相同（不写 null、不写空串）', () => {
+    const service = makeService();
+    const payload = decodeSegment(
+      service.issue({ subject: 'agt_01HX', orgId: 'org-1', actorType: 'agent' }).token.split('.')[1],
+    );
+    expect(Object.keys(payload).sort()).toEqual([
+      'act',
+      'epoch',
+      'exp',
+      'iat',
+      'iss',
+      'jti',
+      'org',
+      'sub',
+    ]);
+  });
+
+  it('【不推导 scope】带委托人但没 scope 仍判无范围；显式 scope 原样透传、不因委托增减', () => {
+    const service = makeService();
+    const bare = service.verify(
+      service.issue({
+        subject: 'agt_1',
+        orgId: 'org-1',
+        actorType: 'agent',
+        delegatedSubject: 'usr_1',
+      }).token,
+    );
+    expect(bare.scope).toEqual([]);
+    expect(tokenHasScope(bare, 'task:rw')).toBe(false);
+
+    const scoped = service.verify(
+      service.issue({
+        subject: 'agt_1',
+        orgId: 'org-1',
+        actorType: 'agent',
+        delegatedSubject: 'usr_1',
+        scope: ['task:read'],
+      }).token,
+    );
+    expect(scoped.scope).toEqual(['task:read']);
+    expect(scoped.roles).toEqual([]);
+  });
+
+  it('签发侧拒绝：非 agent 档带委托 / 空串 / 空白 / 非 ASCII / 超长 / 非字符串', () => {
+    const service = makeService();
+    const asUser = { subject: 'u-1', orgId: 'o', actorType: 'user' as const };
+    const asService = { subject: 'svc_1', orgId: 'o', actorType: 'service' as const };
+    const asAgent = { subject: 'agt_1', orgId: 'o', actorType: 'agent' as const };
+    expectTokenError(() => service.issue({ ...asUser, delegatedSubject: 'usr_1' }), 'bad-claims');
+    expectTokenError(() => service.issue({ ...asService, delegatedSubject: 'usr_1' }), 'bad-claims');
+    expectTokenError(() => service.issue({ ...asAgent, delegatedSubject: '' }), 'bad-claims');
+    expectTokenError(() => service.issue({ ...asAgent, delegatedSubject: 'usr 1' }), 'bad-claims');
+    expectTokenError(() => service.issue({ ...asAgent, delegatedSubject: 'usr\t1' }), 'bad-claims');
+    expectTokenError(() => service.issue({ ...asAgent, delegatedSubject: '用户1' }), 'bad-claims');
+    expectTokenError(
+      () =>
+        service.issue({
+          ...asAgent,
+          delegatedSubject: 'x'.repeat(MAX_DELEGATED_SUBJECT_LENGTH + 1),
+        }),
+      'bad-claims',
+    );
+    expectTokenError(
+      () => service.issue({ ...asAgent, delegatedSubject: 42 as unknown as string }),
+      'bad-claims',
+    );
+  });
+
+  it('验签侧拒绝：重签的非法 act.sub → bad-claims；非 agent 档带 act.sub 也拒', () => {
+    const service = clocked();
+    expectTokenError(
+      () => service.verify(signPayload({ ...baseClaims, [ACT_SUB_CLAIM]: '' })),
+      'bad-claims',
+    );
+    expectTokenError(
+      () => service.verify(signPayload({ ...baseClaims, [ACT_SUB_CLAIM]: 'usr 1' })),
+      'bad-claims',
+    );
+    expectTokenError(
+      () =>
+        service.verify(
+          signPayload({ ...baseClaims, [ACT_SUB_CLAIM]: 'x'.repeat(MAX_DELEGATED_SUBJECT_LENGTH + 1) }),
+        ),
+      'bad-claims',
+    );
+    expectTokenError(
+      () => service.verify(signPayload({ ...baseClaims, [ACT_SUB_CLAIM]: 42 })),
+      'bad-claims',
+    );
+    expectTokenError(
+      () => service.verify(signPayload({ ...baseClaims, act: 'user', [ACT_SUB_CLAIM]: 'usr_1' })),
+      'bad-claims',
+    );
+    // 同一伪造路径下，无 act.sub 的旧形态仍验通——兼容不靠"只有签发侧"成立
+    expect(service.verify(signPayload(baseClaims)).delegatedSubject).toBeUndefined();
+  });
+
+  it('验签侧接受：重签的合法 act.sub 原样回带', () => {
+    const service = clocked();
+    const verified = service.verify(signPayload({ ...baseClaims, [ACT_SUB_CLAIM]: 'usr_01J9ABC' }));
+    expect(verified.delegatedSubject).toBe('usr_01J9ABC');
+    expect(verified.actorType).toBe('agent');
+    expect(verified.subject).toBe('agt_01HX');
   });
 });
 

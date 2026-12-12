@@ -261,6 +261,108 @@ describe('SessionService 四库上下文注入', () => {
   });
 });
 
+// ---- B35-I15：对话者身份注入的服务级证据（R1-F / B35-I06） ----
+//
+// I06 之前这里是 bug：`withContext` 在"未配四库 gateway"时直接 `return turn`，身份被跳过。
+// 修好后 `session.service.ts:288` 的早退分支仍调 `withSpeaker('')`。本组用例证的是**服务级**行为
+// （`context-prompt.test.ts` 只证了渲染函数本身），所以观测点是桩适配器真正收到的 `TurnRequest`。
+
+describe('SessionService 对话者身份注入（R1-F）', () => {
+  /** 用真 MXID 形状的 userId：既验"身份进 prompt"，也避免断言与显示名纠缠（显示名是待数据源项）。 */
+  const SPEAKER_MXID = '@alice:example.org';
+
+  function speakerRig(options: { gateway?: FourLibGateway } = {}) {
+    const captured: TurnRequest[] = [];
+    const records: Recorded[] = [];
+    const adapter = {
+      kind: 'stub',
+      capabilities: { multiSession: false, streaming: true, toolCalls: true, continuation: false },
+      async openSession() {
+        return makeHandle('s-speaker', SPEAKER_MXID);
+      },
+      async closeSession() {},
+      async *streamTurn(_handle: SessionHandle, turn: TurnRequest) {
+        captured.push(turn);
+        yield { type: 'stream.done', sessionId: 's-speaker', text: 'ok' };
+      },
+    } as unknown as EngineAdapter;
+    const audit = {
+      record: async (event: { status: string; action: string; payload?: Record<string, unknown> }) => {
+        records.push({ status: event.status, action: event.action, payload: event.payload });
+      },
+    } as unknown as AuditService;
+    // 第 3/4 参省略 → `config` 与 `gateway` 都是 undefined，正是"未配四库 gateway"的生产形态
+    const service =
+      options.gateway === undefined
+        ? new SessionService(adapter, audit)
+        : new SessionService(adapter, audit, undefined, options.gateway);
+    return { service, captured, records };
+  }
+
+  const systemContent = (turn: TurnRequest | undefined): string => String(turn?.messages[0]?.content ?? '');
+  /** 出现次数用"恰好 N 次"判，而不是"不存在"——后者会把正确实现判红。 */
+  const countSpeaker = (text: string): number => text.split('【对话者】').length - 1;
+
+  it('未配四库 gateway 时仍注入【对话者】：system prompt 带 MXID，且不含任何四库块', async () => {
+    const { service, captured, records } = speakerRig();
+    const handle = await service.open({ userId: SPEAKER_MXID, model: 'dsh-default' });
+    await Array.fromAsync(service.stream(handle.sessionId, { messages: [{ role: 'user', content: 'hi' }] }));
+
+    const turn = captured[0];
+    expect(turn?.messages[0]?.role).toBe('system');
+    const system = systemContent(turn);
+    // 身份在：早退分支也不许把对话者丢掉（I06 修掉的原始 bug 形态）
+    expect(system).toContain('【对话者】');
+    expect(system).toContain(`- MXID: ${SPEAKER_MXID}`);
+    // 分支证明①：真的走了 `if (!this.gateway) return withSpeaker('')`，不是"检索回来是空的"
+    expect(system).not.toContain('【平台四库上下文】');
+    // 分支证明②：没有 gateway 就没有 gateway.context 审计（有 gateway 的用例里这条必在，作对照）
+    expect(records.filter((r) => r.action === 'gateway.context')).toHaveLength(0);
+    // 身份是**插入**一条 system，不吞原有消息
+    expect(turn?.messages[1]).toMatchObject({ role: 'user', content: 'hi' });
+  });
+
+  it('配了 gateway 时对话者块只注入一次，且四库块内部不再带一份', async () => {
+    const entry: MergedEntry = {
+      key: 'kb-speaker',
+      status: 'unique',
+      layers: [],
+      active: {
+        resourceType: 'knowledge',
+        scope: 'project',
+        scopeId: 'p1',
+        key: 'kb-speaker',
+        value: '项目知识',
+        createdAt: '2026-12-12T00:00:00.000Z',
+        updatedAt: '2026-12-12T00:00:00.000Z',
+      },
+    };
+    const gateway = {
+      memory: { add: async () => undefined, recall: async () => [] },
+      knowledge: { list: async () => [entry] },
+      rule: { list: async () => [] },
+      param: { resolve: async () => new Map() },
+    } as FourLibGateway;
+    const { service, captured, records } = speakerRig({ gateway });
+
+    const handle = await service.open({ userId: SPEAKER_MXID, projectId: 'p1', model: 'dsh-default' });
+    await Array.fromAsync(service.stream(handle.sessionId, { messages: [{ role: 'user', content: 'hi' }] }));
+
+    const turn = captured[0];
+    const system = systemContent(turn);
+    // 判据 2：一次，不是两次（`withSpeaker` 只在合成点被调用一次）
+    expect(countSpeaker(system)).toBe(1);
+    // 且只出现在 messages[0]，后续消息一条都不含
+    expect(turn?.messages.slice(1).every((m) => !String(m.content).includes('【对话者】'))).toBe(true);
+    // 四库块在（否则后面的"块内 0 次"可能只是空视图的假绿），且块内不带对话者
+    const contextAt = system.indexOf('【平台四库上下文】');
+    expect(contextAt).toBeGreaterThan(-1);
+    expect(countSpeaker(system.slice(contextAt))).toBe(0);
+    // 对照：这条分支确实落了 gateway.context success 审计（与用例 1 的"没有"互为证明）
+    expect(records.find((r) => r.action === 'gateway.context')?.status).toBe('success');
+  });
+});
+
 // ---- B29-I05：open/close/turn 写绑定带主体三元组 ----
 
 interface UpsertCall {

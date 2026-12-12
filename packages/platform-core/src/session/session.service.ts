@@ -7,7 +7,7 @@ import type { PlatformConfig } from '../config/config.loader.js';
 import { FOURLIB_GATEWAY } from '../gateway/gateway.module.js';
 import { assembleContextView } from '../gateway/context-view.js';
 import { compressView } from '../gateway/compressor.js';
-import { renderContextPrompt } from '../gateway/context-prompt.js';
+import { composeSystemPrompt, renderContextPrompt, renderSpeakerPrompt, type SpeakerContext } from '../gateway/context-prompt.js';
 import type { FourLibGateway } from '../gateway/ports.js';
 import { synthesizePatch } from '../mcp/patch-synth.js';
 import { MCP_BIND_STORE } from '../mcp/mcp.module.js';
@@ -270,11 +270,22 @@ export class SessionService {
   }
 
   /**
-   * 每轮检索四库并注入 system prompt。失败不阻断对话（记录 gateway.context failure 审计），
-   * 避免远端 401/5xx 把整个会话打死；成功/降级都必须可审计。
+   * 每轮装配 system prompt：**先注入对话者身份（R1-F），再叠加四库上下文**。
+   *
+   * - 对话者身份**不依赖** gateway 开关：没配四库网关（`if (!this.gateway)`）或四库检索失败时，
+   *   仍然注入【对话者】段，只是没有四库块——身份是会话最基本信息，不能挂在可选组件后面；
+   * - 身份只进 messages 文本，不写进 turn 其它字段，也不进 env / 命令行（H1：引擎进程不得出现 uid / org_id / token）；
+   * - 四库检索失败不阻断对话（记录 gateway.context failure 审计），避免远端 401/5xx 把整个会话打死；
+   * - 两段合成为单条 system message：对话者在前，四库块顺序与 `renderContextPrompt` 一致（既有行为不变）。
    */
   private async withContext(sessionId: string, handle: SessionHandle, turn: TurnRequest): Promise<TurnRequest> {
-    if (!this.gateway) return turn;
+    const speakerPrompt = renderSpeakerPrompt(speakerOf(handle));
+    const withSpeaker = (contextPrompt: string): TurnRequest => {
+      const systemPrompt = composeSystemPrompt(speakerPrompt, contextPrompt);
+      if (systemPrompt === '') return turn;
+      return { ...turn, messages: [{ role: 'system', content: systemPrompt }, ...turn.messages] };
+    };
+    if (!this.gateway) return withSpeaker('');
     const ctx = {
       userId: handle.userId,
       ...(handle.projectId ? { projectId: handle.projectId } : {}),
@@ -299,8 +310,8 @@ export class SessionService {
           injected: prompt.length > 0,
         },
       });
-      if (!prompt) return turn;
-      return { ...turn, messages: [{ role: 'system', content: prompt }, ...turn.messages] };
+      if (!prompt) return withSpeaker('');
+      return withSpeaker(prompt);
     } catch (error) {
       await this.audit.record({
         actor: handle.userId,
@@ -312,7 +323,8 @@ export class SessionService {
         status: 'failure',
         payload: { errorCode: error instanceof Error ? error.name : 'UNKNOWN', errorMessage: String(error instanceof Error ? error.message : error) },
       });
-      return turn;
+      // 四库失败也保留对话者身份（R1-F）：身份不随可选组件降级
+      return withSpeaker('');
     }
   }
 
@@ -595,4 +607,19 @@ function toRegistryEntry(binding: SessionBinding): SessionRegistryEntry {
     createdAt: binding.createdAt,
     updatedAt: binding.updatedAt,
   };
+}
+
+/**
+ * 句柄 → 对话者身份（R1-F）。
+ *
+ * - 网关把消息发送者 `senderMxid` 当 `userId` 传进会话（dsh-matrix-gateway app.ts:219,228），
+ *   桥适配器再原样回带成 `SessionHandle.userId`，所以这里的 `userId` 即对话者 MXID；
+ * - 显示名：当前链路**没有**下推（`SessionHandle` 无显示名字段，共享契约 `@dsh/shared` 不在本 issue 白名单）。
+ *   适配器若已在句柄上额外回带 `displayName`（例如后续网关把 `senderDisplayName` 放进 open metadata 并由桥回带），
+ *   这里就地取用；取不到一律返回缺省，由 `renderSpeakerPrompt` 降级为 MXID，不阻断对话。
+ */
+function speakerOf(handle: SessionHandle): SpeakerContext {
+  const maybeName = (handle as SessionHandle & { displayName?: unknown }).displayName;
+  const displayName = typeof maybeName === 'string' ? maybeName : undefined;
+  return { mxid: handle.userId, ...(displayName === undefined ? {} : { displayName }) };
 }

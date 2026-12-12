@@ -15,6 +15,13 @@
  *   - **`scope` / `roles` 是可选 claim，原样透传、不做任何推导**：`scope` 不按 `act` 自动补默认值
  *     ——策略藏在签发方等于没有策略。标了 `scope` 要求的端点，令牌无 `scope` 一律 403
  *     `FORBIDDEN_POLICY`（由守卫判，本文件只提供 `tokenHasScope`）。
+ *   - **OBO 委托主体是扁平 claim `act.sub`（B35-I04）**：`act` 仍是主体类型字符串
+ *     （契约 v1.1.0 §2.2 `act ∈ {user, service, agent}` 不变），被代办的用户 uid 另放
+ *     `"act.sub"`。**不把 `act` 改成 `{type, sub}` 对象**：那会改 `act` 的类型语义，并且混部期
+ *     间旧验签方会把新令牌判成 `bad-claims`——本条的前后兼容是硬要求，不是可选项。
+ *     `act.sub` 只在 `act=agent` 时允许（OBO = Agent 代用户），且**不参与 `scope`/`roles` 推导**。
+ *     旧令牌没有 `act.sub` → `delegatedSubject` 为 `undefined`，其余行为逐字不变。
+ *     `act.sub` 只做形状校验（非空、无空白、长度上限），**不查 uid 是否存在**（本服务不查库）。
  *   - 令牌带 `epoch`（吊销代数，来自 `revocation_epoch`）。验签只做密码学校验与时间窗校验；
  *     「epoch 是否已过期」由 I12（30s 缓存）判定，本服务不查库、不持连接。
  *
@@ -52,6 +59,18 @@ export type TokenActorType = (typeof TOKEN_ACTOR_TYPES)[number];
 /** 可选 claim 列表的上限：防止调用方把令牌撑成几 KB（令牌总长还有 8192 字符硬闸）。 */
 export const MAX_CLAIM_LIST_ITEMS = 64;
 export const MAX_CLAIM_ITEM_LENGTH = 128;
+
+/**
+ * OBO 委托主体的 claim 键（B35-I04）。**字段名固定为 `act.sub`，不得改名**（OAuth2 惯例的
+ * `act.sub`），实现上是扁平键：`act` 本身仍是主体类型字符串，成不了对象的父节点。
+ */
+export const ACT_SUB_CLAIM = 'act.sub';
+
+/** `act.sub` 长度上限：与 claim 单项上限同口径，防止令牌被撑大。 */
+export const MAX_DELEGATED_SUBJECT_LENGTH = MAX_CLAIM_ITEM_LENGTH;
+
+/** `act.sub` 的形状：可见 ASCII、不含空白（uid/agent_id 都是单段标识，不允许夹空格或换行）。 */
+const DELEGATED_SUBJECT_PATTERN = /^[\x21-\x7E]+$/;
 
 export function isTokenTier(value: unknown): value is TokenTier {
   return typeof value === 'string' && (TOKEN_ACTOR_TYPES as readonly string[]).includes(value);
@@ -97,6 +116,13 @@ export interface TokenIssueInput {
   scope?: string[];
   /** 可选角色。只作上下文透传，**不参与鉴权判定**。 */
   roles?: string[];
+  /**
+   * OBO 委托主体：Agent 代办的**被代办用户 uid**（B35-I04），落成载荷里的 `"act.sub"`。
+   * - 只在 `actorType = 'agent'` 时允许，其余档位传了即抛 `bad-claims`（OBO 是 Agent 代用户）；
+   * - 缺省 → 载荷里不出现 `act.sub` 键（与 B35-I04 之前逐字一致）；
+   * - **不参与 `scope`/`roles` 推导**：`scope` 仍必须显式给（契约 v1.1.0 §2.2）。
+   */
+  delegatedSubject?: string;
 }
 
 /** 验签通过后的 claims（已校验，不等于已授权——授权由上层守卫判定）。 */
@@ -113,6 +139,11 @@ export interface VerifiedToken {
   scope: string[];
   /** 令牌声明的角色；只透传，不参与鉴权。 */
   roles: string[];
+  /**
+   * OBO 委托主体（被代办用户 uid，来自 `act.sub`）。**非 OBO 令牌/旧令牌为 `undefined`**，
+   * 调用方不得据此推断授权——它只说明「Agent 声称代表谁」，不证明用户同意。
+   */
+  delegatedSubject?: string;
   /** 令牌字符串的摘要（日志里只留这个，不留原文）。 */
   fingerprint: string;
 }
@@ -211,6 +242,42 @@ function readClaimList(value: unknown, field: 'scope' | 'roles'): string[] {
 }
 
 /**
+ * `act.sub` 的形状校验（签发/验签共用）：非空字符串、可见 ASCII 且无空白、长度不超上限。
+ * **不做 trim、不查库**：uid 是否存在、是否与 agent/org 匹配是上层（OBO 签发端点 + 会话绑定）
+ * 的事，令牌服务只保证 claim 形状合法且不可夹带控制字符。
+ */
+function assertDelegatedSubjectShape(value: unknown): string {
+  if (typeof value !== 'string' || value === '') {
+    throw new TokenError('bad-claims', `${ACT_SUB_CLAIM} 必须是非空字符串`);
+  }
+  if (value.length > MAX_DELEGATED_SUBJECT_LENGTH) {
+    throw new TokenError(
+      'bad-claims',
+      `${ACT_SUB_CLAIM} 最多 ${String(MAX_DELEGATED_SUBJECT_LENGTH)} 字符`,
+    );
+  }
+  if (!DELEGATED_SUBJECT_PATTERN.test(value)) {
+    throw new TokenError('bad-claims', `${ACT_SUB_CLAIM} 含空白或非 ASCII 可见字符`);
+  }
+  return value;
+}
+
+/**
+ * 签发/验签共用：`act.sub` 缺省 → `undefined`（载荷不写、旧令牌照常验）；
+ * 给了就必须是合法形状，且 `actorType` 必须是 `agent`（OBO 只发生在 Agent 档）。
+ */
+function resolveDelegatedSubject(
+  value: unknown,
+  actorType: TokenActorType,
+): string | undefined {
+  if (value === undefined) return undefined;
+  if (actorType !== 'agent') {
+    throw new TokenError('bad-claims', `${ACT_SUB_CLAIM} 只允许 agent 档令牌（OBO = Agent 代用户）`);
+  }
+  return assertDelegatedSubjectShape(value);
+}
+
+/**
  * 平台自签令牌服务。
  *
  * 用法（I15/I17 接线时）：构造一次、进程内复用；`issue` 只在 `/v1/auth/token` 用，
@@ -260,6 +327,7 @@ export class TokenService {
     }
     const scope = normalizeClaimList(input.scope, 'scope');
     const roles = normalizeClaimList(input.roles, 'roles');
+    const delegatedSubject = resolveDelegatedSubject(input.delegatedSubject, input.actorType);
 
     const tier: TokenTier = input.actorType;
     const ttl = TOKEN_TTL_SECONDS[tier];
@@ -273,6 +341,9 @@ export class TokenService {
       sub: input.subject,
       org: input.orgId,
       act: input.actorType,
+      // OBO（B35-I04）：`act` 仍是主体类型字符串，被代办 uid 走扁平 `"act.sub"`；
+      // 没有委托就一个字都不写，保证无 act.sub 时与改动前逐字一致。
+      ...(delegatedSubject === undefined ? {} : { [ACT_SUB_CLAIM]: delegatedSubject }),
       epoch,
       iat: issuedAt,
       exp: expiresAt,
@@ -349,6 +420,9 @@ export class TokenService {
     if (!isTokenActorType(actorType)) {
       throw new TokenError('bad-claims', `act 非法：${String(actorType)}`);
     }
+    // OBO 委托主体：旧令牌没有 `act.sub` → undefined，验签照常通过（前后兼容的落点）。
+    // 与 act 一样属 claims 校验，放在时间窗校验之前，免得坏 claim 被 expired/not-yet-valid 掩盖。
+    const delegatedSubject = resolveDelegatedSubject(payload[ACT_SUB_CLAIM], actorType);
     const subject = payload.sub;
     const orgId = payload.org;
     const tokenId = payload.jti;
@@ -396,6 +470,7 @@ export class TokenService {
       expiresAt,
       scope,
       roles,
+      ...(delegatedSubject === undefined ? {} : { delegatedSubject }),
       fingerprint: fingerprintOf(token),
     };
   }
