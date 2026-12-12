@@ -177,3 +177,78 @@ jobs:
 
       - name: Unit tests
         run: pnpm test
+
+  # B36-I05 · 真库地基：给「必须真 PG 才有结论」的用例（DSH_E2E_PG_URL）一块可跑的地。
+  # 起 postgres:16 service（pg_isready 健康检查）→ 跑既有入口 dist/fourlib/migrate.js
+  # （001~004 四库迁移，DDL 常量在 src/fourlib/migrations/schema.ts，不另写 SQL）
+  # → 断言 to_regclass('fourlib_resources') 非空 + SELECT 1。
+  # 硬约束：本 job 不登录 ACR、不 docker build、不 docker push、不构建/推送任何镜像；
+  #   镜像构建归 .github/workflows/build.yml（本 issue 禁碰，此 job 也不调用它）。
+  # 回填由 B36-I04 脚本负责，不属迁移，本 job 不跑回填。
+  integration:
+    name: integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dsh
+          POSTGRES_PASSWORD: dsh
+          POSTGRES_DB: dsh_fourlib
+        ports:
+          - '5432:5432'
+        # 起库就绪判定：pg_isready 对目标库返回 0 才算 healthy，actions 会等 healthy 再跑 steps
+        options: >-
+          --health-cmd "pg_isready -U dsh -d dsh_fourlib"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # 真库用例的入口变量；四库迁移读 DSH__FOURLIB__PG__URL（migrate.ts:29-34 createConfig
+      # 走 DSH__ 前缀 env 覆盖，fourlib.pg.enabled 默认 false，故必须显式置 true）。
+      DSH_E2E_PG_URL: postgres://dsh:dsh@127.0.0.1:5432/dsh_fourlib
+      DSH__FOURLIB__PG__URL: postgres://dsh:dsh@127.0.0.1:5432/dsh_fourlib
+      DSH__FOURLIB__PG__ENABLED: 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ~/.pnpm-store
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile --store-dir ~/.pnpm-store
+
+      - name: Build workspace packages（tsc 编译产物，供迁移脚本与用例解析；不产出镜像）
+        run: pnpm build
+
+      - name: 四库迁移 001~004（幂等，走既有入口 dist/fourlib/migrate.js）
+        working-directory: packages/platform-core
+        run: node dist/fourlib/migrate.js
+
+      - name: 迁移断言（to_regclass('fourlib_resources') 非空 + SELECT 1）
+        working-directory: packages/platform-core
+        # 用 packages/platform-core 的 pg 依赖做断言（不依赖 runner 是否带 psql）；
+        # SQL 里用 $ 引用符避免引号转义，SELECT 1 同时验证连接可执行查询。
+        run: |
+          node -e 'const { Client } = require("pg");(async () => {const c = new Client({ connectionString: process.env.DSH_E2E_PG_URL });await c.connect();const r = await c.query("SELECT to_regclass($$fourlib_resources$$) AS t, 1 AS one");if (!r.rows[0].t) {console.error("FAIL: to_regclass(fourlib_resources) 为 NULL，四库迁移未落表");process.exit(1);}console.log("OK to_regclass(fourlib_resources) =", r.rows[0].t, "; SELECT 1 =", r.rows[0].one);await c.end();})().catch((e) => {console.error("迁移断言失败：", e);process.exit(1);});'
+
+      - name: 真库集成用例（vitest.integration.config.ts；无真库时整组 skip，本 job 有真库故必跑）
+        working-directory: packages/platform-core
+        run: pnpm exec vitest run --config vitest.integration.config.ts
