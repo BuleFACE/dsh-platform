@@ -10,6 +10,10 @@
 --    其次装配面 `org.orgId` 可信单租户口径，两者都没有时写 NULL 而不是编造）。
 --
 -- 回滚见 002_audit_org_id.down.sql。
+--
+-- 同步锚点（双向）：`migrations/schema.ts` 的 `AUDIT_EVENTS_DDL` 已并入本文件的
+-- `org_id TEXT` 与其索引（运行时建表走那份常量，不读本文件）。两处列类型/可空性必须逐字一致，
+-- 改这里就同步改 schema.ts，否则新部署与老库升级会分叉。
 
 ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS org_id TEXT;
 
