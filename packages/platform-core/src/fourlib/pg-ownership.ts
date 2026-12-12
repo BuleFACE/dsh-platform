@@ -6,8 +6,10 @@
  * - `fourlib_project_ownership(project_id PK, owner_user_id NOT NULL, assistant_id?)`：
  *   project ∈ user，可挂 assistant；`assistant_id` 外键指向 assistant 归属表。
  *
- * 全部查询参数化，谓词恒带 `org_id IS NOT DISTINCT FROM $1` + 主体 ID（B35-I10）；本层不做上下文组装，
- * 归属断言在 ownership.ts。
+ * 全部查询参数化，谓词恒带租户谓词 + 主体 ID（B35-I10）。租户谓词与 pg-provider 同一口径
+ * （共用 `orgPredicate` / `orgValue` / `ParamBag`）：非空 → `org_id = $1`，吃 003 的
+ * idx_fourlib_assistant_org / idx_fourlib_project_org 前缀；NULL → `org_id IS NULL`。
+ * 不用 `IS NOT DISTINCT FROM`：NULL 安全但不走 btree 索引。本层不做上下文组装，归属断言在 ownership.ts。
  *
  * 租户口径：组织 ID 取自实例绑定（`new PgOwnershipRegistry(pool, { orgId })`）。
  * 注册接口的形状由 `OwnershipRegistry`（ownership.ts，本批白名单外）固定为
@@ -15,13 +17,14 @@
  *
  * 已知边界（本批未做，需单开 issue）：两张表的主键仍是全局 `assistant_id` / `project_id`，
  * 不含 org_id —— 因为 org_id 可空（003 的口径是不回填），而主键列不能为 NULL，无法直接扩成复合主键。
- * 这里用 `ON CONFLICT ... WHERE org_id IS NOT DISTINCT FROM EXCLUDED.org_id` 先兜住最危险的路径：
- * 别的组织拿同一个 assistant_id / project_id 注册时不再覆盖原组织的归属行，而是抛错（跨租户抢注失败）。
+ * 这里用 `ON CONFLICT ... WHERE org_id` 守卫兜住最危险的路径：别的组织拿同一个 assistant_id /
+ * project_id 注册时不再覆盖原组织的归属行，而是抛错（跨租户抢注失败）。
  */
 import type { AssistantOwnership, OwnershipRegistry, ProjectOwnership } from './ownership.js';
 import type { PgPoolLike } from './pg-pool.js';
 import type { FourLibProviderOptions } from './provider.js';
 import { normalizeOrgId } from './fourlib.types.js';
+import { orgPredicate, orgValue, ParamBag } from './pg-provider.js';
 import { resolveOrgId } from './provider.js';
 
 export class PgOwnershipRegistry implements OwnershipRegistry {
@@ -38,15 +41,19 @@ export class PgOwnershipRegistry implements OwnershipRegistry {
   }
 
   async registerAssistant(userId: string, assistantId: string): Promise<void> {
+    const bag = new ParamBag();
+    const org = orgValue(bag, this.boundOrgId);
+    const assistant = bag.add(assistantId.trim());
+    const owner = bag.add(userId.trim());
     const result = await this.pool.query(
       `INSERT INTO fourlib_assistant_ownership (org_id, assistant_id, owner_user_id)
-       VALUES ($1, $2, $3)
+       VALUES (${org}, ${assistant}, ${owner})
        ON CONFLICT (assistant_id) DO UPDATE
          SET owner_user_id = EXCLUDED.owner_user_id,
              org_id = EXCLUDED.org_id
          WHERE fourlib_assistant_ownership.org_id IS NOT DISTINCT FROM EXCLUDED.org_id
        RETURNING assistant_id`,
-      [this.boundOrgId, assistantId.trim(), userId.trim()],
+      bag.values,
     );
     if (result.rows.length === 0) {
       throw new Error(
@@ -56,16 +63,21 @@ export class PgOwnershipRegistry implements OwnershipRegistry {
   }
 
   async registerProject(userId: string, projectId: string, assistantId?: string | null): Promise<void> {
+    const bag = new ParamBag();
+    const org = orgValue(bag, this.boundOrgId);
+    const project = bag.add(projectId.trim());
+    const owner = bag.add(userId.trim());
+    const assistant = bag.add(assistantId ? assistantId.trim() : null);
     const result = await this.pool.query(
       `INSERT INTO fourlib_project_ownership (org_id, project_id, owner_user_id, assistant_id)
-       VALUES ($1, $2, $3, $4)
+       VALUES (${org}, ${project}, ${owner}, ${assistant})
        ON CONFLICT (project_id) DO UPDATE
          SET owner_user_id = EXCLUDED.owner_user_id,
              assistant_id = EXCLUDED.assistant_id,
              org_id = EXCLUDED.org_id
          WHERE fourlib_project_ownership.org_id IS NOT DISTINCT FROM EXCLUDED.org_id
        RETURNING project_id`,
-      [this.boundOrgId, projectId.trim(), userId.trim(), assistantId ? assistantId.trim() : null],
+      bag.values,
     );
     if (result.rows.length === 0) {
       throw new Error(
@@ -75,20 +87,26 @@ export class PgOwnershipRegistry implements OwnershipRegistry {
   }
 
   async findAssistant(assistantId: string): Promise<AssistantOwnership | null> {
+    const bag = new ParamBag();
+    const org = orgPredicate(bag, this.boundOrgId);
+    const assistant = bag.add(assistantId.trim());
     const result = await this.pool.query(
       `SELECT assistant_id, owner_user_id FROM fourlib_assistant_ownership
-       WHERE org_id IS NOT DISTINCT FROM $1 AND assistant_id = $2`,
-      [this.boundOrgId, assistantId.trim()],
+       WHERE ${org} AND assistant_id = ${assistant}`,
+      bag.values,
     );
     const row = result.rows[0];
     return row ? { assistantId: String(row.assistant_id), userId: String(row.owner_user_id) } : null;
   }
 
   async findProject(projectId: string): Promise<ProjectOwnership | null> {
+    const bag = new ParamBag();
+    const org = orgPredicate(bag, this.boundOrgId);
+    const project = bag.add(projectId.trim());
     const result = await this.pool.query(
       `SELECT project_id, owner_user_id, assistant_id FROM fourlib_project_ownership
-       WHERE org_id IS NOT DISTINCT FROM $1 AND project_id = $2`,
-      [this.boundOrgId, projectId.trim()],
+       WHERE ${org} AND project_id = ${project}`,
+      bag.values,
     );
     const row = result.rows[0];
     return row
@@ -101,11 +119,13 @@ export class PgOwnershipRegistry implements OwnershipRegistry {
   }
 
   async listAssistants(orgId?: string | null): Promise<AssistantOwnership[]> {
+    const bag = new ParamBag();
+    const org = orgPredicate(bag, resolveOrgId(this.boundOrgId, orgId));
     const result = await this.pool.query(
       `SELECT assistant_id, owner_user_id FROM fourlib_assistant_ownership
-       WHERE org_id IS NOT DISTINCT FROM $1
+       WHERE ${org}
        ORDER BY assistant_id ASC`,
-      [resolveOrgId(this.boundOrgId, orgId)],
+      bag.values,
     );
     return result.rows.map((row) => ({
       assistantId: String(row.assistant_id),
@@ -114,11 +134,13 @@ export class PgOwnershipRegistry implements OwnershipRegistry {
   }
 
   async listProjects(orgId?: string | null): Promise<ProjectOwnership[]> {
+    const bag = new ParamBag();
+    const org = orgPredicate(bag, resolveOrgId(this.boundOrgId, orgId));
     const result = await this.pool.query(
       `SELECT project_id, owner_user_id, assistant_id FROM fourlib_project_ownership
-       WHERE org_id IS NOT DISTINCT FROM $1
+       WHERE ${org}
        ORDER BY project_id ASC`,
-      [resolveOrgId(this.boundOrgId, orgId)],
+      bag.values,
     );
     return result.rows.map((row) => ({
       projectId: String(row.project_id),
