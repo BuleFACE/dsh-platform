@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { PgPoolLike, PgPoolWithEnd } from '../session/session-binding.js';
+import type { AuditEventInput } from '../audit/audit.types.js';
 import {
   ORG_NODE_DDL,
   ORG_NODE_DDL_DOWN,
@@ -371,11 +372,34 @@ describe('装配：判据 3（org.module 注册 org_node 仓储 + W1 两个槽�
           created += 1;
           return new FakePoolWithEnd();
         },
+        audit: { record: async (): Promise<void> => undefined },
       },
     );
     expect(runtime.dormant).toBe(true);
     expect(created).toBe(0);
     expect(runtime.orgMembersService).toBeUndefined();
     expect(runtime.projectAccess).toBeUndefined();
+  });
+
+  it('激活态把审计端口真正接进成员服务：invite 落一条带顶层 orgId 的审计', async () => {
+    const pool = new FakePoolWithEnd();
+    pool.enqueue({
+      rows: [{ org_id: 'org-a', user_id: 'u-1', role: 'owner', created_at: '2026-12-12T00:00:00.000Z' }],
+    });
+    const events: AuditEventInput[] = [];
+    const runtime = createOrgRuntime(PG, {
+      createPool: (): PgPoolWithEnd => pool,
+      audit: {
+        record: async (event: AuditEventInput): Promise<void> => {
+          events.push(event);
+        },
+      },
+    });
+    expect(typeof runtime.orgMembersService?.invite).toBe('function');
+    await runtime.orgMembersService?.invite({ orgId: 'org-a', uid: 'u-1', role: 'owner', actor: 'u-admin' });
+    // 不注入 audit 的话 I02 的 writeAudit() 会在第一行 return —— 这里能拿到事件，才证明接线是真的
+    expect(events).toHaveLength(1);
+    expect(events[0]?.action).toBe('org.member.invite');
+    expect(events[0]?.orgId).toBe('org-a');
   });
 });
