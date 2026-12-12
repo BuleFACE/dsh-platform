@@ -1008,6 +1008,12 @@
       "title": "归属表 list* 仍顺序扫描（003 建的是裸 (org_id) 索引，COALESCE 谓词用不上）；fourlib.types.ts:31 注释残留 IS NOT DISTINCT FROM 字样",
       "to": "若有真库数据量与慢查询证据再补表达式索引（需新迁移）",
       "reason": "**判断依据不是\"性能债\"三个字**：归属表数据量 = assistant 数 + project 数（每 entity 一行，通常几十到几百行）；find* 走主键不受影响，只有 list* 全表扫；补索引要新迁移，收益小于成本。注释残留不影响行为"
+    },
+    {
+      "id": "B35-DEFER-28",
+      "title": "归属注册表写侧零调用方：registerAssistant/registerProject 全仓无 .调用；OwnershipCrossOrgConflictError.status=403 无消费者",
+      "to": "后续批次：四库归属登记接线（谁在什么时机登记 assistant/project）+ HTTP 层按 error.code/status 映射",
+      "reason": "实测（5241d829）：platform-core 各目录 grep `.registerAssistant(`/`.registerProject(` 命中 0；FourLibService 只消费 ownership 的断言与 list（读侧）。两个后果：① `OWNERSHIP_CROSS_ORG_CONFLICT` 的 status=403 没有任何 catch 读它，是死属性；② PgOwnershipRegistry.strict=true 且无人登记 → assistant/project 作用域的生产写入会被判\"未登记归属\"严格拒绝（fail-closed，非漏洞，但该两作用域当前不可用）。封板说明不得写\"403 已生效\"或\"归属闸门已生效\""
     }
   ],
   "self_check": {
@@ -1199,6 +1205,12 @@
       "who": "B35 批负责人",
       "change": "I13 批准并合入（PR #396 → 5241d829）；#397 正文补 @Global 实现口径；记 DEFER-27",
       "reason": "装配闸门与 fail-closed 时机均核实；归属表 list* 顺序扫描按\"数据量小、find* 不受影响\"记债不立条"
+    },
+    {
+      "date": "2026-12-12",
+      "who": "B35 批负责人",
+      "change": "记 DEFER-28：归属写侧零调用方 + OwnershipCrossOrgConflictError.status 无消费者",
+      "reason": "项目负责人要求核查 403 的调用链；实测 register* 全仓 0 调用，status/code 只是可辨识、HTTP 映射未接"
     }
   ],
   "w0_progress": {
@@ -1264,6 +1276,12 @@
         "form": "按过期的方案骨架推演，未先核落地实现",
         "symptom": "方向对但前提过期：给\"legacy 单索引\"补洞，而实际落地已换成 COALESCE，白做一版",
         "correction": "I10 自述更正；与项目负责人多次\"用快照当现状\"同源"
+      },
+      {
+        "id": "归属闸门",
+        "form": "registerAssistant/registerProject 定义完整（接口+双实现）但全仓零调用",
+        "symptom": "抢注防护永不触发；且 strict=true 下 assertWriteOwnership 要求已登记 → assistant/project 两个作用域的生产写入一律被拒（fail-closed，非漏洞，但作用域不可用）",
+        "note": "既有缺陷，非 B35 引入；本批加 org_id 使其显形"
       }
     ],
     "rule_for_next_batch": "凡新增列 / 新增服务 / 新增读路径，判据必须包含两条**反向断言**：\n1. **调用方存在**——新东西有谁在用（grep 出至少一处调用点，或断言 provider 非 undefined）\n2. **旧路径已停**——旧通道不再被走（grep 无残留读/写，或旧接口已改指向）\n3. **中间态不许写成断言**——若某能力本期不接线，测试里不得断言其\"未接线\"；只断言\"存在性/形状/契约\"，把\"尚未接线\"留在 issue/doc_debt 里\n4. **写操作必须验返回值**——`ON CONFLICT DO UPDATE` 带 `WHERE` 时条件不匹配会返回 0 行且不报错，`RETURNING` 为空必须显式失败（I10 做到了，可作正面例子）\n5. **错误必须带 code/类型**——裸 `new Error(中文串)` 让调用方无法按类型分流（403 vs 503）",
