@@ -6,7 +6,7 @@
   "base_branch": "main",
   "pr_target": "batch/35",
   "merge_to_main": "only_at_closeout",
-  "total_issues": 15,
+  "total_issues": 16,
   "gates": {
     "G0": {
       "date": "2026-12-12",
@@ -790,6 +790,49 @@
       "estimate": "0.3 人日 / 1 文件",
       "status": "dispatched",
       "status_note": "【批负责人 2026-12-12 从 I11 遗留拆出】I11 装配未传 audit（理由成立：audit 自带池与 PLATFORM_CONFIG，自造一份等于伪造审计），故 I02 判据 4「角色变更写审计」目前只在测试成立，生产不写 ｜ 2026-12-12 项目负责人定为硬门：I11 已合入（e63f8697）但未注入 audit，本条必须做（用既有 AuditService 注入，不得 new 第二份）"
+    },
+    {
+      "id": "B35-I15",
+      "title": "I06 补服务级用例：未配 gateway 时对话者身份仍注入",
+      "wave": 5,
+      "depends_on": [
+        "B35-I06"
+      ],
+      "owner": "dev-agent-24",
+      "files": [
+        "packages/platform-core/src/session/session.service.test.ts"
+      ],
+      "whitelist_type": "[file] × 1",
+      "forbid": [
+        "session/session.service.ts（I06 已合入，逻辑正确，只补测试）",
+        "gateway/context-prompt.*",
+        "任何其它文件"
+      ],
+      "goal": "用服务级用例证明：未配置 gateway 时，turn 的 messages 仍含【对话者】system message",
+      "input_baseline": [
+        "session/session.service.ts:283-288（withSpeaker 定义 + `if (!this.gateway) return withSpeaker('')` 早退）",
+        "session/session.service.ts:313-314（有 prompt 时 withSpeaker(prompt)）",
+        "session/session.service.test.ts（417 行，实测\"对话者\"出现 0 次；含 gateway 的用例仅两条，均为四库检索审计）",
+        "gateway/context-prompt.test.ts（I06 交付的纯函数测试 12 例）"
+      ],
+      "criteria": [
+        "新增用例：构造 SessionService 且不注入 gateway（`this.gateway` 为 undefined），调 turn 后断言 messages[0].role===\"system\" 且内容含【对话者】",
+        "同用例断言含 MXID（handle.userId）",
+        "既有用例不回归（尤其两条 gateway.context 审计用例）",
+        "**不改 session.service.ts**——本条只补证据，功能代码 I06 已交付且逻辑正确"
+      ],
+      "verify_cmd": "# 本地无 pnpm，等 CI\npnpm --filter @dsh/platform-core test -- session.service",
+      "expected_output": "未配 gateway 时 messages[0] 含【对话者】与 MXID；既有用例全绿",
+      "evidence_tier": "B",
+      "autonomy": [
+        "可复用 session.service.test.ts 既有的假 pool / 假 handle 构造方式",
+        "对话者段的断言可以是包含匹配（不必逐字）"
+      ],
+      "rollback": "还原测试文件（git checkout）",
+      "estimate": "0.2 人日 / 1 文件",
+      "on_fail": "若发现未配 gateway 时身份实际未注入（功能缺陷），立即停手报项目负责人——那就不再是补证据而是修 bug",
+      "status": "pending",
+      "status_note": "【项目负责人 2026-12-12 拆出】批负责人最终复核发现：I06 只有纯函数测试，服务级测试里\"对话者\"出现 0 次。这是用户最初提的核心功能，不能只有纯函数级证据。本条只补证据，不改生产代码"
     }
   ],
   "ownership_matrix": {
@@ -1014,6 +1057,12 @@
       "title": "归属注册表写侧零调用方：registerAssistant/registerProject 全仓无 .调用；OwnershipCrossOrgConflictError.status=403 无消费者",
       "to": "后续批次：四库归属登记接线（谁在什么时机登记 assistant/project）+ HTTP 层按 error.code/status 映射",
       "reason": "实测（5241d829）：platform-core 各目录 grep `.registerAssistant(`/`.registerProject(` 命中 0；FourLibService 只消费 ownership 的断言与 list（读侧）。两个后果：① `OWNERSHIP_CROSS_ORG_CONFLICT` 的 status=403 没有任何 catch 读它，是死属性；② PgOwnershipRegistry.strict=true 且无人登记 → assistant/project 作用域的生产写入会被判\"未登记归属\"严格拒绝（fail-closed，非漏洞，但该两作用域当前不可用）。封板说明不得写\"403 已生效\"或\"归属闸门已生效\""
+    },
+    {
+      "id": "B35-DEFER-29",
+      "title": "I06 服务级证据缺口（至 I15 完成前）",
+      "to": "I15 补齐",
+      "reason": "session.service.test.ts 实测\"对话者\"0 次；\"未配 gateway 仍注入身份\"这条判据此前只有代码阅读 + 纯函数测试支撑"
     }
   ],
   "self_check": {
