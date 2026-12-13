@@ -5,6 +5,10 @@ import { AuditService } from '../audit/audit.service.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import type { FourLibGateway } from '../gateway/ports.js';
 import type { MergedEntry } from '../fourlib/fourlib.types.js';
+import { MemoryFourLibProvider } from '../fourlib/memory-provider.js';
+import { FourLibService } from '../fourlib/fourlib.service.js';
+import { createGateway } from '../gateway/gateway.js';
+import { DshMnemonClient, type MnemonRecallResponse, type MnemonTransport } from '../gateway/memory/mnemon-client.js';
 import { SessionBindStore, type SessionBindRecord } from '../mcp/bind.js';
 
 function makeHandle(sessionId: string, userId = 'u1'): SessionHandle {
@@ -158,7 +162,12 @@ describe('SessionService 四库上下文注入', () => {
         records.push({ status: event.status, action: event.action, payload: event.payload });
       },
     } as unknown as AuditService;
-    const config = { gateway: { context: { maxMemory: 20, maxKnowledge: 10, maxRules: 20, maxValueChars: 2000 } } } as PlatformConfig;
+    // B36-I14：`org` 段补上 org-a —— 与生产装配同形（provider 由 `config.org.orgId` 绑定组织），
+    // 这样本轮属于"正常有数据"，审计里不该出现 degraded。
+    const config = {
+      gateway: { context: { maxMemory: 20, maxKnowledge: 10, maxRules: 20, maxValueChars: 2000 } },
+      org: { orgId: 'org-a' },
+    } as PlatformConfig;
     const service = new SessionService(adapter, audit, config, gateway);
 
     const handle = await service.open({ userId: 'u1', projectId: 'p1', model: 'dsh-default' });
@@ -170,6 +179,10 @@ describe('SessionService 四库上下文注入', () => {
     const contextAudit = records.find((r) => r.action === 'gateway.context');
     expect(contextAudit?.status).toBe('success');
     expect(contextAudit?.payload?.knowledge).toBe(1);
+    // B36-I14：正常态（provider 绑 org-a + ctx 无 orgId）⇒ 不标降级
+    expect(contextAudit?.payload?.orgBound).toBe(true);
+    expect(contextAudit?.payload?.ctxOrgId).toBeNull();
+    expect(contextAudit?.payload?.degraded).toBeUndefined();
   });
 
   it('CR-012：有绑定记录时当轮 turn 携带 patch-synth 合成产物；无记录则不带 patch', async () => {
@@ -515,5 +528,138 @@ describe('SessionService 写绑定带主体（B29-I05）', () => {
     const handle = await rig.service.open({ userId: 'owner-1', model: 'dsh-default' });
     await rig.service.close(handle.sessionId);
     expect(rig.transitions).toEqual([{ sessionId: 's-bind', toState: 'terminated' }]);
+  });
+});
+
+// ---- B36-I14：四库租户口径的服务级证据（判据 1 锁定 + 判据 2/3/4 空结果可观测） ----
+//
+// 这里**不桩网关**：用真 `createGateway` + 内存 provider + 真 `assembleContextView` 跑完整取数链路，
+// 否则"读到 org-a 的行"可能只是桩函数自己返回的。判据 1 在改动前就是绿的（锁定，非修复）；
+// 判据 2/3/4 的新增字段在改动前是红的（审计里根本没有 orgBound / ctxOrgId / degraded）。
+
+/** mnemon 桩：0 命中。本轮只证 fourlib 那条链路，记忆端口按空处理。 */
+class NoMemoryTransport implements MnemonTransport {
+  async add(): Promise<void> {}
+  async recall(): Promise<MnemonRecallResponse> {
+    return { hits: [] };
+  }
+}
+
+interface ContextRig {
+  service: SessionService;
+  fourlib: FourLibService;
+  captured: TurnRequest[];
+  records: Recorded[];
+}
+
+/**
+ * 与生产装配同形：provider 的组织绑定来自 `config.org.orgId`（`fourLibOrgIdFromConfig` 同源同键），
+ * 会话走 `open({ userId:'u-1' })`，句柄**不带** projectId / assistantId ⇒ ctx 就是生产口径。
+ */
+function contextRig(provider: MemoryFourLibProvider, orgId: string): ContextRig {
+  const captured: TurnRequest[] = [];
+  const records: Recorded[] = [];
+  const adapter = {
+    kind: 'stub',
+    capabilities: { multiSession: false, streaming: true, toolCalls: true, continuation: false },
+    async openSession() {
+      return makeHandle('s-org', 'u-1');
+    },
+    async closeSession() {},
+    async *streamTurn(_handle: SessionHandle, turn: TurnRequest) {
+      captured.push(turn);
+      yield { type: 'stream.done', sessionId: 's-org', text: 'ok' };
+    },
+  } as unknown as EngineAdapter;
+  const audit = {
+    record: async (event: { status: string; action: string; payload?: Record<string, unknown> }) => {
+      records.push({ status: event.status, action: event.action, payload: event.payload });
+    },
+  } as unknown as AuditService;
+  const fourlib = new FourLibService(provider);
+  const gateway = createGateway({ fourlib, mnemon: new DshMnemonClient(new NoMemoryTransport()) });
+  const config = {
+    gateway: { context: { maxMemory: 20, maxKnowledge: 10, maxRules: 20, maxValueChars: 2000 } },
+    org: { orgId },
+  } as PlatformConfig;
+  return { service: new SessionService(adapter, audit, config, gateway), fourlib, captured, records };
+}
+
+async function runOneTurn(rig: ContextRig): Promise<Recorded | undefined> {
+  const handle = await rig.service.open({ userId: 'u-1', model: 'dsh-default' });
+  await Array.fromAsync(rig.service.stream(handle.sessionId, { messages: [{ role: 'user', content: 'hi' }] }));
+  return rig.records.find((r) => r.action === 'gateway.context');
+}
+
+describe('SessionService 四库租户口径（B36-I14）', () => {
+  it('判据 1（锁定非修复）：ctx 只有 userId、没有 orgId，经绑定 org-a 的 provider 仍读到 org-a 的行', async () => {
+    const rig = contextRig(new MemoryFourLibProvider({ orgId: 'org-a' }), 'org-a');
+    await rig.fourlib.upsert({
+      resourceType: 'knowledge',
+      scope: 'user',
+      scopeId: 'u-1',
+      key: 'kb-org-a',
+      value: 'org-a 的用户知识',
+    });
+
+    const audit = await runOneTurn(rig);
+
+    // 注入侧：org-a 的行真的进了 system prompt（不是桩函数造出来的）
+    expect(String(rig.captured[0]?.messages[0]?.content)).toContain('org-a 的用户知识');
+    // 审计侧：正常态。`ctxOrgId: null` 正是"生产口径 ctx 不带 orgId"的证据 —— 别给 ctx 补 orgId
+    expect(audit?.payload).toMatchObject({
+      knowledge: 1,
+      injected: true,
+      orgBound: true,
+      ctxOrgId: null,
+    });
+    expect(audit?.payload?.degraded).toBeUndefined();
+  });
+
+  it('判据 3/4：ctx 无 orgId 且 provider 未绑组织 → 审计标 degraded=no-org，对话不中断', async () => {
+    const rig = contextRig(new MemoryFourLibProvider(), ''); // provider 不绑组织 + 部署未配 org
+    // 先往 org-a 空间写一条：证明这里读到空**不是**"库里本来没数据"
+    await rig.fourlib.upsert({
+      resourceType: 'knowledge',
+      scope: 'user',
+      scopeId: 'u-1',
+      key: 'kb-org-a',
+      value: 'org-a 的用户知识',
+      orgId: 'org-a',
+    });
+
+    const audit = await runOneTurn(rig);
+
+    expect(audit?.status).toBe('success');
+    expect(audit?.payload).toMatchObject({
+      knowledge: 0,
+      injected: false,
+      orgBound: false,
+      ctxOrgId: null,
+      degraded: 'no-org',
+    });
+    // 对话不中断（维持"四库失败/降级不阻断"口径）：本轮照常下发，且仍有 system 段
+    expect(rig.captured).toHaveLength(1);
+    expect(rig.captured[0]?.messages[0]?.role).toBe('system');
+    expect(String(rig.captured[0]?.messages[0]?.content)).toContain('【对话者】');
+  });
+
+  it('判据 2：绑定 org-a 时"被租户谓词过滤成空"与"降级"在审计里不同形', async () => {
+    const rig = contextRig(new MemoryFourLibProvider({ orgId: 'org-a' }), 'org-a');
+    // 行落在 org-b 空间：provider 绑 org-a ⇒ 读不到，但这是"没数据"，不是降级
+    await rig.fourlib.upsert({
+      resourceType: 'knowledge',
+      scope: 'user',
+      scopeId: 'u-1',
+      key: 'kb-org-b',
+      value: 'org-b 的知识',
+      orgId: 'org-b',
+    });
+
+    const audit = await runOneTurn(rig);
+
+    expect(audit?.status).toBe('success');
+    expect(audit?.payload).toMatchObject({ knowledge: 0, injected: false, orgBound: true, ctxOrgId: null });
+    expect(audit?.payload?.degraded).toBeUndefined();
   });
 });

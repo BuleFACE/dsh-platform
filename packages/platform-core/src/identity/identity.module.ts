@@ -31,9 +31,24 @@
  * | `DSH__IDENTITY__UID` | `u-identity-admin` | 静态主体 uid |
  * | `DSH__IDENTITY__ORGID` | 不绑组织 | 配了则跨 org 一律 403 |
  * | `DSH__IDENTITY__CLIENTSCOPES` | `{}` | JSON：`{"<clientId>":["event:write"]}`（I15 白名单） |
+ *
+ * B36-I11（装配接线）：`/v1/agents` 的 `ownership` / `audit` 两个端口是 I03 加在控制器上的
+ * **可选**依赖，但"可选"只该是**契约**可选，不该是**装配**可选——本模块补上第二个装配入口：
+ * `IdentityRuntimeDeps.ownership` / `.audit` 一路传到 `AgentController`，Nest 侧再由
+ * `AGENT_OWNERSHIP_PORT`（PG 归属注册表，`config.fourlib.pg` 决定 PG / 内存形态）与 `AuditService` 注入。
+ *
+ * 为什么端口构造放在这里：`mount.runtime.ts` 已经在 import 本文件（`createIdentityRuntime`），
+ * 反向 import 会成环；而端口本体（`AgentOwnershipPort`）本来就是 identity 侧的契约，
+ * 装配桥（`createAgentOwnershipPort`）跟随契约走，四库只提供注册表实现、不反向依赖 identity。
  */
 
 import { Injectable, Logger, Module, OnModuleInit } from '@nestjs/common';
+import { AuditService } from '../audit/audit.service.js';
+import type { PlatformConfig } from '../config/config.loader.js';
+import { PLATFORM_CONFIG } from '../config/config.module.js';
+import { MemoryOwnershipRegistry } from '../fourlib/ownership.js';
+import { PgOwnershipRegistry } from '../fourlib/pg-ownership.js';
+import { createFourLibPgPool } from '../fourlib/pg-pool.js';
 import { createSessionPgPool, type PgPoolWithEnd } from '../session/session-binding.js';
 import { createOrgMembersService } from '../org/members.service.js';
 import { PresetRepository } from '../org/preset.repository.js';
@@ -42,7 +57,13 @@ import {
   DEFAULT_MAX_PORTAL_TOKEN_AGE_SECONDS,
 } from './auth.controller.js';
 import { AuthTokenController, agentCredentialServicePort } from './service-auth.controller.js';
-import { AGENTS_PATH, AgentController, staticAgentTokenAuth } from './agents.controller.js';
+import {
+  AGENTS_PATH,
+  AgentController,
+  staticAgentTokenAuth,
+  type AgentAuditPort,
+  type AgentOwnershipPort,
+} from './agents.controller.js';
 import { CredentialController } from './credentials.controller.js';
 import { IdentityRepository } from './identity.repository.js';
 import { createButlerAgentService, type ButlerAgentService } from './butler-agent.service.js';
@@ -63,6 +84,8 @@ export const IDENTITY_SERVICE_AUTH_CONTROLLER = 'IDENTITY_SERVICE_AUTH_CONTROLLE
 export const IDENTITY_AGENTS_CONTROLLER = 'IDENTITY_AGENTS_CONTROLLER';
 export const IDENTITY_CREDENTIALS_CONTROLLER = 'IDENTITY_CREDENTIALS_CONTROLLER';
 export const BUTLER_AGENT_SERVICE = 'BUTLER_AGENT_SERVICE';
+/** B36-I11：`/v1/agents` 的归属登记端口（`AgentOwnershipPort`）。 */
+export const AGENT_OWNERSHIP_PORT = 'AGENT_OWNERSHIP_PORT';
 
 /** 三个面的路由（装配日志与挂载点都读这份，别在别处手写字符串）。 */
 export const IDENTITY_ROUTES = ['/v1/auth/exchange', '/v1/auth/token', AGENTS_PATH, '/v1/agents/:id/credentials'] as const;
@@ -97,6 +120,81 @@ export function dormantEndpoint(endpoint: string, reason: string): IdentityHttpE
   };
 }
 
+/* ──────────────────── B36-I11 · 归属端口（identity 侧装配桥） ──────────────────── */
+
+/**
+ * 把"按组织建注册表"的工厂包成 `AgentOwnershipPort`（只暴露 `registerAssistant`）。
+ *
+ * 为什么按**目标组织**建、而不是全局一个实例：`PgOwnershipRegistry` 的组织是**构造期绑定**的
+ * （`new PgOwnershipRegistry(pool, { orgId })`，`registerAssistant` 只有两个形参），而
+ * `POST /v1/agents` 会把 agent 实际所属组织作为第三参传进来（`agents.controller.ts` 的
+ * `registerOwnership(created, subject, targetOrgId)`）。这里按该组织取（并缓存）一份注册表，
+ * 避免"一个部署多组织"时把归属行写进别的组织空间——那种行四库侧按组织查是读不到的，
+ * 归属闸门会从"拦越权"退化成"谁都拦"（B35-I13 的故障形态）。
+ *
+ * 组织为空（调用方没给）时退化成"未绑定组织"的注册表：`org_id` 落 `NULL`，
+ * 由 `orgId` 缺省即拒绝的调用方（控制器要求 `orgId` 必填）在更上层挡住。
+ */
+export function createAgentOwnershipPort(
+  createRegistry: (orgId: string | null) => AgentOwnershipPort,
+): AgentOwnershipPort {
+  const registries = new Map<string, AgentOwnershipPort>();
+  return {
+    async registerAssistant(userId: string, assistantId: string, orgId?: string): Promise<void> {
+      const key = (orgId ?? '').trim();
+      let registry = registries.get(key);
+      if (registry === undefined) {
+        registry = createRegistry(key === '' ? null : key);
+        registries.set(key, registry);
+      }
+      await registry.registerAssistant(userId, assistantId, orgId);
+    },
+  };
+}
+
+/**
+ * 生产装配：按 `PlatformConfig` 选 PG / 内存归属注册表。
+ *
+ * 与 `gateway.module.ts` 的 `createOwnershipRegistry` **同一口径**（同一个开关、同一个组织来源），
+ * 差别只有两点，都是必需的：
+ * 1. 这里是**端口**（`AgentOwnershipPort`）而不是注册表：identity 只认 `registerAssistant`；
+ * 2. 注册表的组织维度按**请求进来**的组织取（见 `createAgentOwnershipPort`），未给时回落部署级
+ *    `DSH__ORG__ORGID`。
+ *
+ * fail-closed 两处（判据 2 的装配期那一半）：`fourlib.pg.enabled=true` 却没有连接串 / 没有部署级组织，
+ * 一律**装配期抛错**——否则起来之后 `POST /v1/agents` 会照常 201，但归属写不进去（或写进 NULL 组织），
+ * 那正是 B35「合入 ≠ 可达」的静默形态。
+ *
+ * `fourlib.pg.enabled=false` 是**本地/mock 形态**（与 `MemoryFourLibProvider` 同款）：进程内登记、
+ * 重启即失。非 local 环境由 `config.loader` 强制注入四库 PG（`fourlib.pg.url` 为空即拒启），
+ * 所以这条分支到不了生产。
+ */
+export function createAgentOwnershipWiring(config: PlatformConfig): { ownership: AgentOwnershipPort } {
+  const deploymentOrgId = (config.org.orgId ?? '').trim();
+  if (!config.fourlib.pg.enabled) {
+    return { ownership: createAgentOwnershipPort(() => new MemoryOwnershipRegistry()) };
+  }
+  const url = config.fourlib.pg.url.trim();
+  if (url === '') {
+    throw new Error(
+      'agent 归属装配失败：fourlib.pg.enabled=true 但未注入 DSH__FOURLIB__PG__URL' +
+        '——创建 agent 将无法登记四库归属（fail-closed，拒绝启动）',
+    );
+  }
+  if (deploymentOrgId === '') {
+    throw new Error(
+      'agent 归属装配失败：fourlib.pg.enabled=true 但 DSH__ORG__ORGID 为空' +
+        '——归属行会落 NULL 组织空间，任何组织都读不到（fail-closed，拒绝启动）',
+    );
+  }
+  const pool = createFourLibPgPool(url, config.fourlib.pg.poolMax);
+  return {
+    ownership: createAgentOwnershipPort(
+      (orgId) => new PgOwnershipRegistry(pool, { orgId: orgId ?? deploymentOrgId }),
+    ),
+  };
+}
+
 /* ───────────────────────────── 运行时形状 ───────────────────────────── */
 
 export type IdentityDormantReason = 'no-pg' | 'no-es256-key';
@@ -114,6 +212,13 @@ export interface IdentityRuntime {
   portalAdapter?: PortalAuthAdapter;
   /** B30-I45a：管家绑 agent 服务（休眠时 undefined；I45b 装配链消费）。 */
   butlerAgentService?: ButlerAgentService;
+  /**
+   * B36-I11：装配进来的归属登记端口（同一份也给了 `agentsController`）。
+   * 未注入时 `undefined`（挂载面在激活态要求必须给，见 `mount.runtime.ts` 的装配期 fail-closed）。
+   */
+  agentOwnership?: AgentOwnershipPort;
+  /** B36-I11：装配进来的审计端口（`AuditService.record` 同形）。 */
+  agentAudit?: AgentAuditPort;
   authController: IdentityHttpEndpoint;
   serviceAuthController: IdentityHttpEndpoint;
   agentsController: IdentityHttpEndpoint;
@@ -125,6 +230,14 @@ export interface IdentityRuntimeDeps {
   createPool?: (connectionString: string, poolMax: number) => PgPoolWithEnd;
   /** 时钟（测试用）。 */
   now?: () => number;
+  /**
+   * B36-I11：agent 创建后的归属登记端口（`AgentOwnershipPort`）。
+   * 缺省 = 不登记（与 `AgentControllerOptions.ownership` 的可选契约一致）；
+   * **挂载面在激活态要求必须给**（见 `mount.runtime.ts` 的装配期 fail-closed）。
+   */
+  ownership?: AgentOwnershipPort;
+  /** B36-I11：归属登记失败 / 孤儿态的审计端口（`AuditEventInput`）。 */
+  audit?: AgentAuditPort;
 }
 
 function read(env: Record<string, string | undefined>, key: string): string {
@@ -275,6 +388,9 @@ export function createIdentityRuntime(
           auth: staticAuth,
           repository,
           presetExists: async (presetId) => (await presetRepository.get(presetId)) !== null,
+          // B36-I11：I03 的两个可选依赖在这里真正接上（缺省不传 = 维持既有行为，不造假的实现）
+          ...(deps.ownership === undefined ? {} : { ownership: deps.ownership }),
+          ...(deps.audit === undefined ? {} : { audit: deps.audit }),
         });
 
   // ── 面 3b：/v1/agents/:id/credentials（B32-I10b）——与 agents 同一静态令牌面，仓储复用同一实例。
@@ -298,6 +414,9 @@ export function createIdentityRuntime(
     revocationService,
     ...(portalAdapter === undefined ? {} : { portalAdapter }),
     butlerAgentService,
+    // B36-I11：装配进来的端口原样回读（"端口真的到了 identity 侧"要可断言，不靠猜）
+    ...(deps.ownership === undefined ? {} : { agentOwnership: deps.ownership }),
+    ...(deps.audit === undefined ? {} : { agentAudit: deps.audit }),
     authController,
     serviceAuthController,
     agentsController,
@@ -327,7 +446,27 @@ export class IdentityBootstrap implements OnModuleInit {
 
 @Module({
   providers: [
-    { provide: IDENTITY_RUNTIME, useFactory: (): IdentityRuntime => createIdentityRuntime() },
+    /**
+     * B36-I11：归属登记端口。**在 DI 里建、不在这里 `new` 控制器内部的实例**——
+     * 端口由 `config.fourlib.pg` 选 PG / 内存实现（与 `GatewayModule` 同一开关），
+     * 缺连接串 / 缺部署组织即抛错（装配期 fail-closed，见 `createAgentOwnershipWiring`）。
+     */
+    {
+      provide: AGENT_OWNERSHIP_PORT,
+      inject: [PLATFORM_CONFIG],
+      useFactory: (config: PlatformConfig): AgentOwnershipPort => createAgentOwnershipWiring(config).ownership,
+    },
+    {
+      provide: IDENTITY_RUNTIME,
+      // B36-I11：审计端口取 DI 里**既有**的 `AuditService`（`AuditModule` @Global 且 exports 了它），
+      // 适配成 `AgentAuditPort` 的 `record` 形状。严禁 `new AuditService(...)`：那等于伪造审计。
+      inject: [AuditService, AGENT_OWNERSHIP_PORT],
+      useFactory: (audit: AuditService, ownership: AgentOwnershipPort): IdentityRuntime =>
+        createIdentityRuntime(process.env, {
+          ownership,
+          audit: { record: (event) => audit.record(event) },
+        }),
+    },
     {
       provide: IDENTITY_PG_POOL,
       inject: [IDENTITY_RUNTIME],
@@ -392,6 +531,7 @@ export class IdentityBootstrap implements OnModuleInit {
     IDENTITY_AGENTS_CONTROLLER,
     IDENTITY_CREDENTIALS_CONTROLLER,
     BUTLER_AGENT_SERVICE,
+    AGENT_OWNERSHIP_PORT,
   ],
 })
 export class IdentityModule {}

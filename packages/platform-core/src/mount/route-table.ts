@@ -7,6 +7,11 @@
  */
 
 import { BOOTSTRAP_PATH } from '../bootstrap/bootstrap.controller.js';
+import {
+  FOURLIB_RESOURCE_SEGMENT,
+  FOURLIB_SEGMENT,
+  matchFourLibPath,
+} from '../fourlib/fourlib.controller.js';
 import { AGENTS_PATH } from '../identity/agents.controller.js';
 import { matchMembersPath } from '../org/members.controller.js';
 import { ORG_CONFIG_PATH_PREFIX } from '../org/org-config.controller.js';
@@ -25,11 +30,22 @@ export const AUTH_TOKEN_PATH = '/v1/auth/token';
  */
 export const MEMBERS_PATH_PREFIX = `${ORG_CONFIG_PATH_PREFIX}/:orgId/members`;
 
+/**
+ * 四库面路径（B36-I02）。
+ *
+ * 形状与 `MEMBERS_PATH_PREFIX` 同款：段名**不在这里重写**，直接复用 `fourlib.controller.ts` 导出的
+ * `FOURLIB_SEGMENT` / `FOURLIB_RESOURCE_SEGMENT`——段名只有一份真相，装配侧多写一个字面量就会在
+ * 段名改动的当天静默失配。`:orgId` 只是展示用占位。
+ */
+export const FOURLIB_PATH_PREFIX = `${ORG_CONFIG_PATH_PREFIX}/:orgId/${FOURLIB_SEGMENT}/${FOURLIB_RESOURCE_SEGMENT}`;
+
 /** 挂载路径（ticker 与 /mcp 由 I46 的中间件自己接，不在这张表里）。 */
 export const MOUNT_PATHS = [
   ORG_CONFIG_PATH_PREFIX,
   // B35-I14 · 成员面挂在 `/v1/orgs/:orgId/members` 之下，单独列一条（`status().routes` 直接读这份）
   MEMBERS_PATH_PREFIX,
+  // B36-I02 · 四库面挂在 `/v1/orgs/:orgId/fourlib/resource` 之下，同样单列一条（第 9 条）
+  FOURLIB_PATH_PREFIX,
   PRESETS_PATH,
   TASKS_PATH,
   AGENTS_PATH,
@@ -41,6 +57,7 @@ export const MOUNT_PATHS = [
 export type MountRoute =
   | 'orgs'
   | 'members'
+  | 'fourlib'
   | 'presets'
   | 'tasks'
   | 'agents'
@@ -88,6 +105,17 @@ export function matchMountRoute(method: string, path: string): RouteMatch | null
   // 与控制器结论一致、没有额外收益，故这里统一给读级别。
   if (matchMembersPath(clean) !== null) {
     return { route: 'members', requiredScope: 'org:read', selfAuth: false };
+  }
+  // B36-I02 · 四库面与成员面同款：**必须**先于 `/v1/orgs` 的前缀判定（`/v1/orgs/org-a/fourlib/resource`
+  // 也 under `/v1/orgs`）。判定直接复用 `fourlib.controller.ts` 导出的 `matchFourLibPath`（**整段**判定，
+  // 段数/段名不符一律不命中），所以 `/v1/orgs/a/fourlibX`、`/v1/orgs/a/fourlib/resourceX` 仍归 `orgs`，
+  // 装配侧不另写一份前缀判断。
+  //
+  // scope 取**读级别** `org:read`（判据 3）：写操作要用 `org:write`，但那一步由控制器侧判，
+  // 挂载层若也判 `org:write` 只会把"只有 org:write 没有 org:read"的令牌在 POST 上多拦一次，
+  // 与控制器结论一致、没有额外收益 —— 与 members 分支同一条推理。
+  if (matchFourLibPath(clean) !== null) {
+    return { route: 'fourlib', requiredScope: 'org:read', selfAuth: false };
   }
   if (underPrefix(clean, ORG_CONFIG_PATH_PREFIX)) {
     // 组织配置：读要 org:read，写要 org:write（8 词里这两个是原子词，不是 rw）

@@ -9,6 +9,7 @@ import { assembleContextView } from '../gateway/context-view.js';
 import { compressView } from '../gateway/compressor.js';
 import { composeSystemPrompt, renderContextPrompt, renderSpeakerPrompt, type SpeakerContext } from '../gateway/context-prompt.js';
 import type { FourLibGateway } from '../gateway/ports.js';
+import { normalizeOrgId, type ScopeContext } from '../fourlib/fourlib.types.js';
 import { synthesizePatch } from '../mcp/patch-synth.js';
 import { MCP_BIND_STORE } from '../mcp/mcp.module.js';
 import type { SessionBindStore } from '../mcp/bind.js';
@@ -286,10 +287,29 @@ export class SessionService {
       return { ...turn, messages: [{ role: 'system', content: systemPrompt }, ...turn.messages] };
     };
     if (!this.gateway) return withSpeaker('');
-    const ctx = {
+    /**
+     * 生产口径 ctx 只有调用者与项目，**刻意不带 orgId**（B36-I14 复核结论，勿"修"）：
+     * 租户谓词由 provider 装配期绑定（`gateway/gateway.module.ts` 的 `createFourLibProvider`
+     * → `new PgFourLibProvider(pool, { orgId })`），`fourlib/provider.ts` 的 `resolveOrgId`
+     * 在 `explicit === undefined` 时回退绑定值。ctx 里补 orgId 不会修好任何东西，
+     * 只会把「装配期绑定被拿掉」这个真缺口盖住。
+     */
+    const ctx: ScopeContext = {
       userId: handle.userId,
       ...(handle.projectId ? { projectId: handle.projectId } : {}),
     };
+    /**
+     * 空结果可观测（B36-I14）：四库被租户谓词过滤成空与「本来没数据」在审计里原本完全同形。
+     * - `orgBound`：provider 是否绑定了组织。四库 provider 的绑定源与 `fourLibOrgIdFromConfig`
+     *   同源同键（`config.org.orgId` ← `DSH__ORG__ORGID`），故此处用同一来源推断；用可选链是因为
+     *   单测里的局部 config 可能只给 gateway 段（缺 org 段不该让审计炸掉）。
+     * - `ctxOrgId`：本轮 ctx 自带组织（normalizeOrgId 归一，缺省 null）。
+     * - `degraded: 'no-org'`：ctx 无组织 **且** provider 未绑组织 ⇒ 必读 `org_id IS NULL` 空间，
+     *   结果为空**不是**「没数据」。只做审计标注，不阻断对话（维持「四库失败不阻断」口径）。
+     */
+    const ctxOrgId = normalizeOrgId(ctx.orgId);
+    const orgBound = normalizeOrgId(this.config?.org?.orgId) !== null;
+    const degraded = ctxOrgId === null && !orgBound ? 'no-org' : undefined;
     try {
       const view = compressView(await assembleContextView(this.gateway, ctx), this.config?.gateway.context ?? {});
       const prompt = renderContextPrompt(view);
@@ -308,6 +328,10 @@ export class SessionService {
           params: view.params.length,
           conflicts: view.conflicts.length,
           injected: prompt.length > 0,
+          // B36-I14 新增观测量（不改动上面既有字段名与语义；不新增审计 action）
+          orgBound,
+          ctxOrgId,
+          ...(degraded ? { degraded } : {}),
         },
       });
       if (!prompt) return withSpeaker('');
