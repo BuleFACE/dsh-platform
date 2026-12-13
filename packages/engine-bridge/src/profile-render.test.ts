@@ -3,6 +3,7 @@ import {
   MCP_CLIENT_PACKAGE,
   PERSONA_PLUGIN_ID,
   PERSONA_PLUGIN_PACKAGE,
+  PLATFORM_PLUGIN_PACKAGES,
   RenderProfilePatchError,
   renderProfilePatch,
   type ProviderRoute,
@@ -293,6 +294,106 @@ describe('renderProfilePatch · B37-I02 人设落成 dsh-persona 插件行', () 
       { name: 'memory', package: '@dsh/plugin-memory', reason: 'regular-npm-plugin', detail: expect.any(String) },
     ]);
     expect(yaml).not.toContain('plugin-memory');
+  });
+});
+
+describe('renderProfilePatch · B37-I03a 平台自带插件档', () => {
+  const FOURLIB = '@dsh/dsh-plugin-fourlib-context';
+
+  it('判据 1：命平台档 → `- id: plugin-…` + `name: <平台包名>` + config 原样透传', () => {
+    const preset = makePreset({
+      plugins: [
+        {
+          name: 'fourlib-context',
+          package: FOURLIB,
+          config: { enabled: true, order: 100, slots: { memory: true } },
+        },
+      ],
+    });
+
+    const result = renderProfilePatch(preset, ORG, ROUTES);
+    const yaml = result.patchYamlText;
+
+    expect(yaml).toContain('- insert:');
+    expect(yaml).toContain('- id: "plugin-fourlib-context"');
+    expect(yaml).toContain(`name: "${FOURLIB}"`);
+    // config 原样透传（标量 + 嵌套对象）
+    expect(yaml).toContain('enabled: true');
+    expect(yaml).toContain('order: 100');
+    expect(yaml).toContain('slots:');
+    expect(yaml).toContain('memory: true');
+    // 命中平台档即不落 unrendered
+    expect(result.unrendered).toEqual([]);
+    // 既有档位不受影响
+    expect(yaml).toContain(`name: "${PERSONA_PLUGIN_PACKAGE}"`);
+  });
+
+  it('判据 1·空 config → `config: {}`（与 dsh 自带包档同一形状）', () => {
+    const preset = makePreset({ plugins: [{ name: 'fourlib-context', package: FOURLIB, config: {} }] });
+
+    expect(renderProfilePatch(preset, ORG, ROUTES).patchYamlText).toContain('config: {}');
+  });
+
+  it('判据 1·给 platformPluginRuntimeDir → `name` 落运行时卷内绝对路径（免 profile 侧投放）', () => {
+    const preset = makePreset({
+      plugins: [{ name: 'fourlib-context', package: FOURLIB, config: { enabled: true } }],
+    });
+
+    const result = renderProfilePatch(preset, ORG, ROUTES, {
+      platformPluginRuntimeDir: '/app/runtime/dsh',
+    });
+    const entry = PLATFORM_PLUGIN_PACKAGES.get(FOURLIB)?.runtimeEntry;
+
+    expect(entry).toBeDefined();
+    expect(result.patchYamlText).toContain(
+      `name: "/app/runtime/dsh/${entry as string}"`,
+    );
+  });
+
+  it('判据 2（回归）：未登记第三方 npm 包仍进 unrendered[]，不因新档被放开', () => {
+    const preset = makePreset({
+      plugins: [
+        { name: 'fourlib-context', package: FOURLIB, config: {} },
+        { name: 'memory', package: '@dsh/plugin-memory', config: { window: 20 } },
+        { name: 'kb', package: '@dsh/plugin-kb', config: { endpoint: 'https://kb.local' } },
+      ],
+    });
+
+    const result = renderProfilePatch(preset, ORG, ROUTES);
+    const yaml = result.patchYamlText;
+
+    expect(result.unrendered).toEqual([
+      { name: 'memory', package: '@dsh/plugin-memory', reason: 'regular-npm-plugin', detail: expect.any(String) },
+      { name: 'kb', package: '@dsh/plugin-kb', reason: 'regular-npm-plugin', detail: expect.any(String) },
+    ]);
+    expect(yaml).not.toContain('plugin-memory');
+    expect(yaml).not.toContain('plugin-kb');
+  });
+
+  it('判据 3（回归）：平台档与 mcp / 本地脚本 / persona 混排，三类既有行形状不回退', () => {
+    const preset = makePreset({
+      plugins: [
+        { name: 'fourlib-context', package: FOURLIB, config: { enabled: true } },
+        { name: 'docs-mcp', package: MCP_CLIENT_PACKAGE, config: { url: 'https://mcp.local/docs' } },
+        { name: 'echo-abs', package: '/app/runtime/dsh/plugins/llm-echo.mjs', config: {} },
+        { name: 'persona-explicit', package: PERSONA_PLUGIN_PACKAGE, config: { suffix: '（尾）' } },
+        { name: 'third', package: '@dsh/plugin-third', config: {} },
+      ],
+    });
+
+    const result = renderProfilePatch(preset, ORG, ROUTES);
+    const yaml = result.patchYamlText;
+
+    expect(yaml).toContain('- id: "plugin-fourlib-context"');
+    expect(yaml).toContain('- id: "plugin-persona-explicit"');
+    expect(yaml).toContain('suffix: "（尾）"');
+    expect(yaml).toContain('- id: "mcp-docs-mcp"');
+    expect(yaml).toContain('serverName: "docs-mcp"');
+    expect(yaml).toContain('name: "/app/runtime/dsh/plugins/llm-echo.mjs"');
+    expect(yaml).toContain(`- id: "${PERSONA_PLUGIN_ID}"`);
+    expect(result.unrendered).toEqual([
+      { name: 'third', package: '@dsh/plugin-third', reason: 'regular-npm-plugin', detail: expect.any(String) },
+    ]);
   });
 });
 

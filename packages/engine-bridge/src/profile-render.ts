@@ -11,7 +11,11 @@
  *       `name` 一律绝对路径（相对路径按 patch 文件目录解析，实测 ModuleNotFoundError）；
  *    ③ **dsh 自带包**（白名单 `DSH_BUNDLED_PLUGIN_PACKAGES`，当前仅 `@deepseek-ai/dsh-persona`）
  *       → `- insert:` 下的同名插件行（自带包随引擎镜像就位，不需要插件市场安装）；
- *    ④ 其余 npm 插件类型**不渲染进行内**，进 `unrendered[]` 由回执列出，不静默丢。
+ *    ④ **平台自带插件**（登记表 `PLATFORM_PLUGIN_PACKAGES`，B37-I03a）：仓库内平台自建包
+ *       （如 `@dsh/dsh-plugin-fourlib-context`）→ `- insert:` 下的插件行，`id` 前缀 `plugin-`，
+ *       `config` 原样透传。**只认登记表成员**；未登记的外部 npm 包仍进 `unrendered[]`，
+ *       本档不放开第三方安装链路；
+ *    ⑤ 其余 npm 插件类型**不渲染进行内**，进 `unrendered[]` 由回执列出，不静默丢。
  *  - 预设 `systemPrompt`（人设 / 指令 + 组织段）由 **`@deepseek-ai/dsh-persona` 插件行**承载
  *    （`config.prefix`），不再只是注释留痕（B37-I02 决策 B：persona 只有插件行一条真相源，
  *    `SessionOpenRequest.systemPrompt` 在桥适配器侧不消费）。
@@ -45,6 +49,56 @@ export const PERSONA_PLUGIN_ID = 'dsh-persona';
  * 追加成员必须先确认该包在引擎镜像内可得，否则产物会在引擎启动期 ModuleNotFoundError。
  */
 export const DSH_BUNDLED_PLUGIN_PACKAGES: ReadonlySet<string> = new Set([PERSONA_PLUGIN_PACKAGE]);
+
+/**
+ * 平台自带插件（B37-I03a）：**仓库内平台自建包**的登记表。
+ *
+ * 与另两档的区别：
+ *  - dsh 自带包（`DSH_BUNDLED_PLUGIN_PACKAGES`）随引擎镜像发布，永不需要投递；
+ *  - 第三方 npm 包（未登记）仍需插件市场/安装链路，本档一律不放开；
+ *  - 本档是「平台自己写、自己发、但要投递进运行时」的包，登记即视为平台承诺投递。
+ *
+ * `name` 的解析口径（**有实测依据，不是"应该能解析"**）：
+ *  1. 包名形态：dsh loader 的 bare specifier 解析基准是 **profile 目录**（`<DSH_HOME>/profiles/<p>/`），
+ *     不是运行时闭包根（`/app/runtime/dsh`）。实测：把包实体放进 `/app/runtime/dsh/node_modules/@deepseek-ai/`
+ *     后按包名加载仍报 `ModuleNotFoundError: Cannot find package`（`docs/reviews/B32-G1-回执.md:37-52`）；
+ *     改投到 `profiles/<p>/node_modules/` 后 `--dump-config` 退出码 0、引擎实载 `apply` 被调用
+ *     （同文件 C-1 复跑 §八）。⇒ 包名形态**必须**由部署期把包投进 profile 侧 `node_modules`。
+ *  2. 绝对路径形态：patch 行 `name` 为绝对路径时直接按文件 URL 加载，不经包解析
+ *     （`dsh-app-boot` 0.2.3-alpha.4 `src/index.ts:773` `isAbsolute(name) ? pathToFileURL(name).href : name`）；
+ *     实测口径：闭包 patch 里插件 `name` 用相对路径按 patch 目录解析 → `ModuleNotFoundError`，
+ *     绝对路径可挂载（`docs/reviews/B30-I27-回执.md:54`）。
+ *     ⇒ 绝对路径形态**免 profile 投放**，但要求包文件已在运行时卷内（入口见 `runtimeEntry`）。
+ *
+ * 因此本档 `name` 有两种口径，由 `RenderPatchOptions.platformPluginRuntimeDir` 选择：
+ *  - 缺省 → 落**包名**（与预设 manifest 同一标识，依赖部署期 profile 侧投放，口径 1）；
+ *  - 给值时 → 落**绝对路径** `<dir>/<runtimeEntry>`（免投放，口径 2）。
+ *
+ * 追加成员必须先落 `runtimeEntry` 与投递方式，否则产物会在引擎启动期 `ModuleNotFoundError`。
+ */
+export interface PlatformPluginEntry {
+  /** 平台自建包的包名（与预设插件清单 `package` 字段同一标识）。 */
+  readonly package: string;
+  /** 包入口文件在运行时卷内的相对路径（相对 `platformPluginRuntimeDir`）。 */
+  readonly runtimeEntry: string;
+  /** 登记理由 / 投递方式（写在代码里，便于审计"为什么不走第三方安装"）。 */
+  readonly note: string;
+}
+
+/** 平台自建插件登记表（包名 → 入口与投递说明）。当前仅四库上下文插件骨架。 */
+export const PLATFORM_PLUGIN_PACKAGES: ReadonlyMap<string, PlatformPluginEntry> = new Map([
+  [
+    '@dsh/dsh-plugin-fourlib-context',
+    {
+      package: '@dsh/dsh-plugin-fourlib-context',
+      runtimeEntry: 'plugins/dsh-plugin-fourlib-context/dist/index.js',
+      note: '平台自建四库上下文插件（B37-I03a 骨架），需部署期投递进运行时卷 plugins/ 或 profile node_modules',
+    },
+  ],
+]);
+
+/** 平台自带插件的 `id` 前缀（与 dsh 自带包档一致用 `plugin-`，档位靠登记表区分）。 */
+export const PLATFORM_PLUGIN_ID_PREFIX = 'plugin';
 
 /** 预设注册表行 id（base bundle 默认 `disabled: true`；SDK 形态需要时覆盖为 false）。 */
 export const PRESET_REGISTRY_PLUGIN_ID = 'agent-preset-registry';
@@ -110,6 +164,12 @@ export interface RenderUnrendered {
 export interface RenderPatchOptions {
   /** 本地脚本相对路径的解析基准目录；缺省时相对路径原样保留并进 `unrendered[]` 标注。 */
   localPluginBaseDir?: string;
+  /**
+   * 平台自带插件所在的运行时卷根目录（如 `/app/runtime/dsh`）；给值时平台档 `name` 落绝对路径
+   * `<dir>/<runtimeEntry>`（免 profile 侧投放），缺省落包名（依赖部署期 profile 侧投放）。
+   * 口径与依据见 `PLATFORM_PLUGIN_PACKAGES` 注释。
+   */
+  platformPluginRuntimeDir?: string;
 }
 
 /** 渲染结果。 */
@@ -301,6 +361,7 @@ export function renderProfilePatch(
   const mcpPlugins: RenderPlugin[] = [];
   const localPlugins: RenderPlugin[] = [];
   const bundledPlugins: RenderPlugin[] = [];
+  const platformPlugins: RenderPlugin[] = [];
 
   for (const plugin of preset.plugins) {
     if (plugin.package === MCP_CLIENT_PACKAGE) {
@@ -316,11 +377,17 @@ export function renderProfilePatch(
       bundledPlugins.push(plugin);
       continue;
     }
+    // 平台自带插件（登记表）：仓库内平台自建包，登记即视为平台承诺投递（口径见登记表注释）。
+    // 未登记的外部 npm 包不命中此档，继续走 unrendered[]。
+    if (PLATFORM_PLUGIN_PACKAGES.has(plugin.package)) {
+      platformPlugins.push(plugin);
+      continue;
+    }
     unrendered.push({
       name: plugin.name,
       package: plugin.package,
       reason: 'regular-npm-plugin',
-      detail: '非 mcp-client / 本地脚本 / dsh 自带包的第三方 npm 插件，SDK 进程级 patch 暂不映射；归平台插件市场或后续装配 issue',
+      detail: '非 mcp-client / 本地脚本 / dsh 自带包 / 平台自带插件的第三方 npm 插件，SDK 进程级 patch 暂不映射；归平台插件市场或后续装配 issue',
     });
   }
 
@@ -337,7 +404,8 @@ export function renderProfilePatch(
   lines.push(`- id: ${yamlQuote(PRESET_REGISTRY_PLUGIN_ID)}`);
   lines.push('  disabled: false');
 
-  // `- insert:` 新插件行：persona 行 + dsh 自带包行 + mcp-client 行 + 本地脚本行（id 唯一、可幂等重渲染覆盖）。
+  // `- insert:` 新插件行：persona 行 + dsh 自带包行 + 平台自带插件行 + mcp-client 行 + 本地脚本行
+  // （id 唯一、可幂等重渲染覆盖；档位顺序固定，便于快照比对）。
   const insertRows: string[] = [];
 
   // 人设行（B37-I02 决策 B）：`systemPrompt` 落成 dsh 自带包 persona 插件行（不再只出注释）。
@@ -361,6 +429,27 @@ export function renderProfilePatch(
     insertRows.push(`      name: ${yamlQuote(plugin.package)}`);
     const configEntries = Object.entries(plugin.config);
     if (configEntries.length === 0) {
+      insertRows.push('      config: {}');
+    } else {
+      insertRows.push('      config:');
+      insertRows.push(...emitConfigLines(plugin.config, '        '));
+    }
+  }
+
+  // 平台自带插件（登记表）行：`id` 前缀 `plugin-`，`config` 原样透传。
+  // `name` 两口径（依据见 `PLATFORM_PLUGIN_PACKAGES` 注释）：给 `platformPluginRuntimeDir` 时落绝对路径
+  // （直接文件 URL 加载，免 profile 侧投放）；缺省落包名（需部署期把包投进 profile `node_modules`）。
+  const platformRuntimeDir = options.platformPluginRuntimeDir?.trim();
+  for (const plugin of platformPlugins) {
+    const entry = PLATFORM_PLUGIN_PACKAGES.get(plugin.package);
+    const id = `${PLATFORM_PLUGIN_ID_PREFIX}-${sanitizeSegment(plugin.name)}`;
+    const name = platformRuntimeDir !== undefined && platformRuntimeDir !== '' && entry !== undefined
+      ? path.resolve(platformRuntimeDir, entry.runtimeEntry)
+      : plugin.package;
+    insertRows.push(`    - id: ${yamlQuote(id)}`);
+    insertRows.push(`      name: ${yamlQuote(name)}`);
+    const platformConfigEntries = Object.entries(plugin.config);
+    if (platformConfigEntries.length === 0) {
       insertRows.push('      config: {}');
     } else {
       insertRows.push('      config:');
