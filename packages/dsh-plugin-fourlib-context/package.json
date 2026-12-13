@@ -1,0 +1,20 @@
+{
+  "name": "@dsh/dsh-plugin-fourlib-context",
+  "version": "0.0.0",
+  "private": true,
+  "description": "平台自带插件骨架：四库上下文投影（B37-I03a 只落骨架与装配口径，四库取数归 I03b）",
+  "type": "module",
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "license": "MIT"
+}
