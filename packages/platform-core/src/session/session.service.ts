@@ -39,9 +39,12 @@ const BINDING_ATTEMPTS_MAX = 3;
  * 白名单不含 `config.loader.ts`，故上限从**既有**注入 config 的同义段读，读不到再读进程环境。
  */
 const DEFAULT_TURN_QUEUE_MAX = 8;
-/** 环境键：`DSH__SESSION__TURNQUEUE__MAX`（yaml 侧同义键 `session.turnQueue.max`）。 */
+/** 环境键：`DSH__SESSION__TURNQUEUE__MAX` / `...__DEFAULTRETRYAFTERMS`（yaml 侧同义键 `session.turnQueue.*`）。 */
 const TURN_QUEUE_MAX_ENV = 'DSH__SESSION__TURNQUEUE__MAX';
-/** 队列满时给网关的重投建议：没有历史轮次时长可用时的缺省值 / 下限 / 上限（毫秒）。 */
+const DEFAULT_RETRY_AFTER_ENV = 'DSH__SESSION__TURNQUEUE__DEFAULTRETRYAFTERMS';
+/** 队列满时给网关的重投建议：取近 N 条本会话 `session.turn` 审计 `latencyMs` 的中位数。 */
+const RETRY_AFTER_SAMPLES = 5;
+/** 无历史审计可用时的缺省值（**缺省，非实测**）/ 下限 / 上限（毫秒）。 */
 const DEFAULT_RETRY_AFTER_MS = 2_000;
 const MIN_RETRY_AFTER_MS = 500;
 const MAX_RETRY_AFTER_MS = 30_000;
@@ -65,6 +68,11 @@ export class SessionRegistryError extends Error {
   }
 }
 
+/** 退避建议取值域：`[500ms, 30s]`，并保证是被取整的正数。 */
+function clampRetryAfterMs(value: number): number {
+  return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, Math.round(value)));
+}
+
 /** 一轮取闸的结果：是否真的排过队、排了多久。 */
 interface TurnTicket {
   queued: boolean;
@@ -75,8 +83,6 @@ interface TurnTicket {
 interface SessionTurnGate {
   running: boolean;
   queue: Array<() => void>;
-  /** 上一轮持闸时长（毫秒）：给「队列满」的 `retryAfterMs` 做估算。 */
-  lastTurnMs?: number;
 }
 
 /**
@@ -426,20 +432,33 @@ export class SessionService {
   }
 
   /**
-   * B37-I04：排队上限。读既有注入 config 的 `session.turnQueue.max`，其次进程环境
-   * `DSH__SESSION__TURNQUEUE__MAX`；非法值（非整数 / 负数 / 空）一律回落默认 8。
+   * B37-I04：排队上限与缺省退避。读**既有**注入 config 的 `session.turnQueue.*`，其次进程环境；
+   * 非法值一律回落缺省（上限 8、退避 2s）。`config.loader.ts` 不在本 issue 白名单，故不加类型化键。
    */
   private turnQueueMax(): number {
-    const fromConfig = (this.config as { session?: { turnQueue?: { max?: unknown } } } | undefined)?.session
-      ?.turnQueue?.max;
-    const raw = fromConfig ?? process.env[TURN_QUEUE_MAX_ENV];
+    const parsed = this.turnQueueNumber('max', TURN_QUEUE_MAX_ENV);
+    return parsed !== undefined && parsed >= 0 ? parsed : DEFAULT_TURN_QUEUE_MAX;
+  }
+
+  private defaultRetryAfterMs(): number {
+    const parsed = this.turnQueueNumber('defaultRetryAfterMs', DEFAULT_RETRY_AFTER_ENV);
+    return parsed !== undefined && parsed > 0
+      ? clampRetryAfterMs(parsed)
+      : DEFAULT_RETRY_AFTER_MS;
+  }
+
+  private turnQueueNumber(field: 'max' | 'defaultRetryAfterMs', envKey: string): number | undefined {
+    const fromConfig = (
+      this.config as { session?: { turnQueue?: Record<string, unknown> } } | undefined
+    )?.session?.turnQueue?.[field];
+    const raw = fromConfig ?? process.env[envKey];
     const parsed =
       typeof raw === 'number'
         ? raw
         : typeof raw === 'string' && raw.trim() !== ''
           ? Number(raw)
           : Number.NaN;
-    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_TURN_QUEUE_MAX;
+    return Number.isSafeInteger(parsed) ? parsed : undefined;
   }
 
   private gateOf(sessionId: string): SessionTurnGate {
@@ -451,40 +470,81 @@ export class SessionService {
   }
 
   /**
-   * 队列满时的退避建议：优先用上一轮持闸时长（同会话轮次时长是最接近的估计），
-   * 没有历史则用 2s 缺省；统一夹在 [500ms, 30s] 内，保证**永远是正数**。
+   * 队列满时的退避建议（**有依据，不是常数**）：
+   * 取本会话最近 `RETRY_AFTER_SAMPLES` (=5) 条 `session.turn` 审计的 `latencyMs` 中位数 ——
+   * 同会话的历史轮次时长就是"这一轮大概还要多久"的最接近估计；中位数抗单条毛刺。
+   * 取不到（审计没开 / 无历史 / 查询失败）→ 配置缺省值（默认 2s，**缺省非实测**）。
+   * 两种情况都统一 clamp 到 [500ms, 30s]，保证返回**永远是正数**。
    */
-  private retryAfterMsOf(gate: SessionTurnGate): number {
-    const last = gate.lastTurnMs;
-    const base = last !== undefined && last > 0 ? last : DEFAULT_RETRY_AFTER_MS;
-    return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, Math.round(base)));
+  private async retryAfterMsOf(sessionId: string): Promise<number> {
+    const samples = await this.recentTurnLatencies(sessionId);
+    if (samples.length === 0) return this.defaultRetryAfterMs();
+    const sorted = [...samples].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    const median =
+      sorted.length % 2 === 1
+        ? (sorted[mid] as number)
+        : ((sorted[mid - 1] as number) + (sorted[mid] as number)) / 2;
+    return clampRetryAfterMs(median);
+  }
+
+  /**
+   * 读最近 N 条本会话 `session.turn` 审计的 `latencyMs`（`AuditService.query` 侧 `ORDER BY ts DESC`）。
+   * 审计查询是**观测手段**，任何失败都不许阻断本轮的 409 语义：直接当"无历史"处理。
+   */
+  private async recentTurnLatencies(sessionId: string): Promise<number[]> {
+    const query = (this.audit as { query?: AuditService['query'] }).query;
+    if (typeof query !== 'function') return [];
+    try {
+      const page = await query.call(this.audit, {
+        action: 'session.turn',
+        sessionId,
+        pageSize: RETRY_AFTER_SAMPLES,
+      });
+      return page.items
+        .map((item) => item.latencyMs)
+        .filter((value): value is number => typeof value === 'number' && value > 0);
+    } catch {
+      return [];
+    }
   }
 
   /**
    * 取闸（B37-I04）：
    * - 空闲 → 立刻拿到（`queued: false`）；
    * - 已有轮次在跑 → 进 FIFO 队列等（`queued: true`，票据带 `queueWaitMs`）；
-   * - 队列已满（≥ 上限）→ 立刻 `409 SESSION_BUSY` + `retryAfterMs`，**不排队**。
+   * - 队列已满（≥ 上限）→ `409 SESSION_BUSY` + `retryAfterMs`，**不排队**。
    *
-   * 取闸与放闸都是同步块（无 `await`），故同一会话任一时刻只有一个轮次持闸。
+   * `running` 的置位在第一个 `await` 之前（同步完成），故同一会话任一时刻只有一个轮次持闸；
+   * 只有「队列满」这一支需要 await 审计中位数，await 之后会重新读一次闸状态，避免把
+   * 期间已经空出来的闸误判成忙。
    */
-  private acquireTurn(sessionId: string): Promise<TurnTicket> {
+  private async acquireTurn(sessionId: string): Promise<TurnTicket> {
     const gate = this.gateOf(sessionId);
     if (!gate.running) {
       gate.running = true;
-      return Promise.resolve({ queued: false, queueWaitMs: 0 });
+      return { queued: false, queueWaitMs: 0 };
     }
     const max = this.turnQueueMax();
-    if (gate.queue.length >= max) {
-      return Promise.reject(
-        new SessionRegistryError(
-          409,
-          'SESSION_BUSY',
-          `会话 ${sessionId} 正在处理上一轮，排队已满（上限 ${max} 轮），请稍后重试`,
-          this.retryAfterMsOf(gate),
-        ),
-      );
+    if (gate.queue.length < max) return this.enqueueTurn(gate);
+
+    const retryAfterMs = await this.retryAfterMsOf(sessionId);
+    // 等审计查询期间闸可能已释放 / 换了新表项：按**最新**状态再判一次，绝不在空闲时回忙。
+    const current = this.gateOf(sessionId);
+    if (!current.running) {
+      current.running = true;
+      return { queued: false, queueWaitMs: 0 };
     }
+    if (current.queue.length < max) return this.enqueueTurn(current);
+    throw new SessionRegistryError(
+      409,
+      'SESSION_BUSY',
+      `会话 ${sessionId} 正在处理上一轮，排队已满（上限 ${max} 轮），请稍后重试`,
+      retryAfterMs,
+    );
+  }
+
+  private enqueueTurn(gate: SessionTurnGate): Promise<TurnTicket> {
     const enqueuedAt = Date.now();
     return new Promise<TurnTicket>((resolve) => {
       gate.queue.push(() => resolve({ queued: true, queueWaitMs: Date.now() - enqueuedAt }));
@@ -496,10 +556,9 @@ export class SessionService {
    * 无等待者 → 闸置空并摘掉表项，避免 Map 随会话数增长。
    * 调用点固定在 `stream()` 的 `finally`：成功 / 抛错 / 中断三条路径都释放。
    */
-  private releaseTurn(sessionId: string, heldMs: number): void {
+  private releaseTurn(sessionId: string): void {
     const gate = this.turnGates.get(sessionId);
     if (gate === undefined) return;
-    gate.lastTurnMs = heldMs;
     const next = gate.queue.shift();
     if (next !== undefined) {
       next();
@@ -522,7 +581,6 @@ export class SessionService {
      * 进程内即可：网关与平台都按单副本部署，跨副本由 agentd 的串行链兜底。
      */
     const ticket = await this.acquireTurn(sessionId);
-    const heldAt = Date.now();
     let status: 'success' | 'failure' = 'success';
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
@@ -551,7 +609,7 @@ export class SessionService {
       throw error;
     } finally {
       // 先放闸再落审计：排队中的下一轮不必等这条审计写完。
-      this.releaseTurn(sessionId, Date.now() - heldAt);
+      this.releaseTurn(sessionId);
       await this.audit.record({
         actor: handle.userId,
         scope: 'user',
