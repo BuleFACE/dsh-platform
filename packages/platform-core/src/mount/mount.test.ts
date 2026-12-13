@@ -81,6 +81,9 @@ function fakePool(): { query: (text: string) => Promise<{ rows: Record<string, u
 function mountEnv(privateKeyPem: string): Record<string, string | undefined> {
   return {
     DSH__SESSION__PG__URL: 'postgres://fake/db',
+    // B36-I16：四库面用**自己的**连接串（与 GatewayModule 同源同键），不再蹭 org/identity 的池
+    DSH__FOURLIB__PG__ENABLED: 'true',
+    DSH__FOURLIB__PG__URL: 'postgres://fake/dsh_fourlib',
     DSH__IDENTITY__ES256_PRIVATEKEY: privateKeyPem,
     DSH__IDENTITY__ES256_KID: 'dsh-1',
   };
@@ -698,6 +701,176 @@ describe('createMountRuntime · fourlib 面（B36-I02）', () => {
     const body = JSON.parse(res?.body ?? '{}') as { error?: { code?: string; details?: { required?: string } } };
     expect(body.error?.code).toBe('TOKEN_SCOPE_MISMATCH');
     expect(body.error?.details?.required).toBe('org:read');
+  });
+});
+
+/* ───────────────────────────── B36-I16 · 四库面用独立的池 ───────────────────────────── */
+
+describe('createMountRuntime · 四库池隔离（B36-I16，现网 P0）', () => {
+  const ORG_URL = 'postgres://fake/dsh';
+  const IDENTITY_URL = 'postgres://fake/dsh_identity';
+  const FOURLIB_URL = 'postgres://fake/dsh_fourlib';
+
+  /** 带标签的假池：`query` 够把 org / members 的 happy path 打通，`end` 记账供释放用例断言。 */
+  function labelledPool(label: string): {
+    label: string;
+    ends: () => number;
+    pool: { query: (text: string) => Promise<{ rows: Record<string, unknown>[] }>; end: () => Promise<void> };
+  } {
+    let ends = 0;
+    return {
+      label,
+      ends: () => ends,
+      pool: {
+        async query(text: string) {
+          const sql = text.toLowerCase();
+          if (sql.includes('from org_config') && sql.includes('org_id = $1')) return { rows: [ORG_ROW] };
+          if (sql.includes('insert into org_membership')) return { rows: [ORG_MEMBER_ROW] };
+          return { rows: [] };
+        },
+        async end() {
+          ends += 1;
+        },
+      },
+    };
+  }
+
+  function fullEnv(privateKeyPem: string): Record<string, string | undefined> {
+    return {
+      DSH__ORG__PG__URL: ORG_URL,
+      DSH__IDENTITY__PG__URL: IDENTITY_URL,
+      DSH__FOURLIB__PG__ENABLED: 'true',
+      DSH__FOURLIB__PG__URL: FOURLIB_URL,
+      DSH__IDENTITY__ES256_PRIVATEKEY: privateKeyPem,
+      DSH__IDENTITY__ES256_KID: 'dsh-1',
+    };
+  }
+
+  /** 每次 `createPool(connectionString)` 都记账并返回**按 connectionString 区分**的池对象。 */
+  function recordingPools(): {
+    calls: string[];
+    pools: Map<string, ReturnType<typeof labelledPool>>;
+    createPool: (connectionString: string) => never;
+  } {
+    const calls: string[] = [];
+    const pools = new Map<string, ReturnType<typeof labelledPool>>();
+    return {
+      calls,
+      pools,
+      createPool: (connectionString: string) => {
+        calls.push(connectionString);
+        const tagged = labelledPool(connectionString);
+        pools.set(connectionString, tagged);
+        return tagged.pool as never;
+      },
+    };
+  }
+
+  it('判据 1/2：四库面拿的是 DSH__FOURLIB__PG__URL 建的池，org / identity 各用各自的串，三者不混用', () => {
+    const { privateKeyPem } = keyPair();
+    const recorder = recordingPools();
+    let fourLibPoolSeen: unknown;
+    const run = createMountRuntime(fullEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: recorder.createPool,
+      // 只截获"交给四库 provider 的池对象"；服务实例本身用内存 provider，不碰真库。
+      createFourLibService: (p) => {
+        fourLibPoolSeen = p;
+        return new FourLibService(new MemoryFourLibProvider());
+      },
+      agentOwnership: ownershipStub(),
+    });
+
+    expect(run.status().fourlib).toBe('ready');
+    // 判据 1：三个面各按自己的 env 键建池（四库串**必须**出现；旧实现这里是 0 次）
+    expect([...recorder.calls].sort()).toEqual([FOURLIB_URL, ORG_URL, IDENTITY_URL].sort());
+    // 交给四库 provider 的，正是按四库串建出来的那个池对象
+    expect(fourLibPoolSeen).toBe(recorder.pools.get(FOURLIB_URL)?.pool);
+    // 判据 2：即便 org 池存在，四库池也是独立对象（旧实现会直接复用 `orgRuntime.pool`）
+    expect(fourLibPoolSeen).not.toBe(recorder.pools.get(ORG_URL)?.pool);
+    expect(fourLibPoolSeen).not.toBe(recorder.pools.get(IDENTITY_URL)?.pool);
+  });
+
+  it('判据 3：没有 DSH__FOURLIB__PG__URL 时不建四库池、fourlib 403（不回落 org 池）', async () => {
+    const { privateKeyPem } = keyPair();
+    const recorder = recordingPools();
+    // org / identity 都有 PG，唯独四库没配——旧实现会把 org 池塞给四库 provider（本用例要求不得如此）
+    const run = createMountRuntime(
+      {
+        DSH__ORG__PG__URL: ORG_URL,
+        DSH__IDENTITY__PG__URL: IDENTITY_URL,
+        DSH__IDENTITY__ES256_PRIVATEKEY: privateKeyPem,
+        DSH__IDENTITY__ES256_KID: 'dsh-1',
+      },
+      { now: () => NOW, createPool: recorder.createPool, agentOwnership: ownershipStub() },
+    );
+
+    expect(recorder.calls).not.toContain(FOURLIB_URL);
+    expect(run.fourLibService).toBeUndefined();
+    expect(run.status().fourlib).toBe('dormant');
+
+    const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
+    const token = service
+      .issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['org:read', 'org:write'] })
+      .token;
+    const res = await run.handle({
+      method: 'GET',
+      url: '/v1/orgs/org-a/fourlib/resource?resourceType=rule&scope=platform',
+      headers: bearer(token),
+    });
+    expect(res?.status).toBe(403);
+    const body = JSON.parse(res?.body ?? '{}') as { error?: { code?: string; message?: string } };
+    expect(body.error?.code).toBe('FORBIDDEN');
+    // 证明拦下它的是"四库面休眠"这条，而不是平台令牌验签（否则只是一条通用 403）
+    expect(body.error?.message).toContain('四库');
+  });
+
+  it('判据 4：close()/onModuleDestroy() 只 end 四库池，org / identity 的池不代管，且幂等', async () => {
+    const { privateKeyPem } = keyPair();
+    const recorder = recordingPools();
+    const run = createMountRuntime(fullEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: recorder.createPool,
+      agentOwnership: ownershipStub(),
+    });
+
+    expect(recorder.pools.get(FOURLIB_URL)?.ends()).toBe(0);
+    await run.close();
+    expect(recorder.pools.get(FOURLIB_URL)?.ends()).toBe(1);
+    // org / identity 的池生命周期归各自运行时，本运行时不该碰
+    expect(recorder.pools.get(ORG_URL)?.ends()).toBe(0);
+    expect(recorder.pools.get(IDENTITY_URL)?.ends()).toBe(0);
+    // 幂等：重复 close / Nest 钩子都只 end 一次
+    await run.close();
+    await run.onModuleDestroy();
+    expect(recorder.pools.get(FOURLIB_URL)?.ends()).toBe(1);
+  });
+
+  it('判据 5：DSH__FOURLIB__PG__ENABLED=true 但 URL 为空 → 装配期 fail-closed 抛错', () => {
+    const { privateKeyPem } = keyPair();
+    const recorder = recordingPools();
+    expect(() =>
+      createMountRuntime(
+        {
+          DSH__SESSION__PG__URL: 'postgres://fake/db',
+          DSH__FOURLIB__PG__ENABLED: 'true',
+          DSH__IDENTITY__ES256_PRIVATEKEY: privateKeyPem,
+          DSH__IDENTITY__ES256_KID: 'dsh-1',
+        },
+        { now: () => NOW, createPool: recorder.createPool, agentOwnership: ownershipStub() },
+      ),
+    ).toThrow(/DSH__FOURLIB__PG__URL/);
+    // 抛错发生在四库池创建之前：绝不带着"错库"起来
+    expect(recorder.calls).not.toContain(FOURLIB_URL);
+  });
+
+  it('判据 5 反面：ENABLED=false 且 URL 空 → 仍是休眠（403），不抛错', () => {
+    const run = createMountRuntime(
+      { DSH__SESSION__PG__URL: 'postgres://fake/db', DSH__FOURLIB__PG__ENABLED: 'false' },
+      { now: () => NOW, createPool: () => fakePool() as never, agentOwnership: ownershipStub() },
+    );
+    expect(run.status().fourlib).toBe('dormant');
+    expect(run.fourLibService).toBeUndefined();
   });
 });
 
