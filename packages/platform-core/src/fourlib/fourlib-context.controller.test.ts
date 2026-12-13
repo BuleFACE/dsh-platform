@@ -1,0 +1,396 @@
+/**
+ * B37-I06 · `GET /v1/fourlib/context` 单测。
+ *
+ * 覆盖 issue #446 判据 1–6：
+ *   1. 令牌：未配置 / 错 / Bearer 与 X-Dsh-Service-Token 两种写法（走**真** TokenService，经 createMountRuntime 接线）；
+ *   2. 身份：无 org claim ⇒ 400 ORG_REQUIRED；头与 claims 冲突 ⇒ 403 ORG_MISMATCH；绝不回退默认组织；
+ *   3. 响应形状逐块（含 `{}` 空视图）；用**真**插件 `parseView` 在独立 harness 里另证（见回执证据）；
+ *   4. 租户隔离：org-a 数据不出现在 org-b 响应；
+ *   5. 审计 1 条 `fourlib.context.serve`，payload 无 value 正文；
+ *   6. 超限截断且标注、不抛错。
+ *
+ * 本机跑不了 vitest（node v22 / engines>=24，豁免），验收由 CI 承担。
+ */
+
+import { generateKeyPairSync } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+
+import { TokenService } from '../identity/token.service.js';
+import { FourLibService } from './fourlib.service.js';
+import { MemoryFourLibProvider } from './memory-provider.js';
+import type { ResourceInput } from './fourlib.types.js';
+import {
+  FourLibContextController,
+  FOURLIB_CONTEXT_AUDIT_ACTION,
+  type FourLibContextAuthPort,
+  type FourLibContextControllerOptions,
+} from './fourlib-context.controller.js';
+import { createMountRuntime } from '../mount/mount.runtime.js';
+import type { AuditEventInput } from '../audit/audit.types.js';
+
+const NOW = Date.parse('2026-12-04T00:00:00.000Z');
+
+/* ───────────────────────────── 夹具 ───────────────────────────── */
+
+function seed(provider: MemoryFourLibProvider, input: ResourceInput): Promise<unknown> {
+  return provider.upsert(input);
+}
+
+function okAuth(claims: {
+  orgId: string;
+  actorType: 'user' | 'service' | 'agent';
+  subject: string;
+  userId?: string;
+  assistantId?: string;
+}): FourLibContextAuthPort {
+  return { authorize: () => ({ ok: true, claims }) };
+}
+
+function failAuth(): FourLibContextAuthPort {
+  return { authorize: () => ({ ok: false, status: 401, code: 'UNAUTHORIZED', message: '缺少服务令牌' }) };
+}
+
+interface AuditSpy {
+  port: (input: AuditEventInput) => Promise<void>;
+  events: AuditEventInput[];
+}
+
+function auditSpy(throwOnWrite = false): AuditSpy {
+  const events: AuditEventInput[] = [];
+  return {
+    events,
+    port: async (input) => {
+      if (throwOnWrite) throw new Error('audit down');
+      events.push(input);
+    },
+  };
+}
+
+function makeController(opts: {
+  provider: MemoryFourLibProvider;
+  auth: FourLibContextAuthPort;
+  audit?: (input: AuditEventInput) => Promise<void>;
+  limits?: FourLibContextControllerOptions['limits'];
+}): FourLibContextController {
+  return new FourLibContextController({
+    auth: opts.auth,
+    service: new FourLibService(opts.provider),
+    ...(opts.audit === undefined ? {} : { audit: opts.audit }),
+    ...(opts.limits === undefined ? {} : { limits: opts.limits }),
+  });
+}
+
+function get(headers: Record<string, string | undefined> = {}) {
+  return { method: 'GET', path: '/v1/fourlib/context', headers };
+}
+
+function bodyOf(res: { body: string }): Record<string, unknown> {
+  return JSON.parse(res.body) as Record<string, unknown>;
+}
+
+/* ───────────────────────────── 判据 3 / 4：形状与租户 ───────────────────────────── */
+
+describe('FourLibContextController · 形状 / 租户（判据 3/4）', () => {
+  async function seeded(): Promise<MemoryFourLibProvider> {
+    const p = new MemoryFourLibProvider();
+    await seed(p, { resourceType: 'memory', scope: 'platform', key: 'm-1', value: '记忆一', orgId: 'org-a' });
+    await seed(p, { resourceType: 'knowledge', scope: 'platform', key: 'kb-1', value: '知识一', orgId: 'org-a' });
+    await seed(p, { resourceType: 'rule', scope: 'platform', key: 'r-1', value: '规则一', orgId: 'org-a' });
+    await seed(p, { resourceType: 'param', scope: 'platform', key: 'p-1', value: '4096', orgId: 'org-a' });
+    // 冲突对：platform 与 user 层同 key 不同值（user 层只有 user 令牌才能看到）
+    await seed(p, { resourceType: 'knowledge', scope: 'platform', key: 'kb-c', value: '公共版', orgId: 'org-a' });
+    await seed(p, { resourceType: 'knowledge', scope: 'user', scopeId: 'u-1', key: 'kb-c', value: '个人版', orgId: 'org-a' });
+    await seed(p, { resourceType: 'knowledge', scope: 'user', scopeId: 'u-1', key: 'kb-u', value: '个人知识', orgId: 'org-a' });
+    // 另一组织的数据
+    await seed(p, { resourceType: 'knowledge', scope: 'platform', key: 'kb-b', value: 'B 组织知识', orgId: 'org-b' });
+    return p;
+  }
+
+  it('五个块名齐全、字段对齐插件 parseView（memory/params 标量，knowledge/rules 带 status+scopes，conflicts 带 scopes）', async () => {
+    const provider = await seeded();
+    const audit = auditSpy();
+    const controller = makeController({
+      provider,
+      auth: okAuth({ orgId: 'org-a', actorType: 'service', subject: 'svc-1' }),
+      audit: audit.port,
+    });
+
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(200);
+    const body = bodyOf(res);
+
+    // service 令牌 = 只有 platform 层：user 层知识不可见，kb-c 无冲突
+    expect(body.memory).toEqual([{ key: 'm-1', value: '记忆一' }]);
+    expect(body.params).toEqual([{ key: 'p-1', value: '4096' }]);
+    expect(body.rules).toEqual([{ key: 'r-1', value: '规则一', status: 'unique', scopes: ['platform'] }]);
+    const knowledge = body.knowledge as Array<Record<string, unknown>>;
+    const kbKeys = knowledge.map((e) => e.key);
+    expect(kbKeys).toEqual(['kb-1', 'kb-c']); // 码位序、只 platform 层
+    expect(knowledge.every((e) => e.status === 'unique' && Array.isArray(e.scopes))).toBe(true);
+    expect(body.conflicts).toEqual([]);
+
+    // 租户隔离：org-b 的 kb-b 一条都不许出现（判据 4）
+    expect(kbKeys).not.toContain('kb-b');
+  });
+
+  it('user 令牌（act=user）额外下放 user 层：个人知识出现、kb-c 标 conflict', async () => {
+    const provider = await seeded();
+    const controller = makeController({
+      provider,
+      auth: okAuth({ orgId: 'org-a', actorType: 'user', subject: 'u-1', userId: 'u-1' }),
+    });
+
+    const body = bodyOf(await controller.handleHttp(get()));
+    const knowledge = body.knowledge as Array<Record<string, unknown>>;
+    const kbKeys = knowledge.map((e) => e.key);
+    expect(kbKeys).toContain('kb-u');
+
+    const conflictEntry = knowledge.find((e) => e.key === 'kb-c');
+    expect(conflictEntry?.status).toBe('conflict');
+    expect(conflictEntry?.scopes).toEqual(['user', 'platform']);
+    expect(body.conflicts).toEqual([{ key: 'kb-c', scopes: ['user', 'platform'] }]);
+  });
+
+  it('org-b 令牌只看到 org-b 的数据（判据 4 反向）', async () => {
+    const provider = await seeded();
+    const controller = makeController({
+      provider,
+      auth: okAuth({ orgId: 'org-b', actorType: 'service', subject: 'svc-b' }),
+    });
+    const body = bodyOf(await controller.handleHttp(get()));
+    const kbKeys = (body.knowledge as Array<Record<string, unknown>>).map((e) => e.key);
+    expect(kbKeys).toEqual(['kb-b']);
+    expect(kbKeys).not.toContain('kb-1');
+    expect(body.memory).toEqual([]);
+  });
+
+  it('空视图返回合法 `{}`（插件按"本轮无上下文"处理，不记降级）', async () => {
+    const controller = makeController({
+      provider: new MemoryFourLibProvider(),
+      auth: okAuth({ orgId: 'org-a', actorType: 'service', subject: 'svc-1' }),
+    });
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(200);
+    expect(bodyOf(res)).toEqual({});
+  });
+
+  it('非 GET/HEAD ⇒ 404；错路径 ⇒ 404', async () => {
+    const controller = makeController({
+      provider: new MemoryFourLibProvider(),
+      auth: okAuth({ orgId: 'org-a', actorType: 'service', subject: 'svc-1' }),
+    });
+    expect((await controller.handleHttp({ method: 'POST', path: '/v1/fourlib/context', headers: {} })).status).toBe(404);
+    expect((await controller.handleHttp({ method: 'GET', path: '/v1/fourlib/contextX', headers: {} })).status).toBe(404);
+  });
+});
+
+/* ───────────────────────────── 判据 2：身份 ───────────────────────────── */
+
+describe('FourLibContextController · 身份（判据 2）', () => {
+  it('无 org claim ⇒ 400 ORG_REQUIRED（绝不回退默认组织）', async () => {
+    const controller = makeController({
+      provider: new MemoryFourLibProvider(),
+      auth: okAuth({ orgId: '', actorType: 'service', subject: 'svc-1' }),
+    });
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(400);
+    expect(bodyOf(res)).toMatchObject({ error: { code: 'ORG_REQUIRED' } });
+  });
+
+  it('X-Dsh-Org-Id 与 claims 冲突 ⇒ 403 ORG_MISMATCH；一致则放行', async () => {
+    const provider = new MemoryFourLibProvider();
+    await seed(provider, { resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
+    const controller = makeController({
+      provider,
+      auth: okAuth({ orgId: 'org-a', actorType: 'service', subject: 'svc-1' }),
+    });
+
+    const mismatch = await controller.handleHttp(get({ 'x-dsh-org-id': 'org-b' }));
+    expect(mismatch.status).toBe(403);
+    expect(bodyOf(mismatch)).toMatchObject({ error: { code: 'ORG_MISMATCH' } });
+
+    const same = await controller.handleHttp(get({ 'x-dsh-org-id': 'org-a' }));
+    expect(same.status).toBe(200);
+  });
+
+  it('鉴权失败 ⇒ 401（原样透出 auth 端口的 status/code）', async () => {
+    const controller = makeController({ provider: new MemoryFourLibProvider(), auth: failAuth() });
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(401);
+    expect(bodyOf(res)).toMatchObject({ error: { code: 'UNAUTHORIZED' } });
+  });
+});
+
+/* ───────────────────────────── 判据 5：审计 ───────────────────────────── */
+
+describe('FourLibContextController · 审计（判据 5）', () => {
+  it('落 1 条 fourlib.context.serve；payload 只有计数、无 value 正文', async () => {
+    const provider = new MemoryFourLibProvider();
+    await seed(provider, { resourceType: 'knowledge', scope: 'platform', key: 'kb-1', value: '机密正文', orgId: 'org-a' });
+    const audit = auditSpy();
+    const controller = makeController({
+      provider,
+      auth: okAuth({ orgId: 'org-a', actorType: 'service', subject: 'svc-1' }),
+      audit: audit.port,
+    });
+
+    await controller.handleHttp(get());
+    expect(audit.events).toHaveLength(1);
+    const event = audit.events[0];
+    if (event === undefined) throw new Error('期望 1 条审计事件');
+    expect(event.action).toBe(FOURLIB_CONTEXT_AUDIT_ACTION);
+    expect(event.orgId).toBe('org-a');
+    // payload 键集固定；绝不含 value 正文
+    expect(Object.keys(event.payload ?? {}).sort()).toEqual(['counts', 'total', 'truncated']);
+    expect(JSON.stringify(event.payload)).not.toContain('机密正文');
+    const counts = (event.payload as { counts: Record<string, number> }).counts;
+    expect(counts.knowledge).toBe(1);
+  });
+
+  it('审计抛错只降级、不影响响应（旁路）', async () => {
+    const provider = new MemoryFourLibProvider();
+    await seed(provider, { resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
+    const controller = makeController({
+      provider,
+      auth: okAuth({ orgId: 'org-a', actorType: 'service', subject: 'svc-1' }),
+      audit: auditSpy(true).port,
+    });
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(200);
+  });
+});
+
+/* ───────────────────────────── 判据 6：截断 ───────────────────────────── */
+
+describe('FourLibContextController · 截断（判据 6）', () => {
+  it('超条数上限 ⇒ 每块截断 + body.truncated=true，不抛错', async () => {
+    const provider = new MemoryFourLibProvider();
+    for (const key of ['a', 'b', 'c']) {
+      await seed(provider, { resourceType: 'knowledge', scope: 'platform', key, value: key, orgId: 'org-a' });
+    }
+    const controller = makeController({
+      provider,
+      auth: okAuth({ orgId: 'org-a', actorType: 'service', subject: 'svc-1' }),
+      limits: { maxItemsPerBlock: 1, maxBytes: 64 * 1024 },
+    });
+    const body = bodyOf(await controller.handleHttp(get()));
+    expect((body.knowledge as unknown[]).length).toBe(1);
+    expect(body.truncated).toBe(true);
+  });
+
+  it('超字节上限 ⇒ 仍返回合法 JSON、带 truncated、不抛错', async () => {
+    const provider = new MemoryFourLibProvider();
+    await seed(provider, { resourceType: 'rule', scope: 'platform', key: 'r-1', value: 'x'.repeat(500), orgId: 'org-a' });
+    const controller = makeController({
+      provider,
+      auth: okAuth({ orgId: 'org-a', actorType: 'service', subject: 'svc-1' }),
+      limits: { maxItemsPerBlock: 10, maxBytes: 60 },
+    });
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(200);
+    const body = bodyOf(res);
+    expect(body.truncated).toBe(true);
+  });
+});
+
+/* ───────────────────────────── 判据 1：真令牌链路（经 createMountRuntime） ───────────────────────────── */
+
+describe('GET /v1/fourlib/context · 真平台令牌链路（判据 1）', () => {
+  function keyPem(): string {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    return privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  }
+  function fakePool() {
+    return { query: async () => ({ rows: [] as Record<string, unknown>[] }), end: async () => undefined };
+  }
+  function ownership() {
+    return { registerAssistant: async () => undefined };
+  }
+  function envWithKey(pem: string): Record<string, string | undefined> {
+    return {
+      DSH__SESSION__PG__URL: 'postgres://fake/db',
+      DSH__FOURLIB__PG__ENABLED: 'true',
+      DSH__FOURLIB__PG__URL: 'postgres://fake/fourlib',
+      DSH__IDENTITY__ES256_PRIVATEKEY: pem,
+      DSH__IDENTITY__ES256_KID: 'dsh-1',
+    };
+  }
+  function runtimeWith(pem: string) {
+    const provider = new MemoryFourLibProvider();
+    const service = new FourLibService(provider);
+    const runtime = createMountRuntime(envWithKey(pem), {
+      now: () => NOW,
+      createPool: () => fakePool() as never,
+      createFourLibService: () => service,
+      agentOwnership: ownership(),
+    });
+    return { runtime, provider };
+  }
+  function issue(pem: string, orgId: string, actorType: 'service' | 'user' = 'service', subject = 'svc-1'): string {
+    const ts = new TokenService({ privateKeyPem: pem, kid: 'dsh-1', now: () => NOW });
+    return ts.issue({ subject, orgId, actorType }).token;
+  }
+
+  it('缺令牌 ⇒ 401；错令牌 ⇒ 401', async () => {
+    const pem = keyPem();
+    const { runtime } = runtimeWith(pem);
+    const noToken = await runtime.handle({ method: 'GET', url: '/v1/fourlib/context', headers: {} });
+    expect(noToken?.status).toBe(401);
+    const bad = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: 'Bearer not-a-jwt' },
+    });
+    expect(bad?.status).toBe(401);
+  });
+
+  it('Bearer 与 X-Dsh-Service-Token 两种写法都能过（同一枚平台令牌）', async () => {
+    const pem = keyPem();
+    const { runtime, provider } = runtimeWith(pem);
+    await provider.upsert({ resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
+    const token = issue(pem, 'org-a');
+
+    const viaBearer = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(viaBearer?.status).toBe(200);
+    expect(JSON.parse(viaBearer?.body ?? '{}').params).toEqual([{ key: 'p', value: 'v' }]);
+
+    const viaHeader = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { 'x-dsh-service-token': token },
+    });
+    expect(viaHeader?.status).toBe(200);
+  });
+
+  it('令牌验签器未配置（无 ES256 私钥）⇒ 401（fail-closed，不是免鉴权）', async () => {
+    const pem = keyPem();
+    const provider = new MemoryFourLibProvider();
+    const service = new FourLibService(provider);
+    const runtime = createMountRuntime(
+      {
+        DSH__SESSION__PG__URL: 'postgres://fake/db',
+        DSH__FOURLIB__PG__ENABLED: 'true',
+        DSH__FOURLIB__PG__URL: 'postgres://fake/fourlib',
+        // 故意不给 DSH__IDENTITY__ES256_PRIVATEKEY ⇒ identity 休眠 ⇒ verifier undefined
+      },
+      {
+        now: () => NOW,
+        createPool: () => fakePool() as never,
+        createFourLibService: () => service,
+        agentOwnership: ownership(),
+      },
+    );
+    // 任意串都过不了：验签器没配 ⇒ 一律 401
+    const res = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: `Bearer ${issue(pem, 'org-a')}` },
+    });
+    expect(res?.status).toBe(401);
+    expect(JSON.parse(res?.body ?? '{}')).toMatchObject({ error: { code: 'TOKEN_MISCONFIGURED' } });
+  });
+});

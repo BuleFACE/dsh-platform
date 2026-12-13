@@ -559,9 +559,10 @@ describe('createMountRuntime · fourlib 面（B36-I02）', () => {
     expect(matchMountRoute('POST', '/v1/orgs/org-a/fourlib/resource')?.selfAuth).toBe(false);
   });
 
-  it('status().routes 带第 9 条（读的是 MOUNT_PATHS，没有硬编码字符串）', () => {
+  it('status().routes 带四库面（读的是 MOUNT_PATHS，没有硬编码字符串）', () => {
     const run = createMountRuntime({}, { now: () => NOW });
-    expect(MOUNT_PATHS).toHaveLength(9);
+    // B37-I06：新增第 10 条 `/v1/fourlib/context`（四库上下文合并视图）。
+    expect(MOUNT_PATHS).toHaveLength(10);
     expect(run.status().routes).toContain(FOURLIB_PATH_PREFIX);
     expect(run.status().routes).toEqual([...MOUNT_PATHS]);
   });
