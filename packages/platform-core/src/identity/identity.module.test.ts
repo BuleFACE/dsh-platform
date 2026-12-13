@@ -184,10 +184,11 @@ describe('I18 · 装配期输入校验', () => {
  * B37-I08：`AuthTokenController.adminToken` 的**装配**（不是控制器自身逻辑——那部分在
  * `service-auth.controller.test.ts` 已覆盖）。
  *
- * 只证明一件事：`DSH__AUDIT__ADMINTOKEN` 有值 ⇒ 这一行装配把凭据真传进去了；
- * 缺 / 空串 ⇒ 不传（控制器内 fail-closed）。
- * 判据用**行为**而不是读私有字段：过闸 ⇒ 走到凭据校验（假池必错 ⇒ 401）；
- * 不过闸 ⇒ 403 TOKEN_LONG_TTL_FORBIDDEN（且绝不降级成 1800s）。
+ * 口径变更（安全补丁：先验服务凭据、再判长效闸）：无凭据者的请求恒 `401`，**管理头对错在行为上
+ * 不可观测**——这正是目的（不许把共享密钥当有效性 oracle）。故这里退成两层断言：
+ *   1. 行为层：管理头 对/错/缺失/空串 四种组合一律 `401`，且响应体**逐字相同**；
+ *   2. 装配层：字段级证明 `DSH__AUDIT__ADMINTOKEN` 有值才真传进 `adminToken`，缺/空串 ⇒ 空串
+ *      （控制器内 fail-closed）。
  */
 describe('B37-I08 · 装配：管理凭据（DSH__AUDIT__ADMINTOKEN）注入长效档闸', () => {
   const ADMIN = 'adm-装配-凭据';
@@ -206,40 +207,49 @@ describe('B37-I08 · 装配：管理凭据（DSH__AUDIT__ADMINTOKEN）注入长�
     return { status: res.status, body: res.body };
   }
 
-  it('有 DSH__AUDIT__ADMINTOKEN ⇒ 装配传入 adminToken，长效闸放行（凭据那关才 401，不是 403）', async () => {
-    const runtime = createIdentityRuntime(
+  /** 装配层读私有字段：控制器逻辑已由行为用例覆盖，这里只证明「有没有真传进去」。 */
+  function adminTokenOf(runtime: ReturnType<typeof createIdentityRuntime>): unknown {
+    return (runtime.serviceAuthController as unknown as { adminToken?: unknown }).adminToken;
+  }
+
+  it('无凭据 + 管理头 对/错/缺失/空串 ⇒ 一律 401，且四种响应体逐字相同（密钥不可探测）', async () => {
+    const withAdmin = createIdentityRuntime(
       { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: ADMIN } as Record<string, string>,
       { createPool: () => fakePool() as never },
     );
-    const res = await askLong(runtime, { 'x-admin-token': ADMIN });
-    expect(res.status).toBe(401);
-    expect(res.body).not.toContain('TOKEN_LONG_TTL_FORBIDDEN');
+    const withoutAdmin = createIdentityRuntime({ ...BASE_ENV }, { createPool: () => fakePool() as never });
+    const cases: Array<[ReturnType<typeof createIdentityRuntime>, Record<string, string | undefined>]> = [
+      [withAdmin, { 'x-admin-token': ADMIN }], // 头正确
+      [withAdmin, { 'x-admin-token': 'nope' }], // 头错误
+      [withAdmin, {}], // 缺头
+      [withAdmin, { 'x-admin-token': '' }], // 空头
+      [withoutAdmin, { 'x-admin-token': ADMIN }], // 装配没配凭据
+    ];
+    const bodies: string[] = [];
+    for (const [runtime, headers] of cases) {
+      const res = await askLong(runtime, headers);
+      expect(res.status).toBe(401);
+      // 不得因为管理头对错给出 403 —— 那就是可无限试探的 oracle
+      expect(res.body).not.toContain('TOKEN_LONG_TTL_FORBIDDEN');
+      bodies.push(res.body);
+    }
+    expect(new Set(bodies).size).toBe(1);
   });
 
-  it('有 DSH__AUDIT__ADMINTOKEN 但请求头不对 ⇒ 仍 403（传进去的是真凭据，不是"有配置就放行"）', async () => {
-    const runtime = createIdentityRuntime(
+  it('有 DSH__AUDIT__ADMINTOKEN ⇒ 装配真传入 adminToken；缺 / 空串 ⇒ 空串（控制器内 fail-closed）', () => {
+    const configured = createIdentityRuntime(
       { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: ADMIN } as Record<string, string>,
       { createPool: () => fakePool() as never },
     );
-    const res = await askLong(runtime, { 'x-admin-token': 'nope' });
-    expect(res.status).toBe(403);
-    expect(res.body).toContain('TOKEN_LONG_TTL_FORBIDDEN');
-  });
+    expect(adminTokenOf(configured)).toBe(ADMIN);
 
-  it('无 DSH__AUDIT__ADMINTOKEN ⇒ 装配不传（fail-closed：403 TOKEN_LONG_TTL_FORBIDDEN，不降级 1800s）', async () => {
-    const runtime = createIdentityRuntime({ ...BASE_ENV }, { createPool: () => fakePool() as never });
-    const res = await askLong(runtime, { 'x-admin-token': ADMIN });
-    expect(res.status).toBe(403);
-    expect(res.body).toContain('TOKEN_LONG_TTL_FORBIDDEN');
-  });
+    const missing = createIdentityRuntime({ ...BASE_ENV }, { createPool: () => fakePool() as never });
+    expect(adminTokenOf(missing)).toBe('');
 
-  it('DSH__AUDIT__ADMINTOKEN 是空串 ⇒ 同样不传（不把"空口令"当成一枚凭据）', async () => {
-    const runtime = createIdentityRuntime(
+    const empty = createIdentityRuntime(
       { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: '' } as Record<string, string>,
       { createPool: () => fakePool() as never },
     );
-    const res = await askLong(runtime, { 'x-admin-token': '' });
-    expect(res.status).toBe(403);
-    expect(res.body).toContain('TOKEN_LONG_TTL_FORBIDDEN');
+    expect(adminTokenOf(empty)).toBe('');
   });
 });
