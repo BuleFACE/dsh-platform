@@ -23,6 +23,9 @@ import type { PlatformConfig } from '../config/config.loader.js';
 import { OrgMembersService } from '../org/members.service.js';
 import { FourLibService } from '../fourlib/fourlib.service.js';
 import { MemoryFourLibProvider } from '../fourlib/memory-provider.js';
+import { PgOwnershipRegistry } from '../fourlib/pg-ownership.js';
+import type { AgentOwnershipPort } from '../identity/agents.controller.js';
+import { createAgentOwnershipPort, createIdentityRuntime } from '../identity/identity.module.js';
 import { authorizePlatformRequest, currentSubject, runWithSubject, alsSubjectAuth } from './platform-subject.js';
 
 /* ───────────────────────────── 夹具 ───────────────────────────── */
@@ -80,6 +83,20 @@ function mountEnv(privateKeyPem: string): Record<string, string | undefined> {
     DSH__SESSION__PG__URL: 'postgres://fake/db',
     DSH__IDENTITY__ES256_PRIVATEKEY: privateKeyPem,
     DSH__IDENTITY__ES256_KID: 'dsh-1',
+  };
+}
+
+/**
+ * B36-I11：激活态必须给归属端口（装配期 fail-closed），其余用例只需要"接线存在、调用成功"，
+ * 用这个只记调用的桩即可；需要落库/抛错的用例给专门实现。
+ */
+function ownershipStub(): AgentOwnershipPort & { calls: Array<{ userId: string; assistantId: string; orgId?: string }> } {
+  const calls: Array<{ userId: string; assistantId: string; orgId?: string }> = [];
+  return {
+    calls,
+    async registerAssistant(userId: string, assistantId: string, orgId?: string): Promise<void> {
+      calls.push({ userId, assistantId, ...(orgId === undefined ? {} : { orgId }) });
+    },
   };
 }
 
@@ -266,7 +283,11 @@ describe('createMountRuntime · 激活（假池 + 真令牌）', () => {
   /** 一把私钥同时喂「运行时」（验签）与「签发」——两边必须同一把，否则永远是 401。 */
   function fixture() {
     const { privateKeyPem } = keyPair();
-    const run = createMountRuntime(mountEnv(privateKeyPem), { now: () => NOW, createPool: () => fakePool() as never });
+    const run = createMountRuntime(mountEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: () => fakePool() as never,
+      agentOwnership: ownershipStub(),
+    });
     const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
     return { run, service };
   }
@@ -362,7 +383,11 @@ describe('createMountRuntime · 激活（假池 + 真令牌）', () => {
 
   it('令牌过期 → 401（验签侧判 exp）', async () => {
     const { privateKeyPem } = keyPair();
-    const run = createMountRuntime(mountEnv(privateKeyPem), { now: () => NOW, createPool: () => fakePool() as never });
+    const run = createMountRuntime(mountEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: () => fakePool() as never,
+      agentOwnership: ownershipStub(),
+    });
     const stale = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW - 10 * 60 * 60 * 1000 });
     const token = stale.issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['org:read'] }).token;
     const { status } = await call(run, 'GET', '/v1/orgs/org-a/config', { token });
@@ -410,6 +435,7 @@ describe('createMountRuntime · members 面（B35-I14）', () => {
       createPool: () => fakePool() as never,
       // 与生产装配同一写法：端口是函数，绑定真实例的 record
       audit: (input) => realAudit.record(input),
+      agentOwnership: ownershipStub(),
     });
     const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
     return { run, service, realAudit };
@@ -572,6 +598,7 @@ describe('createMountRuntime · fourlib 面（B36-I02）', () => {
         now: () => NOW,
         createPool: () => fakePool() as never,
         createFourLibService: () => undefined,
+        agentOwnership: ownershipStub(),
       }),
     ).toThrow(/四库面激活但缺服务/);
   });
@@ -583,6 +610,7 @@ describe('createMountRuntime · fourlib 面（B36-I02）', () => {
       now: () => NOW,
       createPool: () => fakePool() as never,
       createFourLibService: () => injected,
+      agentOwnership: ownershipStub(),
     });
     expect(run.fourLibService).toBe(injected);
     expect(run.status().fourlib).toBe('ready');
@@ -620,6 +648,7 @@ describe('createMountRuntime · fourlib 面（B36-I02）', () => {
       now: () => NOW,
       createPool: () => fakePool() as never,
       createFourLibService: () => new FourLibService(new MemoryFourLibProvider()),
+      agentOwnership: ownershipStub(),
     });
     const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
     const token = service.issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['session:read'] }).token;
@@ -632,5 +661,228 @@ describe('createMountRuntime · fourlib 面（B36-I02）', () => {
     const body = JSON.parse(res?.body ?? '{}') as { error?: { code?: string; details?: { required?: string } } };
     expect(body.error?.code).toBe('TOKEN_SCOPE_MISMATCH');
     expect(body.error?.details?.required).toBe('org:read');
+  });
+});
+
+/* ─────────────── B36-I11 · agent 归属接线（identity 侧 ownership / audit） ─────────────── */
+
+/**
+ * I03（PR #416）把 `ownership` / `audit` 做成了 `AgentController` 的**可选依赖**，但装配文件
+ * 不在它白名单 → 生产启动图里没人注入 → `POST /v1/agents` 照常 201、`fourlib_assistant_ownership`
+ * 永远 0 行、补偿式路径永不执行。这组用例盯的就是"接上以后**真的**落了库 / **真的**能补偿"：
+ *
+ * - 判据 1：走 `handle()` 创建 agent → 归属表恰 1 行（真 `PgOwnershipRegistry` + 假池）；
+ * - 判据 2：激活态没给端口 → **装配期抛错**（fail-closed，不静默 201）；
+ * - 判据 3：identity 侧 ownership 端口被传入且非 `undefined`（可断言，不靠猜）；
+ * - 判据 4：登记抛错 → 补偿把 agent 置 `retired`，接口 503 带 code，审计留痕。
+ */
+describe('createMountRuntime · agent 归属接线（B36-I11）', () => {
+  /**
+   * 会话库假池（`dsh`）：`agent_identity` 的插入 / 取 / 改都要回行——`setAgentStatus` 是
+   * 「先 `getAgent` 再 `UPDATE`」，回不出行就走不到补偿，判据 4 也就没有证据。
+   */
+  function sessionPool(): {
+    state: { agent: Record<string, unknown> | null; queries: string[] };
+    pool: { query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>; end: () => Promise<void> };
+  } {
+    const state: { agent: Record<string, unknown> | null; queries: string[] } = { agent: null, queries: [] };
+    return {
+      state,
+      pool: {
+        async query(text: string, params: unknown[] = []) {
+          const sql = text.toLowerCase().replace(/\s+/g, ' ');
+          state.queries.push(sql);
+          if (sql.includes('from org_config') && sql.includes('org_id = $1')) return { rows: [ORG_ROW] };
+          if (sql.includes('insert into org_membership')) return { rows: [ORG_MEMBER_ROW] };
+          if (sql.startsWith('insert into agent_identity')) {
+            state.agent = {
+              agent_id: String(params[0]),
+              org_id: String(params[1]),
+              display_name: String(params[2]),
+              responsible_id: String(params[3]),
+              status: 'active',
+              preset_id: params[4] ?? null,
+              agent_kind: params[5] ?? 'member',
+              created_at: new Date(NOW).toISOString(),
+              retired_at: null,
+            };
+            return { rows: [state.agent] };
+          }
+          if (sql.startsWith('select') && sql.includes('from agent_identity') && sql.includes('agent_id = $1')) {
+            return { rows: state.agent === null ? [] : [state.agent] };
+          }
+          if (sql.startsWith('update agent_identity')) {
+            const to = String(params[2]);
+            state.agent =
+              state.agent === null
+                ? null
+                : {
+                    ...state.agent,
+                    status: to,
+                    retired_at: to === 'retired' ? new Date(NOW).toISOString() : state.agent.retired_at,
+                  };
+            return { rows: state.agent === null ? [] : [state.agent] };
+          }
+          return { rows: [] };
+        },
+        async end() {
+          return undefined;
+        },
+      },
+    };
+  }
+
+  /**
+   * 四库库假池（`dsh_fourlib`）：只认归属表那条 `INSERT ... ON CONFLICT`，
+   * 既回 `RETURNING`（否则真注册表会当成跨租户抢注抛错），也把"表里的行"记下来供断言。
+   */
+  function ownershipTablePool(): {
+    rows: Array<{ orgId: string; assistantId: string; userId: string }>;
+    pool: { query: (text: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }>; end: () => Promise<void> };
+  } {
+    const rows: Array<{ orgId: string; assistantId: string; userId: string }> = [];
+    return {
+      rows,
+      pool: {
+        async query(text: string, params: unknown[] = []) {
+          const sql = text.toLowerCase();
+          if (!sql.includes('insert into fourlib_assistant_ownership')) return { rows: [] };
+          const row = { orgId: String(params[0]), assistantId: String(params[1]), userId: String(params[2]) };
+          const index = rows.findIndex((existing) => existing.assistantId === row.assistantId);
+          if (index >= 0) {
+            // 与真表同口径：别的组织拿同一个 assistant_id 抢注 → `ON CONFLICT ... WHERE` 不命中 → 0 行
+            if (rows[index]?.orgId !== row.orgId) return { rows: [] };
+            rows[index] = row;
+          } else {
+            rows.push(row);
+          }
+          return { rows: [{ assistant_id: row.assistantId }] };
+        },
+        async end() {
+          return undefined;
+        },
+      },
+    };
+  }
+
+  async function createAgent(run: ReturnType<typeof createMountRuntime>, privateKeyPem: string) {
+    const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
+    const token = service.issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['agent:rw'] }).token;
+    const result = await run.handle({
+      method: 'POST',
+      url: '/v1/agents',
+      headers: bearer(token),
+      body: JSON.stringify({ name: 'agt-one' }),
+    });
+    if (result === null) throw new Error('POST /v1/agents 不该落到 null');
+    return {
+      status: result.status,
+      json: JSON.parse(result.body) as {
+        agentId?: string;
+        status?: string;
+        error?: { code?: string; message?: string; details?: Record<string, unknown> };
+      },
+    };
+  }
+
+  it('判据 1：走 handle() 创建 agent → fourlib_assistant_ownership 恰 1 行（真注册表 + 假池）', async () => {
+    const { privateKeyPem } = keyPair();
+    const session = sessionPool();
+    const fourlib = ownershipTablePool();
+    // 与生产同一写法：`createAgentOwnershipPort` 把"按目标组织建注册表"包成 identity 侧端口
+    const ownership = createAgentOwnershipPort(
+      (orgId) => new PgOwnershipRegistry(fourlib.pool, { orgId: orgId ?? 'org-none' }),
+    );
+    const run = createMountRuntime(mountEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: () => session.pool as never,
+      agentOwnership: ownership,
+    });
+
+    const created = await createAgent(run, privateKeyPem);
+    expect(created.status).toBe(201);
+    expect(created.json.status).toBe('active');
+    expect(created.json.agentId).toMatch(/^agt_/);
+
+    // 行为证据（不是"注入了就算"）：归属表恰 1 行，组织 / 主体 / assistantId 都对得上
+    expect(fourlib.rows).toHaveLength(1);
+    expect(fourlib.rows[0]).toEqual({ orgId: 'org-a', assistantId: created.json.agentId, userId: 'u-1' });
+  });
+
+  it('判据 2：agent 面激活但没给归属端口 → 装配期抛错（不得静默 201）', () => {
+    const { privateKeyPem } = keyPair();
+    const session = sessionPool();
+    expect(() =>
+      createMountRuntime(mountEnv(privateKeyPem), {
+        now: () => NOW,
+        createPool: () => session.pool as never,
+      }),
+    ).toThrow(/缺归属登记端口/);
+    // 抛错发生在装配期：一次 handle 都没打，也没有 agent 行落库
+    expect(session.state.agent).toBeNull();
+    // 休眠态（无 PG）不抛：那时 `/v1/agents` 回 403，不建池、也不需要端口
+    expect(() => createMountRuntime({}, { now: () => NOW })).not.toThrow();
+    expect(createMountRuntime({}, { now: () => NOW }).status()).toMatchObject({
+      agents: 'dormant',
+      agentOwnership: 'dormant',
+    });
+  });
+
+  it('判据 3：identity 侧 ownership 端口被传入且非 undefined（同一实例到 identity 运行时与挂载面）', () => {
+    const { privateKeyPem } = keyPair();
+    const session = sessionPool();
+    const port = ownershipStub();
+    const run = createMountRuntime(mountEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: () => session.pool as never,
+      agentOwnership: port,
+    });
+
+    expect(run.agentOwnership).toBeDefined();
+    expect(run.agentOwnership).toBe(port);
+    expect(run.status()).toMatchObject({ agents: 'ready', agentOwnership: 'ready' });
+
+    // identity 侧（`createIdentityRuntime` 的 `agentsController`）拿到的是同一份端口
+    const identityRuntime = createIdentityRuntime(mountEnv(privateKeyPem), {
+      createPool: () => sessionPool().pool as never,
+      ownership: port,
+    });
+    expect(identityRuntime.agentOwnership).toBeDefined();
+    expect(identityRuntime.agentOwnership).toBe(port);
+  });
+
+  it('判据 4：登记抛错 → 补偿把 agent 置 retired，接口 503 带 code，审计留痕', async () => {
+    const { privateKeyPem } = keyPair();
+    const session = sessionPool();
+    const realAudit = new AuditService(null, {
+      audit: { memory: { enabled: true, capacity: 10 } },
+    } as unknown as PlatformConfig);
+    const run = createMountRuntime(mountEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: () => session.pool as never,
+      // 生产路径可达性的证据：端口在、但登记必抛（模拟四库库不可用）
+      agentOwnership: {
+        async registerAssistant(): Promise<void> {
+          throw new Error('fourlib PG 不可用');
+        },
+      },
+      agentAudit: { record: (event) => realAudit.record(event) },
+    });
+
+    const created = await createAgent(run, privateKeyPem);
+    // 绝不静默 201：登记失败 → 503 + code，且 details 说明已退役
+    expect(created.status).toBe(503);
+    expect(created.json.error?.code).toBe('AGENT_OWNERSHIP_REGISTER_FAILED');
+    expect(created.json.error?.details?.retired).toBe(true);
+
+    // 补偿真的执行了：identity 库那条 UPDATE 走了，行状态变成 retired
+    expect(session.state.queries.some((sql) => sql.startsWith('update agent_identity'))).toBe(true);
+    expect(session.state.agent?.status).toBe('retired');
+
+    // 审计端口也确实被传进了控制器（`record` 对象形状，不是成员面那个函数端口）
+    const page = await realAudit.query({});
+    expect(page.total).toBe(1);
+    expect(page.items[0]).toMatchObject({ action: 'agent.ownership.register', status: 'failure', orgId: 'org-a' });
+    expect(page.items[0]?.payload?.code).toBe('AGENT_OWNERSHIP_REGISTER_FAILED');
   });
 });

@@ -31,7 +31,7 @@ import {
 } from '../fourlib/fourlib.controller.js';
 import { FourLibService } from '../fourlib/fourlib.service.js';
 import { PgFourLibProvider } from '../fourlib/pg-provider.js';
-import { AgentController } from '../identity/agents.controller.js';
+import { AgentController, type AgentAuditPort, type AgentOwnershipPort } from '../identity/agents.controller.js';
 import { CredentialController, matchCredentialRoute } from '../identity/credentials.controller.js';
 import { IdentityRepository } from '../identity/identity.repository.js';
 import {
@@ -82,6 +82,13 @@ export interface MountRuntimeStatus {
   agents: MountFaceState;
   /** B36-I02：四库面（要 PG；`dormant` 时 `fourLibService` 为 `undefined`）。 */
   fourlib: MountFaceState;
+  /**
+   * B36-I11：agent 归属登记端口是否接上（= 创建 agent 会不会真登记四库归属）。
+   *
+   * 这一面单独报状态，是因为它最容易"看起来就绪、实际没接线"：`agents=ready` 但
+   * `agentOwnership=dormant` 就是 B35「合入 ≠ 可达」的现场——启动日志里必须能一眼看出。
+   */
+  agentOwnership: MountFaceState;
 }
 
 export interface MountRuntime {
@@ -113,6 +120,19 @@ export interface MountRuntime {
    * 也让"装配出的确实是真实例 / 休眠时确实是 `undefined`"在单测里直接断言（判据 4）。
    */
   fourLibService?: FourLibServicePort;
+  /**
+   * B36-I11：identity 侧归属登记端口（`AgentOwnershipPort`，与 `AgentController.options.ownership` 同形）。
+   *
+   * 与 `orgMembersService` / `fourLibService` 同款只读槽位：**同一份实例**同时给了
+   * `createIdentityRuntime()` 里的 identity 侧 `agentsController` 与挂载面自己用 ALS 主体重建的
+   * `AgentController`（`/v1/agents` 的真实入口是后者）。暴露出来才能断言"端口真的被传进去了"，
+   * 而不是靠"测试里注入过"倒推生产也接了线（B35 教训）。
+   *
+   * 休眠（无 PG）时 `undefined`：那时 `/v1/agents` 回 403，不建池、也不登记归属。
+   */
+  agentOwnership?: AgentOwnershipPort;
+  /** B36-I11：identity 侧审计端口（`record(event)` 形状）；未注入时 `undefined`。 */
+  agentAudit?: AgentAuditPort;
 }
 
 export interface MountRuntimeDeps {
@@ -138,6 +158,25 @@ export interface MountRuntimeDeps {
    * （判据 4 的 fail-closed），不留下静默 503/403 的死端点。
    */
   createFourLibService?: (pool: PgPoolWithEnd) => FourLibServicePort | undefined;
+  /**
+   * B36-I11：agent 归属登记端口（`AgentOwnershipPort`）。
+   *
+   * **激活态（有 PG）必须给**：缺了就在 `createMountRuntime()` 装配期抛错（判据 2 的 fail-closed），
+   * 因为缺它时 `POST /v1/agents` 会照常 201、`fourlib_assistant_ownership` 却永远 0 行——
+   * I03 把端口做成"可选依赖"是**契约**可选（不接线也构造得起来），不是**装配**可选。
+   *
+   * 生产侧由 `mount.module.ts` 用 `createAgentOwnershipWiring(config)` 建（PG 注册表按组织取），
+   * 休眠态不必给（那时 `/v1/agents` 是 403，不建池、不登记）。
+   */
+  agentOwnership?: AgentOwnershipPort;
+  /**
+   * B36-I11：identity 侧审计端口（`AgentAuditPort` = `{ record(event) }`）。
+   *
+   * 与成员面的 `audit`（`OrgMembersAuditPort`，**函数**端口 `(input) => Promise<void>`）形状不同，
+   * 混用会在 `this.options.audit.record(...)` 处静默失败（控制器对审计有 try/catch）。
+   * 契约本身可选（缺省 = 归属失败不落审计），但生产装配必须给：补偿退役与孤儿态都要留痕。
+   */
+  agentAudit?: AgentAuditPort;
 }
 
 /* ───────────────────────────── 四库面鉴权 ───────────────────────────── */
@@ -202,11 +241,14 @@ export function createMountRuntime(
   });
   const identityRuntime: IdentityRuntime = createIdentityRuntime(
     env,
-    deps.createPool === undefined && deps.now === undefined
+    deps.createPool === undefined && deps.now === undefined && deps.agentOwnership === undefined && deps.agentAudit === undefined
       ? {}
       : {
           ...(deps.createPool === undefined ? {} : { createPool: deps.createPool }),
           ...(deps.now === undefined ? {} : { now: deps.now }),
+          // B36-I11：identity 侧那份 `agentsController` 也接上同两个端口（挂载面自己的那份在下面）
+          ...(deps.agentOwnership === undefined ? {} : { ownership: deps.agentOwnership }),
+          ...(deps.agentAudit === undefined ? {} : { audit: deps.agentAudit }),
         },
   );
 
@@ -251,12 +293,29 @@ export function createMountRuntime(
   let agentsEndpoint: IdentityHttpEndpoint;
   let credentialsEndpoint: IdentityHttpEndpoint;
   let agentRepository: IdentityRepository | undefined;
+  // B36-I11：真正交给 `/v1/agents` 的归属端口（下面两处共用同一份实例）
+  let agentOwnership: AgentOwnershipPort | undefined;
   if (pool === undefined) {
     agentsEndpoint = dormantEndpoint('/v1/agents', orgDormantReason);
     credentialsEndpoint = dormantEndpoint('/v1/agents/:id/credentials', orgDormantReason);
   } else {
     agentRepository = identityRuntime.repository ?? new IdentityRepository(pool);
-    agentsEndpoint = new AgentController({ auth: alsSubjectAuth(), repository: agentRepository });
+    if (deps.agentOwnership === undefined) {
+      // 判据 2：激活态缺归属端口 = 装配错（`registerOwnership` 会静默跳过 → 201 但归属表 0 行）。
+      // 与"org 激活缺仓储"、"fourlib 激活缺服务"同一条口径：半残的写面比起不来更难查。
+      throw new Error(
+        'mount 装配失败：agent 面激活但缺归属登记端口（ownership）' +
+          '——创建 agent 将不登记四库归属（fail-closed；生产由 mount.module 注入 createAgentOwnershipWiring）',
+      );
+    }
+    const resolvedOwnership = deps.agentOwnership;
+    agentOwnership = resolvedOwnership;
+    agentsEndpoint = new AgentController({
+      auth: alsSubjectAuth(),
+      repository: agentRepository,
+      ownership: resolvedOwnership,
+      ...(deps.agentAudit === undefined ? {} : { audit: deps.agentAudit }),
+    });
     credentialsEndpoint = new CredentialController({ auth: alsSubjectAuth(), repository: agentRepository });
   }
 
@@ -307,6 +366,7 @@ export function createMountRuntime(
     platformAuth: verifier === undefined ? 'dormant' : 'ready',
     agents: pool === undefined ? 'dormant' : 'ready',
     fourlib: fourLibService === undefined ? 'dormant' : 'ready',
+    agentOwnership: agentOwnership === undefined ? 'dormant' : 'ready',
   });
 
   async function handle(request: MountRequest): Promise<MountHttpResult | null> {
@@ -377,5 +437,7 @@ export function createMountRuntime(
     orgMembersService: membersService,
     // 只在有值时挂上去（`exactOptionalPropertyTypes` 下不塞显式 `undefined`）
     ...(fourLibService === undefined ? {} : { fourLibService }),
+    ...(agentOwnership === undefined ? {} : { agentOwnership }),
+    ...(deps.agentAudit === undefined ? {} : { agentAudit: deps.agentAudit }),
   };
 }
