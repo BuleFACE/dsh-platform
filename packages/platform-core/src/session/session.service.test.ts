@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EngineError, type EngineAdapter, type EngineEvent, type SessionHandle, type TurnRequest } from '@dsh/shared';
+import { EngineError, type ChatMessage, type EngineAdapter, type EngineEvent, type SessionHandle, type TurnRequest } from '@dsh/shared';
 import { SessionRegistryError, SessionService } from './session.service.js';
 import { SessionController } from './session.controller.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -1028,3 +1028,145 @@ describe('SessionService 同会话串行闸（B37-I04）', () => {
     });
   });
 });
+
+// ---- B37-I09：`{text}` → `TurnRequest` 形状兼容（兼容层，不是迁契约） ----
+//
+// 崩点在 `SessionService.withContext` 内部：网关仍发 `{ text }`（没有 `messages`），
+// `...turn.messages` 展开 `undefined` 直接抛 `TypeError: turn.messages is not iterable`。
+// 观测点仍是桩适配器真正收到的 `TurnRequest`（服务级行为），因为归一化发生在流开始之前。
+//
+// ⚠ C 组是本条的重点：`withSpeaker` 有**两条早退**——`systemPrompt === ''` 直接 `return turn`、
+// `!this.gateway` 直接 `withSpeaker('')`。只把归一化写在展开点上，这两条路径会带着 `{text}`
+// 原样交给适配器（早退不抛，但下游拿到的是 `messages: undefined`，等于把崩溃点搬了个位置）。
+
+describe('SessionService turn 形状归一化（B37-I09）', () => {
+  /** 真 MXID 形状的 userId：有身份 ⇒ 不会误触 `systemPrompt === ''` 的早退分支。 */
+  const SPEAKER_MXID = '@alice:example.org';
+
+  function shapeRig(options: { gateway?: FourLibGateway; userId?: string } = {}) {
+    const captured: TurnRequest[] = [];
+    const userId = options.userId ?? SPEAKER_MXID;
+    const adapter = {
+      kind: 'stub',
+      capabilities: { multiSession: false, streaming: true, toolCalls: true, continuation: false },
+      async openSession() {
+        return makeHandle('s-shape', userId);
+      },
+      async closeSession() {},
+      async *streamTurn(_handle: SessionHandle, turn: TurnRequest) {
+        captured.push(turn);
+        yield { type: 'stream.done', sessionId: 's-shape', text: 'ok' };
+      },
+    } as unknown as EngineAdapter;
+    const audit = { record: async () => undefined } as unknown as AuditService;
+    // 第 3/4 参省略 → config 与 gateway 都是 undefined，正是"未配四库网关"的生产形态
+    const service =
+      options.gateway === undefined
+        ? new SessionService(adapter, audit)
+        : new SessionService(adapter, audit, undefined, options.gateway);
+    return { service, captured };
+  }
+
+  /** 四库全空：`renderContextPrompt` 回空串，只剩对话者段（用来精确命中 `systemPrompt === ''`）。 */
+  const emptyGateway: FourLibGateway = {
+    memory: { add: async () => undefined, recall: async () => [] },
+    knowledge: { list: async () => [] },
+    rule: { list: async () => [] },
+    param: { resolve: async () => new Map() },
+  } as FourLibGateway;
+
+  /** 网关真实体形：只有 `text`。`TurnRequest.messages` 是必填，故只能靠断言过——正是 tsc 看不见的那段。 */
+  const legacyBody = (text: string): TurnRequest => ({ text } as unknown as TurnRequest);
+
+  const openWith = async (service: SessionService, userId: string) =>
+    service.open({ userId, model: 'dsh-default' });
+
+  it('判据 A：{text:"hi"} → messages = [system, user:hi]，不抛', async () => {
+    const { service, captured } = shapeRig();
+    const handle = await openWith(service, SPEAKER_MXID);
+
+    await Array.fromAsync(service.stream(handle.sessionId, legacyBody('hi')));
+
+    const turn = captured[0];
+    // 改造前这里直接抛 `turn.messages is not iterable`，连 captured 都进不来
+    expect(turn?.messages).toHaveLength(2);
+    expect(turn?.messages[0]?.role).toBe('system');
+    expect(turn?.messages[1]).toEqual({ role: 'user', content: 'hi' });
+  });
+
+  it('判据 B：{messages:[{role:"user",content:"hi"}]} → 只前置一条 system，原消息逐字不变', async () => {
+    const { service, captured } = shapeRig();
+    const handle = await openWith(service, SPEAKER_MXID);
+    const original: ChatMessage[] = [{ role: 'user', content: 'hi' }];
+
+    await Array.fromAsync(service.stream(handle.sessionId, { messages: original }));
+
+    const turn = captured[0];
+    // 长度 +1（仅前置 system）：没有被二次包装成第二条 user
+    expect(turn?.messages).toHaveLength(original.length + 1);
+    expect(turn?.messages[0]?.role).toBe('system');
+    expect(turn?.messages.slice(1)).toEqual(original);
+  });
+
+  it('判据 C1（早退：`!this.gateway` + 空 prompt）：未配 gateway 且无对话者身份，传 {text} 仍归一化、不抛', async () => {
+    // userId 为空串 ⇒ renderSpeakerPrompt 回空串 ⇒ systemPrompt === '' ⇒ 走 `return turn` 早退
+    const { service, captured } = shapeRig({ userId: '' });
+    const handle = await openWith(service, '');
+
+    await Array.fromAsync(service.stream(handle.sessionId, legacyBody('hi')));
+
+    const turn = captured[0];
+    // 早退不是"原样返回 undefined"：messages 必须已经是数组，且 user 内容在
+    expect(Array.isArray(turn?.messages)).toBe(true);
+    expect(turn?.messages).toHaveLength(1);
+    expect(turn?.messages[0]).toEqual({ role: 'user', content: 'hi' });
+  });
+
+  it('判据 C2（早退：`systemPrompt === ""`）：有 gateway 但四库全空 + 无身份，传 {text} 仍归一化、不抛', async () => {
+    // 有 gateway ⇒ 不走 `!this.gateway` 早退；四库全空 ⇒ renderContextPrompt 回空串，
+    // 与空身份合成后 systemPrompt === '' ⇒ 命中 `if (systemPrompt === '') return turn`
+    const { service, captured } = shapeRig({ gateway: emptyGateway, userId: '' });
+    const handle = await openWith(service, '');
+
+    await Array.fromAsync(service.stream(handle.sessionId, legacyBody('hi')));
+
+    const turn = captured[0];
+    expect(turn?.messages).toHaveLength(1);
+    expect(turn?.messages[0]).toEqual({ role: 'user', content: 'hi' });
+  });
+
+  it('判据 D：{text, messages} 同时给 → 以 messages 为准，text 不重复投喂', async () => {
+    const { service, captured } = shapeRig();
+    const handle = await openWith(service, SPEAKER_MXID);
+
+    await Array.fromAsync(
+      service.stream(handle.sessionId, {
+        messages: [{ role: 'user', content: 'hi' }],
+        text: 'IGNORED-BODY',
+      } as unknown as TurnRequest),
+    );
+
+    const turn = captured[0];
+    // 只有 messages 那条：长度 = system + 原始 1 条
+    expect(turn?.messages).toHaveLength(2);
+    expect(turn?.messages[1]).toEqual({ role: 'user', content: 'hi' });
+    const joined = (turn?.messages ?? []).map((message) => String(message.content)).join('\n');
+    expect(joined).not.toContain('IGNORED-BODY');
+  });
+
+  it('判据 E：两者皆无 → []，不抛；有身份时 system 段照常注入', async () => {
+    // ① 有对话者身份：空 turn 也不该炸，system 段照注入
+    const withSpeaker = shapeRig();
+    const handle = await openWith(withSpeaker.service, SPEAKER_MXID);
+    await Array.fromAsync(withSpeaker.service.stream(handle.sessionId, {} as unknown as TurnRequest));
+    expect(withSpeaker.captured[0]?.messages).toHaveLength(1);
+    expect(withSpeaker.captured[0]?.messages[0]?.role).toBe('system');
+
+    // ② 无身份 + 无 gateway：空 prompt 早退，归一化后的空数组原样交出（就是 `messages: []`，不是 undefined）
+    const bare = shapeRig({ userId: '' });
+    const bareHandle = await openWith(bare.service, '');
+    await Array.fromAsync(bare.service.stream(bareHandle.sessionId, {} as unknown as TurnRequest));
+    expect(bare.captured[0]?.messages).toEqual([]);
+  });
+});
+

@@ -1,5 +1,13 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { EngineError, type EngineAdapter, type EngineEvent, type SessionHandle, type SessionOpenRequest, type TurnRequest } from '@dsh/shared';
+import {
+  EngineError,
+  type ChatMessage,
+  type EngineAdapter,
+  type EngineEvent,
+  type SessionHandle,
+  type SessionOpenRequest,
+  type TurnRequest,
+} from '@dsh/shared';
 import { AuditService } from '../audit/audit.service.js';
 import { ENGINE_ADAPTER } from '../engine/engine.module.js';
 import { PLATFORM_CONFIG } from '../config/config.module.js';
@@ -312,11 +320,21 @@ export class SessionService {
    * - 两段合成为单条 system message：对话者在前，四库块顺序与 `renderContextPrompt` 一致（既有行为不变）。
    */
   private async withContext(sessionId: string, handle: SessionHandle, turn: TurnRequest): Promise<TurnRequest> {
+    /**
+     * B37-I09：先把 `{ text }` / `{ messages }` 两种 turn 形状归一化成 `ChatMessage[]`，再进 `withSpeaker`。
+     *
+     * 放在 `withSpeaker` **之外**（`withContext` 顶部）是必须的：`withSpeaker` 有两条早退
+     * ——`systemPrompt === ''` 直接 `return turn`（无对话者身份且无四库块，最典型的是空 prompt）、
+     * `!this.gateway` 直接 `withSpeaker('')`（无四库网关）——只归一化下面那条展开点的话，
+     * 这两条路径仍会把 `{ text }`（`messages` 为 undefined）原样交给适配器。
+     */
+    const normalizedTurn = normalizeTurnShape(turn);
     const speakerPrompt = renderSpeakerPrompt(speakerOf(handle));
     const withSpeaker = (contextPrompt: string): TurnRequest => {
       const systemPrompt = composeSystemPrompt(speakerPrompt, contextPrompt);
-      if (systemPrompt === '') return turn;
-      return { ...turn, messages: [{ role: 'system', content: systemPrompt }, ...turn.messages] };
+      if (systemPrompt === '') return normalizedTurn;
+      // 归一化保证 `normalizedTurn.messages` 恒为数组，此展开不再是崩溃点（原 `turn.messages is not iterable`）。
+      return { ...normalizedTurn, messages: [{ role: 'system', content: systemPrompt }, ...normalizedTurn.messages] };
     };
     if (!this.gateway) return withSpeaker('');
     /**
@@ -780,4 +798,30 @@ function speakerOf(handle: SessionHandle): SpeakerContext {
   const maybeName = (handle as SessionHandle & { displayName?: unknown }).displayName;
   const displayName = typeof maybeName === 'string' ? maybeName : undefined;
   return { mxid: handle.userId, ...(displayName === undefined ? {} : { displayName }) };
+}
+
+/**
+ * B37-I09：turn 形状归一化——**兼容层，不是迁契约**。
+ *
+ * 起因：网关侧 `packages/gateway/src/platform.ts` 的 `turn()` 体仍是 `{ text }`（迁契约归
+ * `B40-G07` 之后另开），而平台侧 `TurnRequest.messages` 是必填；两仓不在同一编译单元，
+ * `tsc` 看不见，落到运行时就是 `withSpeaker` 里 `...turn.messages` 展开 `undefined`
+ * 抛 `TypeError: turn.messages is not iterable`，整轮对话被打死。
+ *
+ * 归一化口径（issue #477 §2，逐条对齐）：
+ * - `messages` 是数组 → **原样用**（同一个数组，既不复制也不二次包装，既有行为逐字不变）；
+ * - `messages` 缺失 / 非数组，且 `text` 是非空字符串 → `[{ role: 'user', content: text }]`；
+ * - 都没有（或 `text` 为空串）→ `[]`，**不抛**（后续 speaker / system 注入照常进行）；
+ * - 两者同时给 → **以 `messages` 为准**，`text` 不参与组装（不合并、不重复投喂）。
+ *
+ * `text` 字段本身**保留不删**：桥侧 `composeInput`（`engine/dsh-bridge.adapter.ts`）只在
+ * messages 凑不出任何段落时才回退 `turn.text`，messages 有内容时不会二次投喂；反过来删字段
+ * 会让 `{ messages: [], text }` 这类退化入参把用户输入整条吞掉。
+ */
+function normalizeTurnShape(turn: TurnRequest): TurnRequest {
+  const maybe = turn as TurnRequest & { messages?: unknown; text?: unknown };
+  if (Array.isArray(maybe.messages)) return turn;
+  const messages: ChatMessage[] =
+    typeof maybe.text === 'string' && maybe.text !== '' ? [{ role: 'user', content: maybe.text }] : [];
+  return { ...turn, messages };
 }
