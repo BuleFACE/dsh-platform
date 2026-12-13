@@ -212,7 +212,7 @@ describe('B37-I08 · 装配：管理凭据（DSH__AUDIT__ADMINTOKEN）注入长�
     return (runtime.serviceAuthController as unknown as { adminToken?: unknown }).adminToken;
   }
 
-  it('无凭据 + 管理头 对/错/缺失/空串 ⇒ 一律 401，且四种响应体逐字相同（密钥不可探测）', async () => {
+  it('无凭据 + 管理头 对/错/缺失/空串/未配置 ⇒ 一律 401，且响应体逐字相同（密钥不可探测）', async () => {
     const withAdmin = createIdentityRuntime(
       { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: ADMIN } as Record<string, string>,
       { createPool: () => fakePool() as never },
