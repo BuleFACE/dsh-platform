@@ -52,6 +52,25 @@
  *   - 审计：落 1 条 `fourlib.context.serve`（顶层 `orgId` + 各块条数），`payload` **不含 value 正文**；审计失败只 warn、不阻断响应；
  *   - 上限：条数（每块）+ 字节（总量）双闸，超限截断并置 `truncated: true`，不抛错、不无界返回。
  *
+ * ## 为什么本端点**不校验 scope**（判定：签发侧不保证带 `org:read`）
+ *
+ * 与 B36 `GET /v1/orgs/:orgId/fourlib/resource` 的 `org:read` 读口径**刻意不同**，理由在签发侧：
+ *   1. **仓内没有 `act=agent` 档令牌的签发调用点**——全部 `tokens.issue({...})` 只有
+ *      `identity/auth.controller.ts:301`（`actorType:'user'`）与 `identity/service-auth.controller.ts:252`
+ *      （`actorType:'service'`）；`b29-api-v1.md:139` 也写明"agent 令牌仅在 I16 注册 + I47 演示时使用"。
+ *   2. **service 档的 `scope` 是可选 claim**：`token.service.ts:15-17,112-116`（不传就不写），
+ *      签发侧 `service-auth.controller.ts:14-15,250-259` 只在请求带了 scope 且落在 client 白名单里才写入。
+ *   3. **`DSH__FOURLIB_CONTEXT_TOKEN` 在仓内未被任何代码物化**（仅插件 `source.ts:188-189` 读 env），
+ *      没有调用点能证明"签发时会带 `org:read`"。
+ *
+ * 若强行要求 `org:read`，缺 scope 的令牌会一律 `403` ⇒ 插件取不到数据 ⇒ 四库继续注入空——正是本批反复在治的病。
+ * 故**不校验 scope**，用以下**等价防护**兜底：
+ *   - **只读**：只接受 `GET`/`HEAD`，无写入能力（写仍走 B36 `org:write` 面）；
+ *   - **组织只从 claims 取**：无默认组织回退（缺 org ⇒ `400 ORG_REQUIRED`），头冲突 ⇒ `403 ORG_MISMATCH`，不能选别的组织；
+ *   - **必须是通过验签且未过期的平台 JWT**（`act ∈ user|service|agent`，带 `org` claim；验签器未配置 ⇒ `401`）；
+ *   - **每次服务落审计** `fourlib.context.serve`（`orgId` + 各块计数，无 value 正文），可追责；
+ *   - 返回内容只是"引擎本就要注入给该组织 agent 的合并视图"，**不扩大可见面**（platform/assistant/project 层按令牌主体解析，跨组织一条不出）。
+ *
  * 本文件是**框架无关**的 `handleHttp(纯入参 → 纯出参)`（与 `fourlib.controller.ts` 同款）：DI / HTTP 挂载在 `mount/**`。
  */
 

@@ -366,6 +366,22 @@ describe('GET /v1/fourlib/context · 真平台令牌链路（判据 1）', () =>
     expect(viaHeader?.status).toBe(200);
   });
 
+  it('判定：本端点**不校验 scope**——令牌带非 org:read 的 scope（或空 scope）仍放行', async () => {
+    const pem = keyPem();
+    const { runtime, provider } = runtimeWith(pem);
+    await provider.upsert({ resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
+    // 故意只带 session:read（不含 org:read）：若端点要求 org:read 会 403，这里断言 200 以锁住"不加 scope 校验"的判定。
+    const ts = new TokenService({ privateKeyPem: pem, kid: 'dsh-1', now: () => NOW });
+    const token = ts.issue({ subject: 'svc-1', orgId: 'org-a', actorType: 'service', scope: ['session:read'] }).token;
+    const res = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res?.status).toBe(200);
+    expect(JSON.parse(res?.body ?? '{}').params).toEqual([{ key: 'p', value: 'v' }]);
+  });
+
   it('令牌验签器未配置（无 ES256 私钥）⇒ 401（fail-closed，不是免鉴权）', async () => {
     const pem = keyPem();
     const provider = new MemoryFourLibProvider();

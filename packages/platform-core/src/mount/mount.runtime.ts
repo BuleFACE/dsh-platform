@@ -510,7 +510,9 @@ export function createMountRuntime(
         }
         const outcome = await authorizePlatformRequest({
           authorization: `Bearer ${token}`,
-          // 本端点不需要 8 词 scope（内部引擎回连口）；仍走验签 + epoch，只按组织归属判。
+          // 本端点**不校验 scope**（`requiredScope: null`）：签发侧不保证带 `org:read`
+          //（仓内无 agent 档签发、service 档 scope 为可选 claim、四库上下文令牌未被物化），
+          // 加 org:read 会把插件打死 → 四库继续注入空。等价防护见控制器文件头。仍走验签 + epoch。
           requiredScope: null,
           verifier: { verify: (t: string) => verifier.verify(t) },
           ...(epochs === undefined ? {} : { epochs: { epochOf: (id: string) => epochs.epochOf(id) } }),
