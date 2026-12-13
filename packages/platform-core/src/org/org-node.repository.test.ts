@@ -16,6 +16,7 @@ import {
   ORG_NODE_DDL,
   ORG_NODE_DDL_DOWN,
   ORG_NODE_DEFAULT_LIMIT,
+  ORG_NODE_MAX_TREE_DEPTH,
   ORG_NODE_REPOSITORY,
   ORG_NODE_STATUSES,
   OrgNodeRepository,
@@ -313,6 +314,122 @@ describe('updateStatus', () => {
     await expect(repo.updateStatus('org-a', 'deleted' as never)).rejects.toThrow(/status/);
     await expect(repo.updateStatus('', 'active')).rejects.toThrow(/orgId/);
     expect(pool.calls).toHaveLength(0);
+  });
+});
+
+describe('祖先链查询：isAncestor / ancestorsOf（B38-I03a 判据 1–6）', () => {
+  it('三层 A→B→C：isAncestor 单次递归查询，起点是子孙、参数顺序钉死', async () => {
+    const pool = new FakePool();
+    const repo = new OrgNodeRepository(pool);
+    pool.enqueue({ rows: [{ hit: 1 }] });
+
+    expect(await repo.isAncestor('org-a', 'org-c')).toBe(true);
+
+    const call = pool.lastCall;
+    expect(call.text).toContain('WITH RECURSIVE up(org_id, parent_org_id, depth) AS');
+    // 起点必须是「子孙」（$2），沿 parent_org_id 往上走；否则方向反了就会把越权判成合法
+    expect(call.text).toContain('FROM org_node WHERE org_id = $2');
+    expect(call.text).toContain('JOIN up ON p.org_id = up.parent_org_id');
+    expect(call.text).toContain('WHERE org_id = $1');
+    expect(call.params).toEqual(['org-a', 'org-c', ORG_NODE_MAX_TREE_DEPTH]);
+    // 一条 SQL 走完：不是「按层循环查 N 次」（5 层以上会变成 N 次往返）
+    expect(pool.calls).toHaveLength(1);
+  });
+
+  it('反向与同级都返回 false：C→A 不是祖先、A→A 严格不成立且不查库', async () => {
+    const pool = new FakePool();
+    const repo = new OrgNodeRepository(pool);
+    pool.enqueue({ rows: [] });
+    expect(await repo.isAncestor('org-c', 'org-a')).toBe(false);
+
+    // 自身不是自己的祖先：直接短路，连库都不碰
+    expect(await repo.isAncestor('org-a', 'org-a')).toBe(false);
+    expect(pool.calls).toHaveLength(1);
+  });
+
+  it('组织不存在的行不抛错、也不算祖先', async () => {
+    const pool = new FakePool();
+    const repo = new OrgNodeRepository(pool);
+    pool.enqueue({ rows: [] });
+    expect(await repo.isAncestor('ghost', 'org-a')).toBe(false);
+    pool.enqueue({ rows: [] });
+    expect(await repo.isAncestor('org-a', 'ghost')).toBe(false);
+  });
+
+  it('空串 / 全空白入参抛错（与 get 同体例），且不查库', async () => {
+    const pool = new FakePool();
+    const repo = new OrgNodeRepository(pool);
+    await expect(repo.isAncestor('', 'org-a')).rejects.toThrow(/ancestorOrgId/);
+    await expect(repo.isAncestor('org-a', '  ')).rejects.toThrow(/descendantOrgId/);
+    expect(pool.calls).toHaveLength(0);
+  });
+
+  it('ancestorsOf 自底向上、不含自身：C → [B, A]', async () => {
+    const pool = new FakePool();
+    const repo = new OrgNodeRepository(pool);
+    pool.enqueue({
+      rows: [
+        { org_id: 'org-b', depth: 2 },
+        { org_id: 'org-a', depth: 3 },
+      ],
+    });
+
+    expect(await repo.ancestorsOf('org-c')).toEqual(['org-b', 'org-a']);
+
+    const call = pool.lastCall;
+    expect(call.text).toContain('WITH RECURSIVE up(org_id, parent_org_id, depth) AS');
+    expect(call.text).toContain('ORDER BY depth ASC');
+    expect(call.params).toEqual(['org-c', ORG_NODE_MAX_TREE_DEPTH]);
+    expect(pool.calls).toHaveLength(1);
+  });
+
+  it('ancestorsOf：顶层组织 / 不存在的组织 → []（不抛错）', async () => {
+    const pool = new FakePool();
+    const repo = new OrgNodeRepository(pool);
+    pool.enqueue({ rows: [] });
+    expect(await repo.ancestorsOf('org-a')).toEqual([]);
+    pool.enqueue({ rows: [] });
+    expect(await repo.ancestorsOf('ghost')).toEqual([]);
+  });
+
+  it('ancestorsOf 空 orgId 抛错且不查库', async () => {
+    const pool = new FakePool();
+    const repo = new OrgNodeRepository(pool);
+    await expect(repo.ancestorsOf('')).rejects.toThrow(/orgId/);
+    expect(pool.calls).toHaveLength(0);
+  });
+
+  /**
+   * 判据 5：脏数据成环必须有限步收敛。
+   *
+   * 单测口径（本机无 PG）：钉住 SQL 的防环两道闸 —— `CYCLE … SET is_cycle USING path`（PG 14+，
+   * 发现环即停并把成环行标 is_cycle）+ `depth < 上限`（没被 CYCLE 认出来的病态链也有界）；
+   * 再用「库已按该 SQL 返回带环结果」的桩断言映射层不会把环行当祖先、不会无限追加。
+   * 真库执行证据见 issue #458 判据 0（PG 16.16 上以 VALUES 假树只读跑同一条 CTE，A→B→A 与 A→A 均有限返回）；
+   * 最终验收归 PR CI 的 `pnpm test`。
+   */
+  it('成环脏数据（A→B→A / A→A）：CYCLE + 深度上限双闸，查询有限步返回', async () => {
+    const pool = new FakePool();
+    const repo = new OrgNodeRepository(pool);
+
+    // A→B→A 时 ancestorsOf('A')：CYCLE 会在重复出现的 A 上标 is_cycle，过滤后只剩 B
+    pool.enqueue({ rows: [{ org_id: 'org-b', depth: 2 }] });
+    expect(await repo.ancestorsOf('org-a')).toEqual(['org-b']);
+    const call = pool.lastCall;
+    expect(call.text).toContain('CYCLE org_id SET is_cycle USING path');
+    expect(call.text).toContain('NOT is_cycle');
+    expect(call.text).toContain('up.depth < $2');
+    expect(pool.calls).toHaveLength(1);
+
+    // 自指脏数据（绕过 chk_org_node_parent_not_self 手工写入）：
+    // ancestorsOf 无祖先、isAncestor 自己不认自己。
+    pool.enqueue({ rows: [] });
+    expect(await repo.ancestorsOf('org-self')).toEqual([]);
+    expect(await repo.isAncestor('org-self', 'org-self')).toBe(false);
+
+    // 深度上限本身是有限正整数，且真的被当参数下发（不是写死 0 或 undefined）
+    expect(Number.isInteger(ORG_NODE_MAX_TREE_DEPTH)).toBe(true);
+    expect(ORG_NODE_MAX_TREE_DEPTH).toBeGreaterThan(0);
   });
 });
 

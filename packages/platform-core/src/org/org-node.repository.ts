@@ -54,6 +54,20 @@ export interface OrgNodeListOptions {
 export const ORG_NODE_DEFAULT_LIMIT = 100;
 
 /**
+ * 祖先链递归查询的深度上限（B38-I03a）。
+ *
+ * 用途有二，缺一不可：
+ * 1. 兜住「库里已有环」的脏数据：`org_node` 的 CHECK 只挡 `parent_org_id = org_id` 这种**直接自指**，
+ *    `A → B → A` 这类跨行成环能写进去（现网 PG 16.16，见 issue #458 判据 0）；没有上限时递归会一直展开。
+ * 2. 给「数据被人工改成超深链」一个确定行为：超过上限的祖先按"不是祖先"处理，而不是把连接拖死。
+ *
+ * 另配 `CYCLE … SET is_cycle USING path`（PG 14+）做精确成环标记——两道闸同时上：
+ * CYCLE 负责"发现环即停"，深度上限负责"没被 CYCLE 认出来的病态链也有界"。
+ * 32 对组织树是天花板级别（设计预估 3 层，现网实测 1 层），不构成业务限制。
+ */
+export const ORG_NODE_MAX_TREE_DEPTH = 32;
+
+/**
  * DDL 唯一权威为 `migrations/007_org_node.up.sql`；本常量与其逐字一致，
  * 测试读 .sql 与常量比对形成防漂移闸门。
  */
@@ -188,6 +202,70 @@ export class OrgNodeRepository {
       params,
     );
     return rows.map((row) => mapRow(row));
+  }
+
+  /**
+   * `ancestorOrgId` 是否为 `descendantOrgId` 的**严格祖先**（B38-I03a；语义按方向写死，勿反读）：
+   * - 祖先在上、子孙在下：`A → B → C` 时 `isAncestor('A','C') === true`、`isAncestor('C','A') === false`；
+   * - **严格**：自己不是自己的祖先，`isAncestor(x, x) === false`；同级同理返回 false（同级判定归调用方）；
+   * - **不存在不算祖先**：任一 org_id 在 `org_node` 里没有行 → 返回 `false`，既不抛错也不误判成 true；
+   * - 空串/全空白入参 → **抛错**（与 `get` 的体例一致），不查库。
+   *
+   * 实现：一条 `WITH RECURSIVE` 从 `descendantOrgId` 自底向上走（每行一次 join，不是"按层查 N 次"），
+   * 命中 `ancestorOrgId` 即返回。防环两道闸见 `ORG_NODE_MAX_TREE_DEPTH` 注释：
+   * `CYCLE org_id SET is_cycle USING path` 标记成环行、`depth < 上限` 兜底，重复边不参与比较（`NOT is_cycle`）。
+   * 只读：不写库、不改 status，`archived` 组织照常参与层级判定（归档不等于断链）。
+   */
+  async isAncestor(ancestorOrgId: string, descendantOrgId: string): Promise<boolean> {
+    const ancestorId = requireNonEmpty(ancestorOrgId, 'org_node.isAncestor 失败：ancestorOrgId');
+    const descendantId = requireNonEmpty(descendantOrgId, 'org_node.isAncestor 失败：descendantOrgId');
+    // 自身不是自己的严格祖先：入参相同不必查库（也顺手挡掉"自环数据把自己认成祖先"）
+    if (ancestorId === descendantId) return false;
+
+    const { rows } = await this.pool.query(
+      `WITH RECURSIVE up(org_id, parent_org_id, depth) AS (
+         SELECT org_id, parent_org_id, 1 FROM org_node WHERE org_id = $2
+         UNION ALL
+         SELECT p.org_id, p.parent_org_id, up.depth + 1
+           FROM org_node p JOIN up ON p.org_id = up.parent_org_id
+          WHERE up.depth < $3
+       )
+       CYCLE org_id SET is_cycle USING path
+       SELECT 1 AS hit FROM up
+        WHERE org_id = $1 AND NOT is_cycle AND depth > 1
+        LIMIT 1`,
+      [ancestorId, descendantId, ORG_NODE_MAX_TREE_DEPTH],
+    );
+    return rows.length > 0;
+  }
+
+  /**
+   * 自底向上列 `orgId` 的祖先 id（B38-I03a）：**不含自身**，最近的一层在数组第 0 位。
+   * `A → B → C` 时 `ancestorsOf('C') === ['B','A']`（顶层组织 → `[]`）。不含自身的口径在此写死，
+   * 调用方要「含自己」请自行 `[orgId, ...await ancestorsOf(orgId)]`，仓储不提供第二种形状。
+   *
+   * 组织不存在 → `[]`（不是抛错）；空串/全空白入参 → 抛错，不查库。
+   * 与 `isAncestor` 共用同一条递归 CTE 形态与防环两道闸（CYCLE + 深度上限），
+   * 所以 `A → B → A` 这类脏数据只会看到 `['B']` 就停，不会无限展开。
+   */
+  async ancestorsOf(orgId: string): Promise<string[]> {
+    const id = requireNonEmpty(orgId, 'org_node.ancestorsOf 失败：orgId');
+
+    const { rows } = await this.pool.query(
+      `WITH RECURSIVE up(org_id, parent_org_id, depth) AS (
+         SELECT org_id, parent_org_id, 1 FROM org_node WHERE org_id = $1
+         UNION ALL
+         SELECT p.org_id, p.parent_org_id, up.depth + 1
+           FROM org_node p JOIN up ON p.org_id = up.parent_org_id
+          WHERE up.depth < $2
+       )
+       CYCLE org_id SET is_cycle USING path
+       SELECT org_id, depth FROM up
+        WHERE NOT is_cycle AND depth > 1
+        ORDER BY depth ASC`,
+      [id, ORG_NODE_MAX_TREE_DEPTH],
+    );
+    return rows.map((row) => String(row.org_id));
   }
 
   /**
