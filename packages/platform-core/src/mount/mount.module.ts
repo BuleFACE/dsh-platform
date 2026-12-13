@@ -33,6 +33,7 @@ import {
   mountError,
   type MountHttpResult,
   type MountRuntime,
+  type MountRuntimeDeps,
 } from './mount.runtime.js';
 import {
   FACADE_AGENT_QUERY,
@@ -170,6 +171,38 @@ export class MountBootstrap implements OnModuleInit {
   }
 }
 
+/**
+ * 装配 `MOUNT_RUNTIME` 的 deps（B36-I13）：**Nest 工厂只许调它，不许在工厂里再拼一遍**。
+ *
+ * 为什么要单独拎出来当纯函数：`MountRuntimeDeps` 的端口字段名（`agentOwnership`）与
+ * `createAgentOwnershipWiring()` 的返回键名（`ownership`）**不一致**，而这里原先写的是
+ * `...createAgentOwnershipWiring(config)`——对象展开绕过了 TS 的 excess property check，
+ * 于是 deps 上多出的是 `ownership`，`createMountRuntime()` 读 `deps.agentOwnership` 永远拿到
+ * `undefined`，`pool !== undefined`（有 PG）时**装配期必抛** `mount 装配失败：agent 面激活但缺归属
+ * 登记端口` 起不来（真机 pod 内实测 deps keys = `['audit','agentAudit','ownership']`）。
+ * 旧单测全是 `createMountRuntime(env, { agentOwnership: 桩 })` 直传，没人走这条生产线，所以 CI 没红。
+ *
+ * 纪律（B35 已记过的同类教训）：
+ * 1. **逐个键显式赋值**，绝不展开别人的返回值 —— 展开导致的键名错位是类型系统查不出来的；
+ * 2. 返回值必须过 `MountRuntimeDeps` 的类型检查，键名拼错在这里就会编译失败；
+ * 3. 装配期 fail-closed 的抛错（缺连接串 / 缺部署组织）由 `createAgentOwnershipWiring()` 抛出，
+ *    这里**不吞、不兜底**：那正是"半残比起不来更难查"的防线。
+ *
+ * 审计两个端口形状不同（`OrgMembersAuditPort` 是函数，`AgentAuditPort` 是 `{ record }` 对象），
+ * 都绑 DI 里**既有**的同一个 `AuditService` 实例，绝不 `new`。
+ */
+export function buildMountRuntimeDeps(
+  audit: AuditService,
+  config: PlatformConfig,
+): MountRuntimeDeps {
+  return {
+    audit: (input) => audit.record(input),
+    agentAudit: { record: (event) => audit.record(event) },
+    // 显式取键（**不要**写成 `...createAgentOwnershipWiring(config)`）：端口叫 `agentOwnership`。
+    agentOwnership: createAgentOwnershipWiring(config).ownership,
+  };
+}
+
 @Module({
   // I21：内部读预设口（`GET /internal/presets/:presetId`）走 Nest 路由，与 `internal/sessions` 同款；
   // 仓储取 MOUNT_RUNTIME 装配的那份 org 仓储，不自建池。
@@ -191,13 +224,12 @@ export class MountBootstrap implements OnModuleInit {
       //     与 `GatewayModule` 同一开关 + 同一组织来源），缺连接串 / 缺部署组织即装配期抛错；
       //   · 审计：`AgentAuditPort` 是 `{ record(event) }` **对象**形状（与成员面的函数端口不同），
       //     绑同一个既有 `AuditService` 实例，绝不 `new`。
+      // B36-I13 · deps 的组装整段挪进纯函数 `buildMountRuntimeDeps()`（同文件导出、有单测），
+      // 本工厂**只负责调它**：键名不一致（`ownership` vs `agentOwnership`）这类 TS 查不出的装配错，
+      // 必须被单测而不是被发布挡住。
       inject: [AuditService, PLATFORM_CONFIG],
       useFactory: (audit: AuditService, config: PlatformConfig): MountRuntime =>
-        createMountRuntime(process.env, {
-          audit: (input) => audit.record(input),
-          agentAudit: { record: (event) => audit.record(event) },
-          ...createAgentOwnershipWiring(config),
-        }),
+        createMountRuntime(process.env, buildMountRuntimeDeps(audit, config)),
     },
     // B30-I24：门面 agentId → presetId 解析端口，复用 MOUNT_RUNTIME 那份 identity 仓储；
     // 休眠（无 PG）时提供 `undefined`，门面按无预设降级。
