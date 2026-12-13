@@ -5,11 +5,16 @@
  *  - **进程级固化**：一个常驻 base 进程服务一个（预设 × 模型路由）组合。
  *    `profileName = <预设名>@<route>`，同预设不同 route 不得同名——模型路由是进程级选择，
  *    换路由即换进程（I01 回执 2.2 第 2 条：provider/model 在 initialize 握手一次性固定）。
- *  - **产物只含顶层 `- insert:` 新插件行**（I25）：
+ *  - **产物只含顶层 `- insert:` 新插件行**（I25 / B37-I02）：
  *    ① `package === '@deepseek-ai/dsh-mcp-client'` → `- insert:` 下的 dsh-mcp-client 行；
  *    ② 本地脚本插件（路径形态 / `.mjs`/`.js` 后缀）→ `- insert:` 下的本地脚本行，
  *       `name` 一律绝对路径（相对路径按 patch 文件目录解析，实测 ModuleNotFoundError）；
- *    ③ 其余 npm 插件类型**不渲染进行内**，进 `unrendered[]` 由回执列出，不静默丢。
+ *    ③ **dsh 自带包**（白名单 `DSH_BUNDLED_PLUGIN_PACKAGES`，当前仅 `@deepseek-ai/dsh-persona`）
+ *       → `- insert:` 下的同名插件行（自带包随引擎镜像就位，不需要插件市场安装）；
+ *    ④ 其余 npm 插件类型**不渲染进行内**，进 `unrendered[]` 由回执列出，不静默丢。
+ *  - 预设 `systemPrompt`（人设 / 指令 + 组织段）由 **`@deepseek-ai/dsh-persona` 插件行**承载
+ *    （`config.prefix`），不再只是注释留痕（B37-I02 决策 B：persona 只有插件行一条真相源，
+ *    `SessionOpenRequest.systemPrompt` 在桥适配器侧不消费）。
  *  - 不再输出 `- id: preset-…` 预设声明行、`- id: agent-default-model` 模型选择行
  *    （SDK 形态模型由 initialize 握手固定；预设注册表在 base 里默认 `disabled: true`，
  *    需要时以同 id 覆盖行置 `disabled: false`）。
@@ -23,6 +28,23 @@ import path from 'node:path';
 
 /** D-8 特判的 MCP 客户端包名：命中即作为 `- insert:` 下的 dsh-mcp-client 行。 */
 export const MCP_CLIENT_PACKAGE = '@deepseek-ai/dsh-mcp-client';
+
+/**
+ * 预设人设插件包名：**dsh 自带包**（dsh 仓 `packages/preset/persona`），随引擎镜像就位，
+ * 不在插件市场安装。`systemPrompt` 由该插件行的 `config.prefix` 承载。
+ */
+export const PERSONA_PLUGIN_PACKAGE = '@deepseek-ai/dsh-persona';
+
+/** 人设插件行的 `id`（固定，便于幂等重渲染覆盖同一行；与 `agent-preset-registry` 同档）。 */
+export const PERSONA_PLUGIN_ID = 'dsh-persona';
+
+/**
+ * dsh 自带包白名单：命中即可直接落 Cordis 插件行（不需要第三方安装链路）。
+ *
+ * 只收**随引擎镜像发布**的包；第三方 npm 插件仍走 `unrendered[]`（本 issue 不放开第三方安装）。
+ * 追加成员必须先确认该包在引擎镜像内可得，否则产物会在引擎启动期 ModuleNotFoundError。
+ */
+export const DSH_BUNDLED_PLUGIN_PACKAGES: ReadonlySet<string> = new Set([PERSONA_PLUGIN_PACKAGE]);
 
 /** 预设注册表行 id（base bundle 默认 `disabled: true`；SDK 形态需要时覆盖为 false）。 */
 export const PRESET_REGISTRY_PLUGIN_ID = 'agent-preset-registry';
@@ -53,7 +75,11 @@ export interface RenderPreset {
   presetId: string;
   /** 预设展示名（进 `profileName` 与头部注释）。 */
   name: string;
-  /** 人设/指令文本；本条仅写入头部注释留痕，落 persona/instructions 插件行归后续装配 issue。 */
+  /**
+   * 人设/指令文本（预设 manifest 的 systemPrompt + 合成期并入的组织段）。
+   * B37-I02：**渲染成 `@deepseek-ai/dsh-persona` 插件行的 `config.prefix`**（非空才出一行）；
+   * 空白文本不造插件行。该值同时是生产链路上人设的唯一真相源（桥 open body 不传 systemPrompt）。
+   */
   systemPrompt: string;
   /** 预设选定的模型名（必须落在路由表某条 route 的 `models` 内）。 */
   model: string;
@@ -274,6 +300,7 @@ export function renderProfilePatch(
   const unrendered: RenderUnrendered[] = [];
   const mcpPlugins: RenderPlugin[] = [];
   const localPlugins: RenderPlugin[] = [];
+  const bundledPlugins: RenderPlugin[] = [];
 
   for (const plugin of preset.plugins) {
     if (plugin.package === MCP_CLIENT_PACKAGE) {
@@ -284,27 +311,63 @@ export function renderProfilePatch(
       localPlugins.push(plugin);
       continue;
     }
+    // dsh 自带包（白名单）直接落行：随引擎镜像就位，不需要第三方安装链路。
+    if (DSH_BUNDLED_PLUGIN_PACKAGES.has(plugin.package)) {
+      bundledPlugins.push(plugin);
+      continue;
+    }
     unrendered.push({
       name: plugin.name,
       package: plugin.package,
       reason: 'regular-npm-plugin',
-      detail: '非 mcp-client / 本地脚本的 npm 插件类型，SDK 进程级 patch 暂不映射；归平台插件市场或后续装配 issue',
+      detail: '非 mcp-client / 本地脚本 / dsh 自带包的第三方 npm 插件，SDK 进程级 patch 暂不映射；归平台插件市场或后续装配 issue',
     });
   }
+
+  const personaText = preset.systemPrompt.trim();
 
   const lines: string[] = [];
   lines.push('# B30-I25 · SDK profile patch（进程级固化；预设 × 模型路由单向渲染，本产物不落盘，落盘归 I10）');
   lines.push(`# preset: ${yamlQuote(preset.presetId)} · org: ${yamlQuote(orgConfig.orgId)} · route: ${yamlQuote(route.route)} · model: ${yamlQuote(model)}`);
-  if (preset.systemPrompt.trim() !== '') {
-    lines.push('# systemPrompt 留痕：具体 persona/instructions 插件行装配归后续 issue');
+  if (personaText !== '') {
+    lines.push(`# persona: systemPrompt 由 ${PERSONA_PLUGIN_PACKAGE} 插件行承载（config.prefix），正文不在此重复`);
   }
 
   // 预设注册表：base bundle 默认 `disabled: true`，SDK 形态需要会话按 id 挂载预设，覆盖为 false。
   lines.push(`- id: ${yamlQuote(PRESET_REGISTRY_PLUGIN_ID)}`);
   lines.push('  disabled: false');
 
-  // `- insert:` 新插件行：mcp-client 行 + 本地脚本行（id 唯一、可幂等重渲染覆盖）。
+  // `- insert:` 新插件行：persona 行 + dsh 自带包行 + mcp-client 行 + 本地脚本行（id 唯一、可幂等重渲染覆盖）。
   const insertRows: string[] = [];
+
+  // 人设行（B37-I02 决策 B）：`systemPrompt` 落成 dsh 自带包 persona 插件行（不再只出注释）。
+  // 承载位置选 `config.prefix`：persona 前缀段先于 harness 默认 identity 段（"You are an AI agent…"）
+  // 生效，语义正好对应「你是谁/职责」的角色定义；`config.suffix` 刻意不写——同一份文本双写会
+  // 两次进 system prompt，白涨 token 且两段措辞互相稀释。文本走 `yamlQuote`（JSON 双引号转义），
+  // 多行/引号/`#` 一律安全；空或纯空白不出条目（不凭空造插件）。
+  if (personaText !== '') {
+    insertRows.push(`    - id: ${yamlQuote(PERSONA_PLUGIN_ID)}`);
+    insertRows.push(`      name: ${yamlQuote(PERSONA_PLUGIN_PACKAGE)}`);
+    insertRows.push('      config:');
+    insertRows.push(...emitConfigLines({ prefix: personaText }, '        '));
+  }
+
+  // dsh 自带包（白名单）插件行：预设显式声明的配置原样透传。
+  // 约定：预设**不应**在 `plugins` 里再声明 dsh-persona（人设真相源是 systemPrompt）；
+  // 若两者同时出现，这里照实渲染（少渲染＝静默丢配置），由预设侧收敛成一条。
+  for (const plugin of bundledPlugins) {
+    const id = `plugin-${sanitizeSegment(plugin.name)}`;
+    insertRows.push(`    - id: ${yamlQuote(id)}`);
+    insertRows.push(`      name: ${yamlQuote(plugin.package)}`);
+    const configEntries = Object.entries(plugin.config);
+    if (configEntries.length === 0) {
+      insertRows.push('      config: {}');
+    } else {
+      insertRows.push('      config:');
+      insertRows.push(...emitConfigLines(plugin.config, '        '));
+    }
+  }
+
   const mcpSorted = [...mcpPlugins].sort((a, b) => a.name.localeCompare(b.name));
   for (const plugin of mcpSorted) {
     const serverName = plugin.name.trim();

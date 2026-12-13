@@ -52,20 +52,78 @@ interface RegistryEntry {
   bridgeSessionId: string;
 }
 
+/** 桥 turn 体的消息元素类型（`TurnRequest.messages` 的元素）。 */
+type TurnMessage = TurnRequest['messages'][number];
+
+/** 段与段之间的分隔：一个空行（单段产物不出现任何分隔）。 */
+const INPUT_SEGMENT_SEPARATOR = '\n\n';
+
+/**
+ * 段标签：让模型把「系统指令段」与「对话段」区分开，而不是把 system 文本读成用户说的话。
+ * 之所以用方括号标签而不是 `system: ` 前缀——标签只占一行、与内容用换行分隔，
+ * 不会让多行 system 文本的后续行被误认为仍是同一行的前缀；也不与 Markdown 标题/引用语法冲突。
+ */
+const SYSTEM_SEGMENT_LABEL = '[system]';
+const USER_SEGMENT_LABEL = '[user]';
+
+function messageText(message: TurnMessage): string {
+  if (typeof message.content === 'string') return message.content;
+  return message.content
+    .map((part) => (part.type === 'text' ? part.text : ''))
+    .join('')
+    .trim();
+}
+
+/**
+ * B37-I02：装配桥 turn 的 `input` 文本。
+ *
+ * 生产链路（`session.service.ts:withContext`）把「对话者身份 + 四库上下文」拼成一条
+ * `{ role: 'system' }` 放在 `turn.messages[0]`，其后才是用户消息；旧实现只 reverse 取
+ * **最后一条 user**，于是整个 system 段被丢——人设与四库上下文在生产上从未到达模型。
+ * 现口径（决策 A，2026-12-13）：
+ *  - system 段逐条前置（保持原顺序），多条 user 逐条顺序合并，**一条都不丢**；
+ *  - 段序恒为 system… → user…，段间一个空行；空/纯空白的段不产出（不产生空行或空标签）；
+ *  - 形状：`[system]\n<文本>\n\n[user]\n<文本>`（各段打标签，见上）；
+ *  - **无 system 且仅一条 user 时逐字返回该 user 文本**，与改造前单轮形态逐字一致
+ *    （门户 B-lite 单轮链路零变化）。
+ * 只消费 system / user 两类角色：assistant / tool 历史不并入 prompt（桥的 input 是「本轮用户输入」，
+ * 会话历史由引擎侧会话日志自持），避免把半截对话拼成语义错乱的一段。
+ * `messages` 缺失（B-lite `{text}` 体）时仍回退 `turn.text`，契约不破。
+ */
 function composeInput(turn: TurnRequest): string {
   // 24 批 2-1 适配（披露）：门户 B-lite 契约 turn 体为 {text}；messages 缺失时回退 text，
   // 保持 22 批流式链路不变（messages 存在时原逻辑优先）。
   const messages = Array.isArray(turn.messages) ? turn.messages : [];
-  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-  if (!lastUser) {
+  const systemSegments: string[] = [];
+  const userSegments: string[] = [];
+  for (const message of messages) {
+    if (message.role === 'system') {
+      const text = messageText(message);
+      // 空白 system 段不产出：否则产物首部会出现空行/空标签（判据 4）。
+      if (text.trim() !== '') systemSegments.push(text.trim());
+    } else if (message.role === 'user') {
+      const text = messageText(message);
+      // 内容原样保留（不改写用户原文）；纯空白用户消息等同「没有用户输入」。
+      if (text.trim() !== '') userSegments.push(text);
+    }
+  }
+  if (systemSegments.length === 0 && userSegments.length === 0) {
     const direct = (turn as { text?: unknown }).text;
     return typeof direct === 'string' ? direct.trim() : '';
   }
-  if (typeof lastUser.content === 'string') return lastUser.content;
-  return lastUser.content
-    .map((part) => (part.type === 'text' ? part.text : ''))
-    .join('')
-    .trim();
+  // 无 system 段：整段都是用户输入，**不打标签、不加前缀**（判据 4：首部不得出现空行或装饰性前缀）。
+  // 单轮形态逐字返回（与改造前逐字一致）；多条 user 按原顺序以空行合并。
+  if (systemSegments.length === 0) {
+    return userSegments.length === 1
+      ? (userSegments[0] as string)
+      : userSegments.join(INPUT_SEGMENT_SEPARATOR);
+  }
+  // 有 system 段：打标签区分「系统指令」与「对话内容」，段序 system… → user…。
+  const segments = [
+    ...systemSegments.map((text) => `${SYSTEM_SEGMENT_LABEL}\n${text}`),
+    ...userSegments.map((text) => `${USER_SEGMENT_LABEL}\n${text}`),
+  ];
+  return segments.join(INPUT_SEGMENT_SEPARATOR);
 }
 
 /**
@@ -202,6 +260,12 @@ export class DshBridgeAdapter implements EngineAdapter {
     const metaPreset = (metadata as Record<string, unknown>).agentPreset;
     const agentPreset =
       (typeof metaPreset === 'string' ? metaPreset.trim() : '') || (this.config.agentPresetDefault ?? '').trim();
+    // B37-I02 决策 B：`SessionOpenRequest.systemPrompt` **明确弃用、本适配器不消费**。
+    // 人设（persona）改由 `@deepseek-ai/dsh-persona` 插件行随预设 profile patch 下发
+    // （`engine-bridge/src/profile-render.ts`），open body 若再传一份 systemPrompt 就形成
+    // 「插件行 / open body」两套真相源，两边漂移时无法判定谁生效。故此处**刻意不写**该键：
+    // 见下方 open body，只有 sessionId / resume / cwd / env / agentPreset。
+    // system 段仍按每轮 messages 经 `composeInput` 前置进 turn.input（决策 A），不经 open 体。
     let body: { sessionId?: string; session_id?: string; cwd?: string };
     try {
       body = await this.requestJson<{ sessionId?: string; session_id?: string; cwd?: string }>(

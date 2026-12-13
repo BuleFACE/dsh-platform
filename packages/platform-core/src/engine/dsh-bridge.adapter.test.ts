@@ -819,3 +819,131 @@ describe('DshBridgeAdapter 内部令牌下发（20 批真链路缺陷回归）',
     expect(bridge.requests.map((r) => r.method)).toEqual(['POST', 'POST', 'DELETE']);
   });
 });
+
+// ---- B37-I02：装配链修复（system 段不再被丢；persona 不走 open body） ----
+
+describe('B37-I02 composeInput：system 前置 + 多条 user 顺序合并', () => {
+  /** 跑一轮 turn，取桥收到的 input 文本。 */
+  async function turnInput(turn: unknown): Promise<string> {
+    const bridge = await start('normal');
+    const adapter = makeAdapter(bridge);
+    const handle = await adapter.openSession({ userId: 'u-1' });
+    await collect(adapter.streamTurn(handle, turn as never));
+    const turnReq = bridge.requests.find((r) => r.path.endsWith('/turns'));
+    return (turnReq?.body as { input: string }).input;
+  }
+
+  it('判据 1：messages=[system S, user A, user B] → 产物同时含 S/A/B，顺序 S → A → B', async () => {
+    const input = await turnInput({
+      messages: [
+        { role: 'system', content: 'S-系统指令：你是软件工厂的对话者' },
+        { role: 'user', content: 'A-第一问' },
+        { role: 'user', content: 'B-第二问' },
+      ],
+    });
+
+    expect(input).toContain('S-系统指令：你是软件工厂的对话者');
+    expect(input).toContain('A-第一问');
+    expect(input).toContain('B-第二问');
+    expect(input.indexOf('S-系统指令')).toBeLessThan(input.indexOf('A-第一问'));
+    expect(input.indexOf('A-第一问')).toBeLessThan(input.indexOf('B-第二问'));
+    // 首段即 system 段（生产链路 session.service 把 system 放在 messages[0]）
+    expect(input.startsWith('[system]\n')).toBe(true);
+  });
+
+  it('判据 1/2：两条 user 连续出现都进产物（旧实现只留最后一条）', async () => {
+    const input = await turnInput({
+      messages: [
+        { role: 'system', content: 'S' },
+        { role: 'user', content: 'A' },
+        { role: 'user', content: 'B' },
+      ],
+    });
+    expect(input).toBe('[system]\nS\n\n[user]\nA\n\n[user]\nB');
+  });
+
+  it('判据 2：无 system 时多条 user 也全部保留且顺序不变', async () => {
+    const input = await turnInput({
+      messages: [
+        { role: 'user', content: 'A-第一问' },
+        { role: 'user', content: 'B-第二问' },
+      ],
+    });
+
+    expect(input).toContain('A-第一问');
+    expect(input).toContain('B-第二问');
+    expect(input.indexOf('A-第一问')).toBeLessThan(input.indexOf('B-第二问'));
+  });
+
+  it('system 段为 content parts 时同样前置（text part 拼接）', async () => {
+    const input = await turnInput({
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'P1-人设' }, { type: 'text', text: 'P2-职责' }] },
+        { role: 'user', content: '问' },
+      ],
+    });
+
+    expect(input.startsWith('[system]\nP1-人设P2-职责\n\n[user]\n问')).toBe(true);
+  });
+
+  it('判据 3（B-lite 契约不破）：messages 缺失时回退 turn.text', async () => {
+    await expect(turnInput({ text: '  B-lite 单轮文本  ' })).resolves.toBe('B-lite 单轮文本');
+    await expect(turnInput({ text: 'B-lite 单轮文本' })).resolves.toBe('B-lite 单轮文本');
+    await expect(turnInput({})).resolves.toBe('');
+  });
+
+  it('判据 4：无 system 时产物首部无空行、无标签/装饰前缀（单轮与多轮都保持原文）', async () => {
+    const single = await turnInput({ messages: [{ role: 'user', content: '你好' }] });
+    expect(single).toBe('你好');
+
+    const multi = await turnInput({
+      messages: [
+        { role: 'user', content: 'A' },
+        { role: 'user', content: 'B' },
+      ],
+    });
+    expect(multi.startsWith('A')).toBe(true);
+    expect(multi.startsWith('\n')).toBe(false);
+    expect(multi).not.toContain('[system]');
+    expect(multi).not.toContain('[user]');
+    expect(multi).not.toContain('system:');
+  });
+
+  it('空白 system 段不产出空标签/空行（不污染首部）', async () => {
+    const input = await turnInput({
+      messages: [
+        { role: 'system', content: '   \n' },
+        { role: 'user', content: '你好' },
+      ],
+    });
+    expect(input).toBe('你好');
+  });
+
+  it('assistant / tool 历史不并入 input（只取 system + user）', async () => {
+    const input = await turnInput({
+      messages: [
+        { role: 'system', content: 'S' },
+        { role: 'user', content: 'A' },
+        { role: 'assistant', content: '助手旧答' },
+        { role: 'user', content: 'B' },
+      ],
+    });
+    expect(input).not.toContain('助手旧答');
+    expect(input).toContain('A');
+    expect(input).toContain('B');
+  });
+});
+
+describe('B37-I02 断点①弃用留痕：open body 不传 systemPrompt（persona 由插件行承担）', () => {
+  it('判据 8：即便调用方给了 systemPrompt，open body 也不出现该键（单一路径：dsh-persona 插件行）', async () => {
+    const bridge = await start('normal');
+    const adapter = makeAdapter(bridge);
+    await adapter.openSession({ userId: 'u-1', systemPrompt: '你是管家' });
+
+    const openBody = bridge.requests.find((r) => r.path === '/v1/sessions')?.body as Record<string, unknown>;
+    expect(openBody).not.toHaveProperty('systemPrompt');
+    // 既有字段照旧（弃用不改桥契约）
+    expect(typeof openBody.sessionId).toBe('string');
+    expect(String(openBody.cwd)).toMatch(/^\/workspace\/s-/);
+  });
+});
