@@ -428,4 +428,57 @@ describe('B37-I08 · 长效档 serviceLong：只管理面可签（fail-closed）
     expect(res.status).toBe(401);
     expect(bodyOf(res)).toMatchObject({ error: { code: 'UNAUTHORIZED' } });
   });
+
+  /*
+   * B37-I08 安全补丁：`/v1/auth/token` 是 selfAuth（无前置鉴权），所以「长效闸」必须排在服务凭据
+   * 校验**之后**。否则无凭据者发 `ttlClass:'long'`，就能把 `X-Admin-Token` 的对错读成
+   * 「头对 ⇒ 401 / 头错 ⇒ 403」，把共享管理密钥（`DSH__AUDIT__ADMINTOKEN`）当成有效性 oracle 试探。
+   * 下面两条锁死：**无凭据者恒 401，且响应与头对错无关**。
+   */
+
+  it('无凭据（客户端凭据错）+ 正确的 X-Admin-Token + ttlClass=long ⇒ 401，**不得** 403', async () => {
+    const h = harness({ adminToken: ADMIN, credentials: credentialsReturning({ ok: false }) });
+    const res = await call(
+      h,
+      { clientId: CLIENT, clientSecret: 'wrong', ttlClass: 'long' },
+      '/v1/auth/token',
+      'POST',
+      { 'x-admin-token': ADMIN },
+    );
+    expect(res.status).toBe(401);
+    expect(bodyOf(res)).toMatchObject({ error: { code: 'UNAUTHORIZED' } });
+    // 管理密钥正确与否都不能在响应里留下任何痕迹
+    expect(res.body).not.toContain('TOKEN_LONG_TTL_FORBIDDEN');
+    expect(res.body).not.toContain('x-admin-token');
+  });
+
+  it('无凭据 + 缺失/错误/含空白的 X-Admin-Token + ttlClass=long ⇒ 与「头正确」逐字同 401（不可区分）', async () => {
+    const h = harness({ adminToken: ADMIN, credentials: credentialsReturning({ ok: false }) });
+    const headerVariants: Array<Record<string, string | undefined>> = [
+      {},
+      { 'x-admin-token': '' },
+      { 'x-admin-token': `${ADMIN}-wrong` },
+      { 'x-admin-token': ` ${ADMIN}` },
+    ];
+    for (const headers of headerVariants) {
+      const res = await call(h, { clientId: CLIENT, clientSecret: 'wrong', ttlClass: 'long' }, '/v1/auth/token', 'POST', headers);
+      expect(res.status).toBe(401);
+      expect(bodyOf(res)).toMatchObject({ error: { code: 'UNAUTHORIZED' } });
+    }
+  });
+
+  it('管理凭据含空白 ⇒ 403（照抄 internal-preset 守卫的「不许含空白」，不是 trim 后放行）', async () => {
+    const h = harness({ adminToken: ADMIN });
+    for (const provided of [`${ADMIN} `, ` ${ADMIN}`, `${ADMIN}\t`]) {
+      const res = await call(
+        h,
+        { clientId: CLIENT, clientSecret: SECRET, ttlClass: 'long' },
+        '/v1/auth/token',
+        'POST',
+        { 'x-admin-token': provided },
+      );
+      expect(res.status).toBe(403);
+      expect(bodyOf(res)).toMatchObject({ error: { code: 'TOKEN_LONG_TTL_FORBIDDEN' } });
+    }
+  });
 });

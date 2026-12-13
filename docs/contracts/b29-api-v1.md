@@ -154,7 +154,7 @@
 - `act ∈ {user, service, agent}`（v1.1 定：**键名是 `act`，不是 `typ`**，见 §0.0）；`agent` 令牌仅在 I16 注册 + I47 两组织演示时使用。`act` 与 JOSE header 的 `typ:"JWT"` 是两件事，实现不得混用。
 - `epoch` 必须与 `revocation_epoch`（I12）比对，**严格相等**才放行；`0` = 无行（I12 定死口径）。令牌里的 epoch 小于表值 → `EPOCH_STALE`。
 - TTL：用户 1h（3600s），服务 30min（1800s），agent 2h（7200s），**`serviceLong` 30 天（2592000s）**。刷新走重新 exchange，**不做 refresh token**（B29 不引入第二套生命周期）。**I11 现状是 `agent 12h / service 5min` 且无 user 档，由 `I11-扩` 改成这三档**；改完前 I14/I15 不开工。
-  - **`serviceLong`（v1.2.0，B37-I08）**：`act='service'` + 可选 claim `ttlClass:"long"`，TTL **2592000**。只在 `POST /v1/auth/token` 且请求体带 `ttlClass:"long"`、**同时带对 `X-Admin-Token`** 时签发（§2.1 第 6 行）；服务凭据仍必须有效。用途：引擎内插件（I03b）回连 `GET /v1/fourlib/context` 的运维凭据，避免 1800s 到期后「401 累积 + 插件静默降级注入空」。**仍受 `epoch` 严格相等约束**，不新开吊销语义；到期前 7 天告警的告警串为 `fourlib-context-token-expiring`。
+  - **`serviceLong`（v1.2.0，B37-I08）**：`act='service'` + 可选 claim `ttlClass:"long"`，TTL **2592000**。只在 `POST /v1/auth/token` 且请求体带 `ttlClass:"long"`、**同时带对 `X-Admin-Token`** 时签发（§2.1 第 6 行）；服务凭据仍必须有效，且**先校验服务凭据（失败即 401）、再判管理凭据闸（失败 403）**——顺序不得颠倒，否则无凭据者可凭 401/403 之差试探共享管理密钥。用途：引擎内插件（I03b）回连 `GET /v1/fourlib/context` 的运维凭据，避免 1800s 到期后「401 累积 + 插件静默降级注入空」。**仍受 `epoch` 严格相等约束**，不新开吊销语义。到期前 7 天告警的告警串为 `fourlib-context-token-expiring`：**7 天告警口径已定义，实现未落地，见 B37-debt-09（由 I07 承接）**——当前无 cron/巡检消费该告警串，实际护栏只有 epoch 吊销 + 401 审计。
 - `scope` 是**权限的唯一来源**，`roles` 只用于展示与成员判定，不参与鉴权（防"role 一改权限全变"的隐式放大）。
 - `scope`/`roles` 都是**可选 claim**：不带 `scope` 的令牌只能过"只校验组织归属"的端点；标了 `scope` 要求的端点，令牌无 `scope` 一律 `403 FORBIDDEN_POLICY`。**不按 `act` 自动推导默认 scope**——策略藏在令牌服务里等于没有策略。
 - **可选 claim `ttlClass`（v1.2.0）**：闭集只有 `"long"`，且只允许出现在 `act="service"` 的令牌上；带它 ⇔ 该令牌为 `serviceLong` 档。**不进鉴权**（守卫只看 `scope`/`act`/`epoch`），仅供审计与到期告警。没有该键的令牌行为与 v1.1.0 逐字一致。

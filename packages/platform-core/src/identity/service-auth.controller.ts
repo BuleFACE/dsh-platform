@@ -32,6 +32,9 @@
  * 口径（§25.2 / §25.3，不许改）：
  *   - **只管理面可签**：请求体带 `ttlClass:'long'` 时，请求头必须带 `X-Admin-Token`，与装配注入的
  *     `adminToken`（生产来源 = `config.audit.adminToken`）**常量时间相等**；**空配置 fail-closed**。
+ *   - **先验服务凭据、再判长效闸**：服务凭据不通过 ⇒ 恒 `401`（与有没有 `X-Admin-Token`、头对错无关）；
+ *     凭据通过后管理凭据缺失/不匹配 ⇒ `403 TOKEN_LONG_TTL_FORBIDDEN`。顺序反过来，无凭据者就能用
+ *     `ttlClass:'long'` 把「管理密钥对不对」当成 401/403 的 oracle 无限试探。
  *   - **不静默降级**：管理凭据缺失/错误 ⇒ `403 TOKEN_LONG_TTL_FORBIDDEN`，**绝不回落到 1800s 照签**
  *     ——回落等于把「30 分钟一次静默失效」原封不动保留，还让调用方以为拿到了 30 天。
  *   - **`act` 不变**：长效令牌的 `act` 仍是 `'service'`，只有 `expiresIn` 与 `ttlClass` claim 变化。
@@ -116,10 +119,15 @@ function header(headers: Record<string, string | undefined>, name: string): stri
  *
  * **逐字照抄既有守卫**，不 import：`admin/admin-auth.ts:10-22` 会往本框架无关文件里拖 `@nestjs/common`；
  * `mount/internal-preset.controller.ts:34-41` 那份还要求「不许含空白」。本文件取二者交集口径：
- * 空期望 / 空提供 / 长度不等 → false，其余 `timingSafeEqual`。
+ * 空期望 / 空提供 / **提供值含空白** / 长度不等 → false，其余 `timingSafeEqual`。
+ *
+ * 「含空白即 false」照抄 `internal-preset.controller.ts:37`。当前期望值构造时已 trim ⇒ 该行与
+ * 「长度不等」等价，但**必须显式保留**：否则「照抄既有守卫」这句话是假的，且下次有人改掉 trim
+ * 逻辑时，`' secret'` 会被当成合法凭据。
  */
 function safeAdminTokenEqual(provided: string | undefined, expected: string): boolean {
   if (expected === '' || provided === undefined || provided === '') return false;
+  if (/\s/.test(provided)) return false;
   const a = Buffer.from(provided, 'utf8');
   const b = Buffer.from(expected, 'utf8');
   if (a.length !== b.length) return false;
@@ -282,23 +290,13 @@ export class AuthTokenController {
       return authTokenError(400, 'INVALID_ARGUMENT', scopeParse.message, { field: 'scope' });
     }
 
-    // B37-I08：长效档（闭集 + 只管理面可签）。**在凭据校验之前判**：不先把"这枚请求能不能要长效"
-    // 说清楚，就别去做凭据校验（免得用「凭据错」掩盖「其实你想签 30 天」）。
+    // B37-I08：`ttlClass` 先做**闭集解析**（400，纯形状校验，不读任何密钥，无可探测信息）；
+    // 长效**闸门**必须放在服务凭据校验之后 —— 见下方「先验凭据、再判 long」。
     const ttlClassParse = parseRequestedTtlClass(obj.ttlClass);
     if (ttlClassParse.kind === 'bad') {
       return authTokenError(400, 'INVALID_ARGUMENT', ttlClassParse.message, { field: 'ttlClass' });
     }
     const ttlClass: TokenTtlClass | undefined = ttlClassParse.ttlClass;
-    if (ttlClass === 'long' && !this.longTtlAllowed(headers)) {
-      // 判据 4：无/错管理凭据 ⇒ 403，**不降级成 1800s**（降级 = 留着 30 分钟一次静默失效的坑）。
-      this.options.onError?.(new Error('长效档签发被拒：管理端凭据缺失或不匹配'), { phase: 'issue' });
-      return authTokenError(
-        403,
-        TOKEN_LONG_TTL_FORBIDDEN,
-        '长效档（ttlClass=long）只允许内部管理面签发：需要 X-Admin-Token',
-        { field: 'ttlClass', required: AUTH_TOKEN_ADMIN_TOKEN_HEADER },
-      );
-    }
 
     let verified: { ok: true; orgId: string } | { ok: false };
     try {
@@ -315,6 +313,22 @@ export class AuthTokenController {
     if (orgId === '') {
       this.options.onError?.(new Error('凭据命中但 org 为空'), { phase: 'verify' });
       return authTokenError(401, 'UNAUTHORIZED', '客户端凭据无效');
+    }
+
+    // B37-I08 安全口径：**先校验服务凭据（失败即 401），凭据通过后才判长效闸（失败 403）**。
+    // 顺序反过来时，`/v1/auth/token`（selfAuth，无前置鉴权）上无凭据者发 `ttlClass:'long'`
+    // 就能把 `X-Admin-Token` 的对错读成「头对 ⇒ 401 / 头错 ⇒ 403」，等于共享管理密钥
+    // （`DSH__AUDIT__ADMINTOKEN`）的有效性 oracle，可无限试探。故此处换位，且不采用
+    // 「给 403 加限流」或「一律塌成 401」两种绕法。
+    if (ttlClass === 'long' && !this.longTtlAllowed(headers)) {
+      // 判据 4：凭据已通过、管理凭据缺失/不匹配 ⇒ 403，**不降级成 1800s**（降级 = 留着 30 分钟一次静默失效的坑）。
+      this.options.onError?.(new Error('长效档签发被拒：管理端凭据缺失或不匹配'), { phase: 'issue' });
+      return authTokenError(
+        403,
+        TOKEN_LONG_TTL_FORBIDDEN,
+        '长效档（ttlClass=long）只允许内部管理面签发：需要 X-Admin-Token',
+        { field: 'ttlClass', required: AUTH_TOKEN_ADMIN_TOKEN_HEADER },
+      );
     }
 
     const allowed = this.clientScopes.get(clientId) ?? [];

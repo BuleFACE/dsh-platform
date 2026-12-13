@@ -193,6 +193,11 @@ export interface VerifiedToken {
    * **不许拿它做鉴权**：它不是权限，只说明「这枚令牌是长寿命的」——守卫若按它放行或拒绝，
    * 就等于凭空长出第二套权限体系（`scope` / `act` / `epoch` 之外的第二真相）。审计与
    * 到期前告警（`fourlib-context-token-expiring`，阈值见 `fourlib-context.controller.ts`）才用它。
+   *
+   * ⚠️ **到期前 7 天告警目前只是口径，没有实现**：全仓只有阈值常量与本注释，没有 cron/巡检消费
+   * `fourlib-context-token-expiring`，签发侧也没有 audit 端口 ⇒ `ttlClass` 当前**零消费方**。
+   * 7 天告警口径已定义，实现未落地，见 B37-debt-09（由 I07 承接）。在此之前，30 天凭据的实际
+   * 护栏只有 epoch 吊销 + `fourlib.context.unauthorized` 401 审计。
    */
   ttlClass?: TokenTtlClass;
   /** 令牌字符串的摘要（日志里只留这个，不留原文）。 */
