@@ -78,6 +78,17 @@
  *   - 返回不扩大可见面（platform/assistant/project 层按令牌主体解析，跨组织一条不出）。
  *
  * 本文件是**框架无关**的 `handleHttp(纯入参 → 纯出参)`（与 `fourlib.controller.ts` 同款）：DI / HTTP 挂载在 `mount/**`。
+ *
+ * ## B37-I08 · §25.3 轮换义务的落点（本条只做②，①③在别处）
+ *
+ *   ① **到期前 7 天告警**：本文件只定阈值 `FOURLIB_CONTEXT_EXPIRING_THRESHOLD_SECONDS`（7 天）
+ *      与告警串 `FOURLIB_CONTEXT_EXPIRING_ALERT = 'fourlib-context-token-expiring'`；
+ *      **实际 cron 巡检归 I07（`deploy/**`）**，本条不实现（`deploy/**` 禁碰）。
+ *   ② **401 打 WARN + 审计 `fourlib.context.unauthorized`**：本文件实现（见 `recordUnauthorized`）。
+ *   ③ **轮换 checklist**：`docs/reviews/B37-批末材料.md`（不在本文件）。
+ *
+ * 为什么②必须在本文件：四库注入的失败模式是「401 累积而插件静默降级注入空」，不给 401 留审计
+ * 就等于把「令牌过期」伪装成「本轮本来就没有上下文」。
  */
 
 import type { AuditEventInput } from '../audit/audit.types.js';
@@ -103,6 +114,25 @@ export const FOURLIB_CONTEXT_USER_HEADER = 'x-dsh-user-id';
 
 /** 审计动作名（判据 5 钉死）。 */
 export const FOURLIB_CONTEXT_AUDIT_ACTION = 'fourlib.context.serve';
+
+/**
+ * B37-I08 · §25.3② 401 审计动作名（本条实现，批负责人钉死）。
+ *
+ * 为什么单独一条：service 档曾只有 1800s，令牌一过期就是「401 累积 + 插件静默降级注入空」，
+ * 而 `serve` 审计只在成功时落，出事时审计里**一条都不留**。这条让「谁在拿过期/错令牌打这个端点」
+ * 可查——payload 只有错误码，**不含令牌、不含请求头、不含正文**。
+ */
+export const FOURLIB_CONTEXT_UNAUTHORIZED_AUDIT_ACTION = 'fourlib.context.unauthorized';
+
+/**
+ * B37-I08 · §25.3① 到期前告警阈值（秒）：**7 天**。
+ *
+ * 本条只定阈值与告警串；**实际 cron 巡检归 I07（`deploy/**`，本条禁碰）**。
+ */
+export const FOURLIB_CONTEXT_EXPIRING_THRESHOLD_SECONDS = 7 * 24 * 60 * 60;
+
+/** 告警串（I07 的巡检任务按这个名字告警，改名等于让告警静默消失）。 */
+export const FOURLIB_CONTEXT_EXPIRING_ALERT = 'fourlib-context-token-expiring';
 
 /** 缺省上限：每块最多 200 条、整包最多 64KB（够正常量级，又不会无界）。 */
 export const DEFAULT_FOURLIB_CONTEXT_MAX_ITEMS = 200;
@@ -180,6 +210,13 @@ export interface FourLibContextControllerOptions {
   onAuditError?: (error: Error, input: AuditEventInput) => void;
   /** 上限；缺省 `DEFAULT_FOURLIB_CONTEXT_MAX_ITEMS` / `DEFAULT_FOURLIB_CONTEXT_MAX_BYTES`。 */
   limits?: Partial<FourLibContextLimits>;
+  /**
+   * B37-I08 · §25.3② 的 WARN 出口（401 时调用）。缺省 → `console.warn`（Nest 侧可注入 `Logger.warn`；
+   * 装配在 `mount/**`，本条白名单不含，故留可选口 + 控制台兜底，绝不"静默只审计"）。
+   */
+  warn?: (message: string, meta?: Record<string, unknown>) => void;
+  /** 401 审计写失败时的观测口（与 `onAuditError` 同款旁路）。 */
+  onUnauthorizedAuditError?: (error: Error, input: AuditEventInput) => void;
   onError?: (error: Error, context: { phase: 'auth' | 'read' | 'write'; orgId?: string }) => void;
 }
 
@@ -370,10 +407,12 @@ export class FourLibContextController {
       auth = await this.options.auth.authorize(request.headers);
     } catch (error) {
       this.notify(asError(error), { phase: 'auth' });
+      await this.recordUnauthorized('UNAUTHORIZED', '鉴权不可用');
       return errorResponse(401, 'UNAUTHORIZED', '鉴权不可用');
     }
     if (!auth.ok) {
       this.notify(new Error(`fourlib-context 鉴权失败：${auth.code}`), { phase: 'auth' });
+      if (auth.status === 401) await this.recordUnauthorized(auth.code, auth.message);
       return errorResponse(auth.status, auth.code, auth.message);
     }
 
@@ -468,7 +507,59 @@ export class FourLibContextController {
     }
   }
 
+  /**
+   * B37-I08 · §25.3②：401 一律**打 WARN + 审计** `fourlib.context.unauthorized`。
+   *
+   * 三条硬边界：
+   *   1. **payload 不含令牌 / 请求头 / 正文**——401 的请求往往带着过期令牌，把令牌写进审计
+   *      等于把它永久留在库里（`fingerprint` 也不写：这里连令牌都没解析成功，拿不到可信指纹）。
+   *   2. **不臆造主体与组织**：未通过鉴权的请求没有可信 `actor` / `orgId`，故 `actor:'unknown'`、
+   *      `orgId` 缺省（落 NULL）；宁缺勿假（`audit.types.ts:94-101` 同一口径）。
+   *   3. **旁路**：WARN 与审计自己炸了都不改响应——401 必须先于观测返回。
+   *
+   * 为什么 WARN 里带 `message`：挂载侧的 auth 适配器把所有失败**塌成 `UNAUTHORIZED`**
+   * （`mount/mount.runtime.ts:519-521`），`EPOCH_STALE` / 过期 / 缺令牌的区别只剩 message。
+   * 审计为了"只有错误码"仍只写 `code`，排障靠日志里的 message。
+   */
+  private async recordUnauthorized(code: string, message: string): Promise<void> {
+    this.warnUnauthorized(code, message);
+    const audit = this.options.audit;
+    if (audit === undefined) return;
+    const event: AuditEventInput = {
+      actor: 'unknown',
+      scope: 'platform',
+      action: FOURLIB_CONTEXT_UNAUTHORIZED_AUDIT_ACTION,
+      status: 'failure',
+      payload: { code },
+    };
+    try {
+      await audit(event);
+    } catch (error) {
+      try {
+        this.options.onUnauthorizedAuditError?.(asError(error), event);
+      } catch {
+        // 观测自己炸了不能拖垮响应
+      }
+    }
+  }
+
+  /** 401 的 WARN：注入了 `warn` 就用它（Nest 侧 `Logger.warn`），否则控制台兜底。 */
+  private warnUnauthorized(code: string, message: string): void {
+    const line = `fourlib-context 401：${code}（已审计 ${FOURLIB_CONTEXT_UNAUTHORIZED_AUDIT_ACTION}）`;
+    const meta = { code, message, action: FOURLIB_CONTEXT_UNAUTHORIZED_AUDIT_ACTION };
+    if (this.options.warn !== undefined) {
+      try {
+        this.options.warn(line, meta);
+        return;
+      } catch {
+        // 注入的 logger 炸了 → 退到控制台，不吞掉这条 WARN
+      }
+    }
+    console.warn(`[WARN] ${line}`, meta);
+  }
+
   private notify(error: Error, context: { phase: 'auth' | 'read' | 'write'; orgId?: string }): void {
+
     try {
       this.options.onError?.(error, context);
     } catch {

@@ -179,3 +179,77 @@ describe('I18 · 装配期输入校验', () => {
     ).toThrow(/词表/);
   });
 });
+
+/**
+ * B37-I08：`AuthTokenController.adminToken` 的**装配**（不是控制器自身逻辑——那部分在
+ * `service-auth.controller.test.ts` 已覆盖）。
+ *
+ * 口径变更（安全补丁：先验服务凭据、再判长效闸）：无凭据者的请求恒 `401`，**管理头对错在行为上
+ * 不可观测**——这正是目的（不许把共享密钥当有效性 oracle）。故这里退成两层断言：
+ *   1. 行为层：管理头 对/错/缺失/空串 四种组合一律 `401`，且响应体**逐字相同**；
+ *   2. 装配层：字段级证明 `DSH__AUDIT__ADMINTOKEN` 有值才真传进 `adminToken`，缺/空串 ⇒ 空串
+ *      （控制器内 fail-closed）。
+ */
+describe('B37-I08 · 装配：管理凭据（DSH__AUDIT__ADMINTOKEN）注入长效档闸', () => {
+  const ADMIN = 'adm-装配-凭据';
+  const LONG_BODY = JSON.stringify({ clientId: 'svc-fourlib', clientSecret: 'x', ttlClass: 'long' });
+
+  async function askLong(
+    runtime: ReturnType<typeof createIdentityRuntime>,
+    headers: Record<string, string | undefined>,
+  ): Promise<{ status: number; body: string }> {
+    const res = await runtime.serviceAuthController.handleHttp({
+      method: 'POST',
+      path: '/v1/auth/token',
+      headers,
+      body: LONG_BODY,
+    });
+    return { status: res.status, body: res.body };
+  }
+
+  /** 装配层读私有字段：控制器逻辑已由行为用例覆盖，这里只证明「有没有真传进去」。 */
+  function adminTokenOf(runtime: ReturnType<typeof createIdentityRuntime>): unknown {
+    return (runtime.serviceAuthController as unknown as { adminToken?: unknown }).adminToken;
+  }
+
+  it('无凭据 + 管理头 对/错/缺失/空串/未配置 ⇒ 一律 401，且响应体逐字相同（密钥不可探测）', async () => {
+    const withAdmin = createIdentityRuntime(
+      { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: ADMIN } as Record<string, string>,
+      { createPool: () => fakePool() as never },
+    );
+    const withoutAdmin = createIdentityRuntime({ ...BASE_ENV }, { createPool: () => fakePool() as never });
+    const cases: Array<[ReturnType<typeof createIdentityRuntime>, Record<string, string | undefined>]> = [
+      [withAdmin, { 'x-admin-token': ADMIN }], // 头正确
+      [withAdmin, { 'x-admin-token': 'nope' }], // 头错误
+      [withAdmin, {}], // 缺头
+      [withAdmin, { 'x-admin-token': '' }], // 空头
+      [withoutAdmin, { 'x-admin-token': ADMIN }], // 装配没配凭据
+    ];
+    const bodies: string[] = [];
+    for (const [runtime, headers] of cases) {
+      const res = await askLong(runtime, headers);
+      expect(res.status).toBe(401);
+      // 不得因为管理头对错给出 403 —— 那就是可无限试探的 oracle
+      expect(res.body).not.toContain('TOKEN_LONG_TTL_FORBIDDEN');
+      bodies.push(res.body);
+    }
+    expect(new Set(bodies).size).toBe(1);
+  });
+
+  it('有 DSH__AUDIT__ADMINTOKEN ⇒ 装配真传入 adminToken；缺 / 空串 ⇒ 空串（控制器内 fail-closed）', () => {
+    const configured = createIdentityRuntime(
+      { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: ADMIN } as Record<string, string>,
+      { createPool: () => fakePool() as never },
+    );
+    expect(adminTokenOf(configured)).toBe(ADMIN);
+
+    const missing = createIdentityRuntime({ ...BASE_ENV }, { createPool: () => fakePool() as never });
+    expect(adminTokenOf(missing)).toBe('');
+
+    const empty = createIdentityRuntime(
+      { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: '' } as Record<string, string>,
+      { createPool: () => fakePool() as never },
+    );
+    expect(adminTokenOf(empty)).toBe('');
+  });
+});

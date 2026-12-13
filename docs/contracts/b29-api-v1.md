@@ -1,6 +1,6 @@
 # B29 平台 API 契约 v1（冻结版）
 
-> 代号 **I50**。冻结日期 2026-12-04，冻结人：顶层专家组。版本 `v1.1.0`（v1.0.0 → v1.1.0 见 §0.0）。
+> 代号 **I50**。冻结日期 2026-12-04，冻结人：顶层专家组。版本 `v1.2.0`（v1.0.0 → v1.1.0 → v1.2.0 见 §0.0）。
 >
 > 这份文件不是"再写一遍接口文档"，它只解决一件事：**把 B29 剩下 19 条阻塞在同一个形状上**。
 > 在此之前，每个 E2/E3 issue 都能自己决定字段叫什么、错误码怎么编号、鉴权头用哪个，
@@ -10,6 +10,14 @@
 ---
 
 ## 0.0 变更记录
+
+**v1.2.0（2026-12-13，B37-I08）**——新增**可选** claim `ttlClass` 与第四档 TTL `serviceLong`，旧令牌行为一字不变：
+
+1. **`ttlClass` 是可选 claim，取值闭集只有 `'long'`**：载荷出现 `"ttlClass":"long"` ⇔ 该令牌走 `serviceLong` 档（2592000s）。**没有这个键的老令牌与 v1.1.0 逐字一致**（`exp−iat` 仍按 `act` 那一档），`act` 仍是 `user|service|agent`——长效档**不是**新 `act`。其它取值 / 非 `act=service` 带它 ⇒ `bad-claims`（不静默忽略）。
+2. **`serviceLong` 只能由管理面签发**：`POST /v1/auth/token` 带 `ttlClass:"long"` 时，除服务凭据外**还要** `X-Admin-Token`（§2.1 第 6 行）。无/错凭据 ⇒ `403 TOKEN_LONG_TTL_FORBIDDEN`，**不降级成 1800s 静默签**。仍受 `revocation_epoch` 约束（epoch 变更即时失效），不引入第二套吊销语义。
+3. **`ttlClass` 不进鉴权**：守卫只看 `scope`/`act`/`epoch`；`ttlClass` 只用于审计与"到期前 7 天告警"（告警串 `fourlib-context-token-expiring`）。
+
+判据同 v1.1.0：新增字段一律可选 + 有服务端默认值 + 有"老客户端不发这个字段"的用例（`token.service.test.ts`「不传 ttlClass ⇒ 载荷不含该键、exp−iat 仍 1800」、`service-auth.controller.test.ts`「不带 ttlClass ⇒ 1800s 逐字不变」）。起因与取舍见 issue [#449](https://github.com/BuleFACE/dsh-platform/issues/449)。
 
 **v1.1.0（2026-12-04，顶层裁定）**——与已合入的 **I11**（`identity/token.service.ts`）对表后只做两件事，其余条款一字未动：
 
@@ -111,10 +119,17 @@
 | 内部面 `/internal/*` | 共享密钥 | `X-Internal-Token` | `archive.internalToken`，timingSafeEqual | `401 UNAUTHORIZED` |
 | facade 面 | facade apiKey（现状）或平台令牌（I17 后） | `Authorization: Bearer <...>` | `facade.apiKey` 或 `AUTH_MODE` 判定 | `401` |
 | MCP 面 | 服务令牌 | `Authorization: Bearer <...>` 或 `X-Dsh-Service-Token` | `DSH_MCP_SERVICE_TOKEN` | `401` |
+| 管理签发口（**仅** `/v1/auth/token` 的 `ttlClass:"long"` 分支，v1.2.0） | 服务凭据**＋**管理端共享密钥 | `X-Admin-Token`（与 `clientId`/`clientSecret` 同时给） | `config.audit.adminToken`，timingSafeEqual，空配置 fail-closed | `403 TOKEN_LONG_TTL_FORBIDDEN` |
+
+> **§2.1 第 6 行（管理签发口）两句钉死（v1.2.0）**：
+>
+> 1. **复用，不是新增独立凭据**：`X-Admin-Token` 复用的就是既有管理凭据 `DSH__AUDIT__ADMINTOKEN`（`config.audit.adminToken`，与 `admin/*` 同一枚），**不为长效档新开一套凭据**。⇒ 该凭据一旦泄漏，影响面**包含长效令牌签发**（能签出 30 天 `serviceLong`），轮换它同时影响管理面与长效签发；拆分独立凭据列入 `B37-debt-07`（触发＝管理凭据轮换或泄漏事件），v1.2.0 **不拆**。
+> 2. **唯一点位**：`/v1/*` 上认 `X-Admin-Token` 的**仅此一处**——`/v1/auth/token` 的 `ttlClass:"long"` 分支；且该分支**必须同时通过服务凭据**。除这一处外，任何 `/v1/*` 端点都**不得**读该头；要在别处加管理凭据通道 ⇒ 先改本文件，否则视为私开接口。
 
 **三条铁律**：
 
 1. 用户令牌**不得**用于 `/internal/*` 与 `/mcp`；内部令牌**不得**用于 `/v1/*`。四套凭据的边界就是审计边界，混用等于审计失效。
+   - v1.2.0 补充（不破铁律）：管理端凭据（`X-Admin-Token`）**只允许**出现在 `/v1/auth/token` 的 `ttlClass:"long"` 分支，且该分支**必须同时通过服务凭据**；除此之外不得用于任何 `/v1/*` 端点。内部令牌（`X-Internal-Token`）**仍然禁止**用于 `/v1/*`——长效档因此不接受内部令牌作为签发凭据。
 2. 服务令牌**不得**代表人类用户写 `created_by`；服务主体写事件时 `principal.type` 必须是 `service`。
 3. facade 的 `AUTH_MODE` 三个值语义（I17）：`legacy`=只认 apiKey（现状）；`shadow`=apiKey 必过，**同时**用平台令牌判一次并把结果写日志/响应头 `x-dsh-auth-result: allow|deny`，但不拦；`enforce`=只认平台令牌。**B29 发布值 = shadow。**
 
@@ -138,9 +153,11 @@
 
 - `act ∈ {user, service, agent}`（v1.1 定：**键名是 `act`，不是 `typ`**，见 §0.0）；`agent` 令牌仅在 I16 注册 + I47 两组织演示时使用。`act` 与 JOSE header 的 `typ:"JWT"` 是两件事，实现不得混用。
 - `epoch` 必须与 `revocation_epoch`（I12）比对，**严格相等**才放行；`0` = 无行（I12 定死口径）。令牌里的 epoch 小于表值 → `EPOCH_STALE`。
-- TTL：用户 1h（3600s），服务 30min（1800s），agent 2h（7200s）。刷新走重新 exchange，**不做 refresh token**（B29 不引入第二套生命周期）。**I11 现状是 `agent 12h / service 5min` 且无 user 档，由 `I11-扩` 改成这三档**；改完前 I14/I15 不开工。
+- TTL：用户 1h（3600s），服务 30min（1800s），agent 2h（7200s），**`serviceLong` 30 天（2592000s）**。刷新走重新 exchange，**不做 refresh token**（B29 不引入第二套生命周期）。**I11 现状是 `agent 12h / service 5min` 且无 user 档，由 `I11-扩` 改成这三档**；改完前 I14/I15 不开工。
+  - **`serviceLong`（v1.2.0，B37-I08）**：`act='service'` + 可选 claim `ttlClass:"long"`，TTL **2592000**。只在 `POST /v1/auth/token` 且请求体带 `ttlClass:"long"`、**同时带对 `X-Admin-Token`** 时签发（§2.1 第 6 行）；服务凭据仍必须有效，且**先校验服务凭据（失败即 401）、再判管理凭据闸（失败 403）**——顺序不得颠倒，否则无凭据者可凭 401/403 之差试探共享管理密钥。用途：引擎内插件（I03b）回连 `GET /v1/fourlib/context` 的运维凭据，避免 1800s 到期后「401 累积 + 插件静默降级注入空」。**仍受 `epoch` 严格相等约束**，不新开吊销语义。到期前 7 天告警的告警串为 `fourlib-context-token-expiring`：**7 天告警口径已定义，实现未落地，见 B37-debt-09（由 I07 承接）**——当前无 cron/巡检消费该告警串，实际护栏只有 epoch 吊销 + 401 审计。
 - `scope` 是**权限的唯一来源**，`roles` 只用于展示与成员判定，不参与鉴权（防"role 一改权限全变"的隐式放大）。
 - `scope`/`roles` 都是**可选 claim**：不带 `scope` 的令牌只能过"只校验组织归属"的端点；标了 `scope` 要求的端点，令牌无 `scope` 一律 `403 FORBIDDEN_POLICY`。**不按 `act` 自动推导默认 scope**——策略藏在令牌服务里等于没有策略。
+- **可选 claim `ttlClass`（v1.2.0）**：闭集只有 `"long"`，且只允许出现在 `act="service"` 的令牌上；带它 ⇔ 该令牌为 `serviceLong` 档。**不进鉴权**（守卫只看 `scope`/`act`/`epoch`），仅供审计与到期告警。没有该键的令牌行为与 v1.1.0 逐字一致。
 
 ### 2.3 门户凭据怎么换成平台令牌（I14 的前置，原文档没写清，这里定死）
 
@@ -207,6 +224,19 @@ Authorization: Bearer <portal accessToken>      ← LibreChat 签的 JWT（HS256
 ```
 
 响应同 A1 形态，`roles` 为 `[]`。错误：`401 UNAUTHORIZED`（凭据错）、`403 TOKEN_SCOPE_MISMATCH`（请求的 scope 超出该 client 的白名单——**收敛不放大**，不静默裁剪）。`clientSecret` 只比对 PBKDF2 哈希，明文不落库、不进日志。
+
+**v1.2.0（B37-I08）可选请求字段 `ttlClass`**：
+
+```json
+{ "clientId": "svc-fourlib", "clientSecret": "…", "ttlClass": "long", "scope": ["org:read"] }
+→ 200 { "accessToken": "…", "tokenType": "Bearer", "expiresIn": 2592000, "orgId": "org-a", "roles": [], "scope": ["org:read"] }
+```
+
+- 缺省（不发该字段）⇒ 与 v1.1.0 **逐字一致**：`expiresIn` 1800、载荷无 `ttlClass` 键。
+- `"long"` ⇒ 档位 `serviceLong`，`expiresIn` **2592000**，载荷 `act` 仍是 `"service"` 且多一个 `"ttlClass":"long"`。
+- **必须同时带 `X-Admin-Token`**（§2.1 第 6 行）。无/错凭据 ⇒ `403 TOKEN_LONG_TTL_FORBIDDEN`，**绝不回落到 1800s 照签**。
+- 其它取值（`"short"`/空串/非字符串）⇒ `400 INVALID_ARGUMENT`（`details.field = "ttlClass"`），**不静默忽略**。
+- 服务凭据与 scope 白名单校验**照旧**在长效分支上生效（长效不是绕过二者的后门）。
 
 #### A3 `POST /v1/agents`、`GET /v1/agents` [本批 · I16]
 
@@ -489,3 +519,4 @@ JSON-RPC（`/mcp`）独有：`-32700` 解析错、`-32602` 参数非法、`-3260
 - 覆盖 issue：19 条（E2 4 + E3 5 + E7 3 + E8 9 − 重叠 2）
 - 下次评审点：任一 E2/E3 issue 收口时若报"契约不可实现"，回到本文件出 `v1.1`（只增），不开例外口子。
 - `v1.1.0` 已发生（2026-12-04）：`typ → act`、I11 扩三档 TTL 与 `scope`/`roles`，见 §0.0。下次评审点顺延为"`I11-扩` 合入后对表"。
+- `v1.2.0` 已发生（2026-12-13，B37-I08）：新增**可选** claim `ttlClass`（闭集 `"long"`）、第四档 TTL `serviceLong 2592000`、§2.1 第 6 行「管理签发口」，见 §0.0。老令牌行为不变，无 v2 迁移。

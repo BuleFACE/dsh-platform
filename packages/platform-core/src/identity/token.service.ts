@@ -8,8 +8,16 @@
  *   - **私钥只从 Secret 引用读**：构造时必须由调用方把 `DSH__IDENTITY__ES256_PRIVATEKEY`
  *     （k8s `secretKeyRef` 注入）传进来；缺失即抛错、**不落任何开发默认密钥**，宁可不启动也不签发
  *     弱密钥令牌。
- *   - **三档 TTL**（契约 v1.1.0）：user 1h（3600s）、service 30min（1800s）、agent 2h（7200s）。
- *     不开放任意 ttl 入参，避免调用方各写一个数字把「三档」写成 N 档。
+ *   - **四档 TTL**（契约 v1.2.0）：user 1h（3600s）、service 30min（1800s）、agent 2h（7200s）、
+ *     **serviceLong 30 天（2592000s）**。不开放任意 ttl 入参，避免调用方各写一个数字把「四档」写成 N 档。
+ *   - **`serviceLong` 与 `act` 解耦（B37-I08）**：长效档的载荷 `act` 仍是 `'service'`（契约 §2.2
+ *     `act ∈ {user, service, agent}` 不变），长效只体现为 **TTL** 与可选 claim `ttlClass:'long'`。
+ *     `ttlClass` 是**闭集**（只认 `'long'`）：其它值 ⇒ `bad-claims`，非 `act=service` 传它 ⇒ 同样
+ *     `bad-claims`（**不静默忽略**——静默忽略会让调用方以为拿到的是 30 天令牌）。
+ *     `ttlClass` 只用于审计/可观测，**绝不参与鉴权**（守卫只看 `scope` / `act` / `epoch`）。
+ *   - **谁能签长效档是调用方的事**：本服务只负责「给 `ttlClass:'long'` 就按 2592000s 签」，
+ *     「只有内部管理面能提这个要求」由 HTTP 层用管理端凭据做 fail-closed 闸（`service-auth.controller.ts`）。
+ *     长效令牌同样带 `epoch`，`revocation_epoch` 变更即失效——不新开一套吊销语义。
  *   - **主体类型 claim 用 `act` 不用 `typ`**：JOSE 头里 `typ:"JWT"` 已占用这个名字，载荷再放一个
  *     `typ` 表示主体类型，验签实现与排障会永久歧义。契约 v1.1.0 已向实现让步（`typ` → `act`）。
  *   - **`scope` / `roles` 是可选 claim，原样透传、不做任何推导**：`scope` 不按 `act` 自动补默认值
@@ -41,20 +49,41 @@ import {
 import { generateUlid } from '@dsh/shared';
 
 /**
- * 三档 TTL（秒）：user 1h / service 30min / agent 2h（契约 v1.1.0 §2.2）。
- * 改这三档必须同时改本常量、回执口径与契约。
+ * 四档 TTL（秒）：user 1h / service 30min / agent 2h / **serviceLong 30 天**（契约 v1.2.0 §2.2）。
+ * 改这四档必须同时改本常量、回执口径与契约。
+ *
+ * `serviceLong`（B37-I08）不是新 `act`：载荷 `act` 仍是 `'service'`，只有 TTL 与 `ttlClass` 不同。
+ * 30 天是「四库注入插件（I03b）调 `GET /v1/fourlib/context`」用的运维凭据寿命，
+ * 到期前 7 天告警 + 吊销代数（`revocation_epoch`）兜住 30 天不回头的风险（§25.3）。
  */
 export const TOKEN_TTL_SECONDS = {
   user: 3600,
   service: 1800,
   agent: 7200,
+  serviceLong: 2592000,
 } as const;
 
 export type TokenTier = keyof typeof TOKEN_TTL_SECONDS;
 
+/**
+ * 档位闭集（运行时判定用）。与 `TOKEN_TTL_SECONDS` 的键**必须一致**，漂移由
+ * `token.service.test.ts` 的「闭集与 TTL 表同键」用例挡住。
+ */
+export const TOKEN_TIERS: readonly TokenTier[] = ['user', 'service', 'agent', 'serviceLong'];
+
 /** 主体类型（决定 TTL 档位）。`user` 档是 I11-扩 加的，I14 换发用户令牌要靠它。 */
 export const TOKEN_ACTOR_TYPES = ['user', 'service', 'agent'] as const;
 export type TokenActorType = (typeof TOKEN_ACTOR_TYPES)[number];
+
+/**
+ * 长效档标记 claim 的键名（B37-I08）。**载荷里叫 `ttlClass`，取值闭集只有 `'long'`**。
+ * 老令牌没有这个键 ⇒ 与改动前逐字一致（验签侧读出 `undefined`）。
+ */
+export const TTL_CLASS_CLAIM = 'ttlClass';
+
+/** `ttlClass` 闭集：**只认 `'long'` 一个字面量**。加第二个值＝改契约，不许在这儿偷偷放开。 */
+export const TOKEN_TTL_CLASSES = ['long'] as const;
+export type TokenTtlClass = (typeof TOKEN_TTL_CLASSES)[number];
 
 /** 可选 claim 列表的上限：防止调用方把令牌撑成几 KB（令牌总长还有 8192 字符硬闸）。 */
 export const MAX_CLAIM_LIST_ITEMS = 64;
@@ -73,11 +102,16 @@ export const MAX_DELEGATED_SUBJECT_LENGTH = MAX_CLAIM_ITEM_LENGTH;
 const DELEGATED_SUBJECT_PATTERN = /^[\x21-\x7E]+$/;
 
 export function isTokenTier(value: unknown): value is TokenTier {
-  return typeof value === 'string' && (TOKEN_ACTOR_TYPES as readonly string[]).includes(value);
+  return typeof value === 'string' && TOKEN_TIERS.includes(value as TokenTier);
 }
 
 export function isTokenActorType(value: unknown): value is TokenActorType {
   return typeof value === 'string' && (TOKEN_ACTOR_TYPES as readonly string[]).includes(value);
+}
+
+/** `ttlClass` 闭集判定：其它任何值（`'short'` / 空串 / 非字符串）都不认。 */
+export function isTokenTtlClass(value: unknown): value is TokenTtlClass {
+  return typeof value === 'string' && (TOKEN_TTL_CLASSES as readonly string[]).includes(value);
 }
 
 /** 允许的签名算法白名单：只有 ES256。`none`/`HS*`/`RS*` 一律拒（防算法混淆）。 */
@@ -123,6 +157,15 @@ export interface TokenIssueInput {
    * - **不参与 `scope`/`roles` 推导**：`scope` 仍必须显式给（契约 v1.1.0 §2.2）。
    */
   delegatedSubject?: string;
+  /**
+   * 长效档标记（B37-I08）。**闭集：只接受 `'long'`**，且只在 `actorType='service'` 时允许。
+   * - 缺省 → 载荷里不出现 `ttlClass` 键、TTL 仍按 `actorType` 那一档（service 1800s），**与改动前逐字一致**；
+   * - `'long'` → 档位记为 `serviceLong`（TTL 2592000s），载荷 `act` 仍是 `'service'`，另加 `ttlClass:'long'`；
+   * - 其它值 / 非 service 档传它 → `TokenError('bad-claims')`（**不静默忽略**）。
+   *
+   * `ttlClass` **不参与鉴权**，只是审计/可观测标记；「谁能提这个要求」是 HTTP 层的管理端凭据闸。
+   */
+  ttlClass?: TokenTtlClass;
 }
 
 /** 验签通过后的 claims（已校验，不等于已授权——授权由上层守卫判定）。 */
@@ -144,6 +187,19 @@ export interface VerifiedToken {
    * 调用方不得据此推断授权——它只说明「Agent 声称代表谁」，不证明用户同意。
    */
   delegatedSubject?: string;
+  /**
+   * 长效档标记（来自载荷 `ttlClass`，B37-I08）。**旧令牌 / service 普通档为 `undefined`**。
+   *
+   * **不许拿它做鉴权**：它不是权限，只说明「这枚令牌是长寿命的」——守卫若按它放行或拒绝，
+   * 就等于凭空长出第二套权限体系（`scope` / `act` / `epoch` 之外的第二真相）。审计与
+   * 到期前告警（`fourlib-context-token-expiring`，阈值见 `fourlib-context.controller.ts`）才用它。
+   *
+   * ⚠️ **到期前 7 天告警目前只是口径，没有实现**：全仓只有阈值常量与本注释，没有 cron/巡检消费
+   * `fourlib-context-token-expiring`，签发侧也没有 audit 端口 ⇒ `ttlClass` 当前**零消费方**。
+   * 7 天告警口径已定义，实现未落地，见 B37-debt-09（由 I07 承接）。在此之前，30 天凭据的实际
+   * 护栏只有 epoch 吊销 + `fourlib.context.unauthorized` 401 审计。
+   */
+  ttlClass?: TokenTtlClass;
   /** 令牌字符串的摘要（日志里只留这个，不留原文）。 */
   fingerprint: string;
 }
@@ -278,6 +334,30 @@ function resolveDelegatedSubject(
 }
 
 /**
+ * 签发/验签共用：`ttlClass` 缺省 → `undefined`（载荷不写、老令牌照常验）；
+ * 给了就必须落在闭集里，且 `actorType` 必须是 `service`（长效是服务档的运维寿命，不是用户/Agent 的）。
+ *
+ * **不做「非法值降级成普通档」**：静默忽略等于让调用方以为拿到了 30 天令牌，到期照样静默失效
+ * ——那正是本条要消灭的失败模式（B37 背景：401 累积而插件静默降级注入空）。
+ */
+function resolveTtlClass(value: unknown, actorType: TokenActorType): TokenTtlClass | undefined {
+  if (value === undefined) return undefined;
+  if (!isTokenTtlClass(value)) {
+    throw new TokenError(
+      'bad-claims',
+      `${TTL_CLASS_CLAIM} 只接受 ${TOKEN_TTL_CLASSES.map((c) => `'${c}'`).join(' / ')}（闭集），实际 ${JSON.stringify(value)}`,
+    );
+  }
+  if (actorType !== 'service') {
+    throw new TokenError(
+      'bad-claims',
+      `${TTL_CLASS_CLAIM} 只允许 act='service' 的令牌（长效是服务档的寿命），实际 act='${actorType}'`,
+    );
+  }
+  return value;
+}
+
+/**
  * 平台自签令牌服务。
  *
  * 用法（I15/I17 接线时）：构造一次、进程内复用；`issue` 只在 `/v1/auth/token` 用，
@@ -310,7 +390,11 @@ export class TokenService {
     this.now = options.now ?? Date.now;
   }
 
-  /** 签发：档位由 actorType 决定（user 1h / service 30min / agent 2h），不接受任意 ttl。 */
+  /**
+   * 签发：档位由 `actorType` 决定（user 1h / service 30min / agent 2h），传 `ttlClass:'long'`
+   * 且 `actorType='service'` 时走 **`serviceLong` 30 天**——`act` 不变、只变 TTL 与 `ttlClass`。
+   * 不接受任意 ttl。
+   */
   issue(input: TokenIssueInput): IssuedToken {
     if (!isTokenActorType(input.actorType)) {
       throw new TokenError('bad-claims', `actorType 非法：${String(input.actorType)}`);
@@ -328,8 +412,11 @@ export class TokenService {
     const scope = normalizeClaimList(input.scope, 'scope');
     const roles = normalizeClaimList(input.roles, 'roles');
     const delegatedSubject = resolveDelegatedSubject(input.delegatedSubject, input.actorType);
+    // B37-I08：**档位与 `act` 解耦**。原先 `tier = actorType`（两者同一个值），加档后 `act` 仍写
+    // `'service'`，只有 `tier`（⇒ TTL）与 `ttlClass` 变化；不传 ttlClass 时 tier 逐字等于 actorType。
+    const ttlClass = resolveTtlClass(input.ttlClass, input.actorType);
 
-    const tier: TokenTier = input.actorType;
+    const tier: TokenTier = ttlClass === 'long' ? 'serviceLong' : input.actorType;
     const ttl = TOKEN_TTL_SECONDS[tier];
     const issuedAt = Math.floor(this.now() / 1000);
     const expiresAt = issuedAt + ttl;
@@ -341,6 +428,8 @@ export class TokenService {
       sub: input.subject,
       org: input.orgId,
       act: input.actorType,
+      // B37-I08：长效档标记。**不传就一个字都不写**（老令牌载荷键集合逐字不变，判据 2）。
+      ...(ttlClass === undefined ? {} : { [TTL_CLASS_CLAIM]: ttlClass }),
       // OBO（B35-I04）：`act` 仍是主体类型字符串，被代办 uid 走扁平 `"act.sub"`；
       // 没有委托就一个字都不写，保证无 act.sub 时与改动前逐字一致。
       ...(delegatedSubject === undefined ? {} : { [ACT_SUB_CLAIM]: delegatedSubject }),
@@ -423,6 +512,8 @@ export class TokenService {
     // OBO 委托主体：旧令牌没有 `act.sub` → undefined，验签照常通过（前后兼容的落点）。
     // 与 act 一样属 claims 校验，放在时间窗校验之前，免得坏 claim 被 expired/not-yet-valid 掩盖。
     const delegatedSubject = resolveDelegatedSubject(payload[ACT_SUB_CLAIM], actorType);
+    // B37-I08：老令牌没有 `ttlClass` → undefined，其余解析逐字不变；有就必须在闭集里且 act=service。
+    const ttlClass = resolveTtlClass(payload[TTL_CLASS_CLAIM], actorType);
     const subject = payload.sub;
     const orgId = payload.org;
     const tokenId = payload.jti;
@@ -471,6 +562,7 @@ export class TokenService {
       scope,
       roles,
       ...(delegatedSubject === undefined ? {} : { delegatedSubject }),
+      ...(ttlClass === undefined ? {} : { ttlClass }),
       fingerprint: fingerprintOf(token),
     };
   }

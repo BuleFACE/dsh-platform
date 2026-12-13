@@ -31,6 +31,7 @@
  * | `DSH__IDENTITY__UID` | `u-identity-admin` | 静态主体 uid |
  * | `DSH__IDENTITY__ORGID` | 不绑组织 | 配了则跨 org 一律 403 |
  * | `DSH__IDENTITY__CLIENTSCOPES` | `{}` | JSON：`{"<clientId>":["event:write"]}`（I15 白名单） |
+ * | `DSH__AUDIT__ADMINTOKEN` | — | B37-I08：**复用**既有管理凭据（与 `admin/*` 同一枚），只用于 `/v1/auth/token` 的 `ttlClass:'long'` 分支；缺 → 长效档关闭（fail-closed 403） |
  *
  * B36-I11（装配接线）：`/v1/agents` 的 `ownership` / `audit` 两个端口是 I03 加在控制器上的
  * **可选**依赖，但"可选"只该是**契约**可选，不该是**装配**可选——本模块补上第二个装配入口：
@@ -367,6 +368,15 @@ export function createIdentityRuntime(
     tokens: tokenService,
     clientScopes: parseClientScopes(read(env, 'DSH__IDENTITY__CLIENTSCOPES')),
     epochs: revocationService,
+    /**
+     * B37-I08：长效档（`ttlClass:'long'`）的签发闸。
+     *
+     * 复用的是**既有**管理凭据 `DSH__AUDIT__ADMINTOKEN`（与 `admin/admin-auth.ts` 同一枚，
+     * 不是为长效档新增的独立凭据）⇒ 该凭据泄漏的影响面包含长效令牌签发（见 debt-07）。
+     * **空配置（缺 / 空串）⇒ 不传**：控制器内 `adminToken` 为空即 fail-closed，
+     * 任何 `ttlClass:'long'` 请求一律 `403 TOKEN_LONG_TTL_FORBIDDEN`，绝不降级成 1800s 照签。
+     */
+    ...(read(env, 'DSH__AUDIT__ADMINTOKEN') === '' ? {} : { adminToken: read(env, 'DSH__AUDIT__ADMINTOKEN') }),
   });
 
   // ── 面 3：/v1/agents（I16）──
