@@ -48,7 +48,7 @@ import { PresetController } from '../org/preset.controller.js';
 import type { PresetRepository } from '../org/preset.repository.js';
 import { TaskController } from '../org/task.controller.js';
 import { createOrgRuntime, type OrgRuntime } from '../org/org.module.js';
-import type { PgPoolWithEnd } from '../session/session-binding.js';
+import { createSessionPgPool, type PgPoolWithEnd } from '../session/session-binding.js';
 import { alsSubjectAuth, authorizePlatformRequest, currentSubject, runWithSubject } from './platform-subject.js';
 import { FOURLIB_PATH_PREFIX, MOUNT_PATHS, matchMountRoute } from './route-table.js';
 
@@ -134,10 +134,25 @@ export interface MountRuntime {
   agentOwnership?: AgentOwnershipPort;
   /** B36-I11：identity 侧审计端口（`record(event)` 形状）；未注入时 `undefined`。 */
   agentAudit?: AgentAuditPort;
+  /**
+   * B36-I16：释放本运行时**自建**的四库池（`DSH__FOURLIB__PG__URL` 那一份）。
+   *
+   * org / identity 的池由各自运行时持有，这里绝不代管；休眠态没有四库池，调用即空操作。
+   * 重复调用幂等。Nest 侧同款钩子见 `onModuleDestroy`。
+   */
+  close(): Promise<void>;
+  /**
+   * B36-I16：Nest 生命周期钩子。provider 实例上的 `onModuleDestroy` 会被框架在关停时调用，
+   * 与 `close()` 同一口径——这是 `mount.module.ts`（白名单外）不改一行也能释放四库池的接法。
+   */
+  onModuleDestroy(): Promise<void>;
 }
 
 export interface MountRuntimeDeps {
-  /** 建池函数（测试注入假池；生产用 `createSessionPgPool`）。org 与 identity 共用这一份。 */
+  /**
+   * 建池函数（测试注入假池；生产用 `createSessionPgPool`）。org / identity / 四库各按自己的
+   * env 键调一次：**同一个函数 ≠ 同一个池**（B36-I16 起四库面必须有自己的连接串）。
+   */
   createPool?: (connectionString: string, poolMax: number) => PgPoolWithEnd;
   /** 时钟（测试用）。 */
   now?: () => number;
@@ -152,8 +167,9 @@ export interface MountRuntimeDeps {
    */
   audit?: OrgMembersAuditPort;
   /**
-   * B36-I02：四库服务装配口。缺省 = 用本运行时的连接池自建 `FourLibService(new PgFourLibProvider(pool))`；
-   * 传了就以返回值当服务（测试注入桩用，**不改** `FourLibServicePort` 契约）。
+   * B36-I02：四库服务装配口。缺省 = 用**四库面自己的池**（`DSH__FOURLIB__PG__URL`）自建
+   * `FourLibService(new PgFourLibProvider(pool))`；传了就以返回值当服务（测试注入桩用，
+   * **不改** `FourLibServicePort` 契约），参数永远是四库池，绝不是 org / identity 的池。
    *
    * 返回 `undefined` 表示"该给实例却没给"：激活态下这是装配错，`createMountRuntime()` **装配期抛错**
    * （判据 4 的 fail-closed），不留下静默 503/403 的死端点。
@@ -238,6 +254,12 @@ function dormantResult(endpoint: string, reason: string): MountHttpResult {
   return mountError(403, 'FORBIDDEN', `该面不可用：${reason}`, { endpoint });
 }
 
+/** 四库池上限：`DSH__FOURLIB__PG__POOLMAX`（与 `config.loader` 的 `fourlib.pg.poolMax` 同键），缺省 5。 */
+function readFourLibPoolMax(env: Record<string, string | undefined>): number {
+  const raw = Number((env.DSH__FOURLIB__PG__POOLMAX ?? '5').trim());
+  return Number.isFinite(raw) && raw > 0 ? raw : 5;
+}
+
 /* ───────────────────────────── 装配 ───────────────────────────── */
 
 /**
@@ -270,6 +292,36 @@ export function createMountRuntime(
 
   // 一份连接池给两边用（org 与 identity 读的是同一个 `DSH__SESSION__PG__URL`，建两个池纯浪费）
   const pool = orgRuntime.pool ?? identityRuntime.pool;
+
+  /*
+   * B36-I16（P0）：四库面**必须用自己的池**——`DSH__FOURLIB__PG__URL`，与 `GatewayModule` 的
+   * `FOURLIB_POOL` 同源同键。原先把上面那份 `pool` 直接交给 `PgFourLibProvider`，现网
+   * `DSH__ORG__PG__URL` / `DSH__IDENTITY__PG__URL` 都指向 `/dsh`，而四库表在独立的 `/dsh_fourlib`，
+   * 于是每条四库请求都撞 `relation "fourlib_resources" does not exist` → 503。
+   *
+   * 休眠口径不变：没配四库连接串就不建池、四库端点仍 fail-closed 403。
+   */
+  const fourLibEnabledRaw = (env.DSH__FOURLIB__PG__ENABLED ?? '').trim().toLowerCase();
+  const fourLibEnabled = fourLibEnabledRaw === 'true' || fourLibEnabledRaw === '1';
+  const fourLibUrl = (env.DSH__FOURLIB__PG__URL ?? '').trim();
+  if (fourLibEnabled && fourLibUrl === '') {
+    // 与 `identity.module.ts` 的 `createAgentOwnershipWiring()`（:180-186）同一口径：
+    // 开了四库 PG 却没有连接串 → 装配期抛错，绝不静默回落到 org / identity 的库（那正是本缺陷）。
+    throw new Error(
+      '四库面装配失败：DSH__FOURLIB__PG__ENABLED=true 但未注入 DSH__FOURLIB__PG__URL' +
+        '——禁止复用 org/identity 的池（fail-closed，拒绝启动）',
+    );
+  }
+  const fourLibPool: PgPoolWithEnd | undefined =
+    fourLibUrl === ''
+      ? undefined
+      : (deps.createPool ?? createSessionPgPool)(fourLibUrl, readFourLibPoolMax(env));
+  let fourLibPoolClosed = false;
+  async function close(): Promise<void> {
+    if (fourLibPool === undefined || fourLibPoolClosed) return;
+    fourLibPoolClosed = true;
+    await fourLibPool.end();
+  }
 
   /* ── org 三面：用 ALS 主体重新装一遍（仓储复用 createOrgRuntime 建的） ── */
   const orgDormantReason = '未配置 PG（DSH__ORG__PG__URL / DSH__SESSION__PG__URL）';
@@ -356,13 +408,15 @@ export function createMountRuntime(
   let fourLibService: FourLibServicePort | undefined;
   // B36-I07：四库写入审计端口（`deps.audit` 与 `FourLibAuditPort` 同签名，缺省复用同一份真适配）
   const fourLibAudit: FourLibAuditPort | undefined = deps.fourLibAudit ?? deps.audit;
-  if (pool === undefined) {
-    // 判据 4 前半：休眠态不建池、不 new 服务、槽位 `undefined`，端点回 403 FORBIDDEN（不是 404）。
-    fourLibEndpoint = dormantEndpoint(FOURLIB_PATH_PREFIX, orgDormantReason);
+  if (fourLibPool === undefined) {
+    // 判据 3：休眠态（没配 `DSH__FOURLIB__PG__URL`）不建池、不 new 服务、槽位 `undefined`，
+    // 端点回 403 FORBIDDEN（不是 404）。
+    fourLibEndpoint = dormantEndpoint(FOURLIB_PATH_PREFIX, '未配置四库 PG（DSH__FOURLIB__PG__URL）');
   } else {
     // 缺省自建：`PgFourLibProvider` **不绑组织**——租户维度随请求走（写带 `input.orgId`、读带
     // `selector.orgId`，见 fourlib/merge.ts 的租户透传），所以一份实例可服务所有组织，不能在这里钉死。
-    fourLibService = (deps.createFourLibService ?? ((p) => new FourLibService(new PgFourLibProvider(p))))(pool);
+    // 判据 1/2：参数是**四库自己的池**（`DSH__FOURLIB__PG__URL` 建出来的那份），不是 `pool`。
+    fourLibService = (deps.createFourLibService ?? ((p) => new FourLibService(new PgFourLibProvider(p))))(fourLibPool);
     if (fourLibService === undefined) {
       // 判据 4 后半：激活态缺服务 = 装配错，装配期抛错（fail-closed，不留静默死端点）。
       throw new Error('mount 装配失败：四库面激活但缺服务（fourLibService）');
@@ -455,6 +509,9 @@ export function createMountRuntime(
   return {
     status,
     handle,
+    // B36-I16 判据 4：只释放本运行时自建的四库池；org / identity 的池不归这里管。
+    close,
+    onModuleDestroy: close,
     presetRepository,
     agentRepository,
     bootstrapController,
