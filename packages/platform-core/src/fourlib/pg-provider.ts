@@ -100,6 +100,14 @@ export class PgFourLibProvider implements FourLibProvider {
       row = inserted.rows[0];
     }
 
+    // B36-I15：时间必须与读路径同一个出口（`toIso`）。
+    // `pg` 把 `timestamptz` 解成 JS `Date`，原先写 `String(row.created_at)` 会得到
+    // `Sun Dec 13 2026 02:40:53 GMT+0000 (Coordinated Universal Time)`——无毫秒、非 ISO，
+    // 于是「写响应」与「写后再 GET」对同一行给出两种形状（契约 §1 要求毫秒 ISO 8601）。
+    // 兜底（RETURNING 无行）也走同一个出口的「现在」，保证有行/无行两种情形同格式，
+    // 不再出现一边 `toString()` 一边 `toISOString()` 的分叉；两个字段共用同一个 now，
+    // 免得兜底时 createdAt 与 updatedAt 差几毫秒。
+    const now = new Date();
     return {
       resourceType: input.resourceType,
       scope: input.scope,
@@ -109,8 +117,8 @@ export class PgFourLibProvider implements FourLibProvider {
       value: input.value,
       ...(input.label !== undefined ? { label: input.label } : {}),
       ...(input.payload !== undefined ? { payload: input.payload } : {}),
-      createdAt: String(row?.created_at ?? new Date().toISOString()),
-      updatedAt: String(row?.updated_at ?? new Date().toISOString()),
+      createdAt: toIso(row?.created_at ?? now, 'pg_provider.created_at'),
+      updatedAt: toIso(row?.updated_at ?? now, 'pg_provider.updated_at'),
     };
   }
 
