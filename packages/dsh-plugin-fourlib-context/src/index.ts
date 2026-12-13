@@ -23,6 +23,33 @@
  * 端点未配置 / 超时 / 传输错 / 形状非法：**不抛、不阻断**。保留上一份快照（首轮则为空串），
  * 落一行脱敏降级记录（`log.ts`）。`agent/pre-step` 无论成败都 `return next()`。
  *
+ * ## 投放形态（**本条不实现投放，只记录判断**，判断与依据见 README §7）
+ *
+ * 本插件登记在 `packages/engine-bridge/src/profile-render.ts` 的 `PLATFORM_PLUGIN_PACKAGES`
+ * （I03a 定案），`name` 有两种口径，由 `RenderPatchOptions.platformPluginRuntimeDir` 选择：
+ *
+ * 1. **包名形态（缺省，本包按此记录）**：`name: "@dsh/dsh-plugin-fourlib-context"`。dsh loader
+ *    的 bare specifier 解析基准是 **profile 目录**（`<DSH_HOME>/profiles/<p>/`），不是运行时
+ *    闭包根；把包放进 `/app/runtime/dsh/node_modules/` 仍 `ModuleNotFoundError`
+ *    （`docs/reviews/B32-G1-回执.md:37-52`），改投 `profiles/<p>/node_modules/` 后引擎实载、
+ *    `apply` 被调用（同文件 §八 C-1 复跑）⇒ **包名形态必须部署期投 profile 侧 `node_modules`**。
+ * 2. **绝对路径形态**：给 `platformPluginRuntimeDir` 时 `name` 落
+ *    `<dir>/plugins/dsh-plugin-fourlib-context/dist/index.js`（`runtimeEntry` 已登记），
+ *    `dsh-app-boot` 0.2.3-alpha.4 `src/index.ts:773` `isAbsolute(name) ? pathToFileURL(name).href : name`
+ *    ⇒ 免 profile 投放，但要求包文件已在运行时卷的 `plugins/` 下
+ *    （`docs/reviews/B30-I27-回执.md:54`：相对路径按 patch 目录解析会 `ModuleNotFoundError`）。
+ *
+ * **时机**：loader 在**引擎进程启动期**解析插件行（`--dump-config` 与起进程同刻报
+ * `ModuleNotFoundError` / 调 `apply`；`B32-G1-回执.md` §三 stderr 来自
+ * `bin.js --profile sdk` 启动阶段，`cordis-plugin-loader/lib/index.js:599 → dsh-app-boot
+ * importFailure`），**不是**每次 turn 或每次平台侧 profile 渲染。headless 形态每轮新进程
+ * ⇒ 每轮启动都会重新解析目录；同一进程内不会重解析。
+ *
+ * ⇒ **本条不实现投放**（`platformPluginRuntimeDir` 的消费点在 `packages/engine-bridge`，
+ * 镜像 / init seed profile `node_modules` 亦不在本条白名单）。**结论：真机加载被阻塞**——
+ * 仓库内没有 profile 侧投放，引擎启动期按缺省包名解析会 `ModuleNotFoundError`；本条只交付
+ * 插件本体 + 注入文本正确性（单测），**上线不因此自动生效**。
+ *
  * ## 边界
  *
  * 本包不检索、不合并、不查库、不读身份（H1）；`orgId` 不出现在本包任何配置字段与日志里——

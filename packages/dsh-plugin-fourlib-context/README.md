@@ -87,13 +87,13 @@ platform-core 职责；引擎进程里既没有 `orgId` 也没有 `userId`（H1�
 
 ## 5. 明确未做（别误以为合入即生效）
 
+- **投放不在本条**，形态判断见 §7（结论：**真机加载被阻塞**）。
 - **平台侧视图端点未实现**：`GET /v1/fourlib/context`（或等价端点）需要 platform-core 新增路由，
   **不在本条白名单**（本条只准改 `packages/dsh-plugin-fourlib-context/**`）。需另立单。
-- **插件包投放未做**：引擎要能 `require` 到本包，需 profile `node_modules` 投放或绝对路径
-  `platformPluginRuntimeDir`（部署期投递，归 I10/部署单）。
 - **旧注入下线未做**：`packages/platform-core/src/session/session.service.ts` 的
   `withContext()` 仍把四库拼进 turn 的 system message，归 I03c。
 - **真机未验**：需项目负责人批准动现网；本包只在单测与本地 node 冒烟层面验证。
+  原话：**本条未真机验证：渲染/加载/生效只验了插件本体单测与注入文本，上线不因此自动生效**。
 
 ## 6. 测试（`pnpm --filter @dsh/dsh-plugin-fourlib-context test`）
 
@@ -106,3 +106,28 @@ platform-core 职责；引擎进程里既没有 `orgId` 也没有 `userId`（H1�
 | `tests/source.test.ts` | 视图宽松解析、配置归一、预算截断 |
 
 不连真库、不连真端点：所有 I/O 从 `apply(ctx, config, deps)` 的第三参数注入。
+
+## 7. 投放形态判断（本条不实现投放，只给结论与依据）
+
+| 形态 | `name` 落值 | 要求 | 依据 |
+|---|---|---|---|
+| **包名（缺省，本条按此记录）** | `@dsh/dsh-plugin-fourlib-context` | **必须**部署期投进 `<DSH_HOME>/profiles/<p>/node_modules/` | 投 `/app/runtime/dsh/node_modules/` 仍 `ModuleNotFoundError`（`docs/reviews/B32-G1-回执.md:37-52`）；改投 profile 侧后引擎实载、`apply` 被调用（同文件 §八 C-1 复跑） |
+| 绝对路径 | `<dir>/plugins/dsh-plugin-fourlib-context/dist/index.js` | 免 profile 投放，但包文件须已在运行时卷 `plugins/` 下 | `dsh-app-boot` 0.2.3-alpha.4 `src/index.ts:773` `isAbsolute(name) ? pathToFileURL(name).href : name`；相对路径按 patch 目录解析会 `ModuleNotFoundError`（`docs/reviews/B30-I27-回执.md:54`） |
+
+条款选择依据：`packages/engine-bridge/src/profile-render.ts:440-450`（I03a 定案）——不给
+`platformPluginRuntimeDir` 时落包名（**I03a 缺省**），给值时落绝对路径。本包两种形态**行为一致**
+（同一 `dist/index.js`、ESM、零运行时依赖、无 native 模块），差别只在"引擎能不能 require 到"。
+
+**引擎读投放目录的时机**：**引擎进程启动期**（cordis plugin loader 解析插件行的时刻），
+不是每次 turn、也不是每次平台侧 profile 渲染。证据：`B32-G1-回执.md` §三 stderr 里的
+`ModuleNotFoundError` 来自 `node /app-runtime/dsh/lib/bin.js --profile sdk` **启动阶段**
+（`cordis-plugin-loader/lib/index.js:599 → dsh-app-boot importFailure`）；§八第 4/5 步在同一
+home 上启动即生效（`--dump-config` 退出码 0、实跑 `apply` 被调用）。headless 形态每轮新进程
+⇒ 每轮启动都重新解析目录；同一进程内不再重解析。
+
+**结论：真机加载被阻塞**（不是"应该能 require"）。仓库内**没有**本包的 profile 侧投放实现，
+`platformPluginRuntimeDir` 的消费点在 `packages/engine-bridge`、镜像 / init seed profile 的
+`node_modules` 也不在本条白名单（`packages/dsh-plugin-fourlib-context/**`），故按缺省包名形态
+在引擎启动期会 `ModuleNotFoundError`。落地需要部署侧二选一：投 profile `node_modules`，或
+给 `platformPluginRuntimeDir` 并把 `dist/` 投进 `<dir>/plugins/`。本条**未**改动 `profile-render.ts`
+或任何投放配置（不扩白名单）。

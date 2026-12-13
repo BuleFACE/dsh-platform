@@ -114,6 +114,35 @@ describe('每轮求值：pre-step 覆盖快照，text 同步读当前轮', () =>
     expect(text.text()).toContain('B 会话的记忆');
   });
 
+  it('并发 turn 不串味：两个会话的 pre-step 交错落地，各自读回自己的内容', async () => {
+    // 每次 load 让出一次微任务，制造"两个会话的取数交错完成"的顺序
+    let call = 0;
+    const source = {
+      async load() {
+        call += 1;
+        const mine = call;
+        await Promise.resolve();
+        return {
+          ok: true as const,
+          view: sampleView({ memory: [{ key: `m-${mine}`, value: `会话${mine}的记忆` }] }),
+        };
+      },
+    };
+    const { entries, handler } = setup({ source });
+    const text = entries[0] as { text: (ctx?: unknown) => string };
+
+    const next = makeNext();
+    await Promise.all([
+      handler({ agent: { id: 'A' }, messages: [], turn: 1, step: 1 }, next),
+      handler({ agent: { id: 'B' }, messages: [], turn: 1, step: 1 }, next),
+    ]);
+
+    // 两次 load 的返回顺序是确定的（A 先开始、B 后开始，微任务按序放行）
+    expect(text.text({ agent: { id: 'A' } })).toContain('会话1的记忆');
+    expect(text.text({ agent: { id: 'B' } })).toContain('会话2的记忆');
+    expect(text.text({ agent: { id: 'A' } })).not.toContain('会话2的记忆');
+  });
+
   it('无会话标识时写入兜底键，且仍能读到内容', async () => {
     const { entries, store, handler } = setup({
       source: scriptedSource([{ ok: true, view: sampleView() }]),
