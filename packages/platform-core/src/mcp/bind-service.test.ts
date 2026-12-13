@@ -10,6 +10,7 @@ import { McpAuditLog } from './audit.js';
 import { SessionBindStore, type BindRequestEntry, type SessionBindRecord } from './bind.js';
 import { BindError, BindService, type SessionBindPort } from './bind-service.js';
 import { synthesizePatch } from './patch-synth.js';
+import { defaultConnectionId } from './tool-namespace.js';
 
 const SECRET = 'test-secret';
 const POLICY = {
@@ -220,5 +221,72 @@ describe('M2.4 会话绑定：拒绝语义', () => {
     const h = makeHarness();
     const e = entry(h, {}, { principal: 'u2' });
     expect(() => h.service.bind('s-1', 'u1', [e])).toThrow(/principal 不一致/);
+  });
+});
+
+describe('工具命名空间（issue #453）：暴露名 / 稳定前缀 / 冲突检测', () => {
+  const CONNECTION_ID = defaultConnectionId('mcp-hub');
+
+  it('审计记暴露名：`<connectionId>__<tool>`，原始名可无歧义反解', () => {
+    const h = makeHarness();
+    h.service.bind('s-1', 'u1', [entry(h)]);
+
+    const audit = h.audit.export()[0]!;
+    expect(audit.tools).toEqual([`${CONNECTION_ID}__read`, `${CONNECTION_ID}__search`]);
+    for (const tool of audit.tools ?? []) {
+      expect(tool.slice(CONNECTION_ID.length + 2)).toMatch(/^(read|search)$/);
+    }
+  });
+
+  it('前缀稳定：连接改名不影响暴露名（前缀只吃不可变端点）', () => {
+    // 连接显示名不在绑定记录里（bind.ts 只存 pluginId/server/tokenRef），改 `name` 无法影响前缀；
+    // 等价断言：同一端点两次绑定得到同一 connectionId，合成后的暴露名逐字符相同。
+    const h = makeHarness();
+    const r1 = h.service.bind('s-1', 'u1', [entry(h)]);
+    const r2 = h.service.bind(
+      's-2',
+      'u1',
+      [entry(h, { tokenScope: { sessionId: 's-2' } })],
+    );
+    const patch1 = synthesizePatch(r1, BASE_PATCH);
+    const patch2 = synthesizePatch(r2, BASE_PATCH);
+
+    expect(patch1.manifest.plugins[0]?.connectionId).toBe(CONNECTION_ID);
+    expect(patch2.manifest.plugins[0]?.connectionId).toBe(CONNECTION_ID);
+    expect(patch1.manifest.plugins[0]?.exposedTools).toEqual([
+      `${CONNECTION_ID}__read`,
+      `${CONNECTION_ID}__search`,
+    ]);
+    expect(patch1.manifest.plugins[0]?.exposedTools).toEqual(patch2.manifest.plugins[0]?.exposedTools);
+  });
+
+  it('requestedTools 可用暴露名挑选（与原始名等价）；记录仍存原始名供线上调用', () => {
+    const h = makeHarness();
+    const record = h.service.bind('s-1', 'u1', [
+      entry(h, { requestedTools: [`${CONNECTION_ID}__search`] }),
+    ]);
+
+    expect(record.plugins[0]?.allowedTools).toEqual(['search']);
+  });
+
+  it('前缀非法（含 `/`）→ 400 INVALID_TOOL_NAME，记录不落地', () => {
+    const h = makeHarness();
+    const e = entry(h, {}, { allowedTools: ['notion/search'] });
+    expect(() => h.service.bind('s-1', 'u1', [e])).toThrow(
+      new BindError(400, 'INVALID_TOOL_NAME', '工具名含非法字符（/ \\ 空白）: notion/search'),
+    );
+    expect(h.store.has('s-1')).toBe(false);
+  });
+
+  it('同会话暴露名重复 → 409 TOOL_NAME_CONFLICT（两条同端点条目）', () => {
+    const h = makeHarness();
+    expect(() => h.service.bind('s-1', 'u1', [entry(h), entry(h)])).toThrow(
+      new BindError(
+        409,
+        'TOOL_NAME_CONFLICT',
+        `暴露名重复，拒绝绑定: ${CONNECTION_ID}__read, ${CONNECTION_ID}__search`,
+      ),
+    );
+    expect(h.store.has('s-1')).toBe(false);
   });
 });

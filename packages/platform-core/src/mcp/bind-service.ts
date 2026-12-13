@@ -12,7 +12,15 @@
  */
 import { McpPolicyError, type McpFragmentService } from './fragment.js';
 import type { DerivedTokenService } from './tokens.js';
-import { intersectTools } from './tool-intersection.js';
+import { intersectAndNamespace, type NamespacedToolIntersection } from './tool-intersection.js';
+import {
+  assertRawToolName,
+  defaultConnectionId,
+  findDuplicateExposedTools,
+  normalizeExposedToolName,
+  qualifyToolName,
+  ToolNamespaceError,
+} from './tool-namespace.js';
 import { McpAuditLog } from './audit.js';
 import {
   SessionBindStore,
@@ -43,6 +51,45 @@ export interface BindServiceOptions {
   /** 平台级工具白名单；含 `*` 表示平台层不收紧。 */
   platformAllow: string[];
   now?: () => number;
+}
+
+/** 命名空间校验失败归一为绑定拒绝（400），不让 ToolNamespaceError 冒到控制器。 */
+function rethrowAsBindError(err: unknown): never {
+  if (err instanceof BindError) throw err;
+  if (err instanceof ToolNamespaceError) throw new BindError(400, 'INVALID_TOOL_NAME', err.message);
+  throw err;
+}
+
+/** 逐项校验原始工具名（片段声明 / 令牌授权）；非法前缀在此归一为 400。 */
+function assertRawToolNames(tools: string[]): void {
+  try {
+    for (const tool of tools) assertRawToolName(tool);
+  } catch (err) {
+    rethrowAsBindError(err);
+  }
+}
+
+/** 交集 + 命名空间；非法前缀在此归一为 400。 */
+function namespacedIntersection(
+  platformAllow: string[],
+  pluginDeclared: string[],
+  tokenAuthorized: string[],
+  connectionId: string,
+): NamespacedToolIntersection {
+  try {
+    return intersectAndNamespace(platformAllow, pluginDeclared, tokenAuthorized, connectionId);
+  } catch (err) {
+    rethrowAsBindError(err);
+  }
+}
+
+/** `requestedTools` 归一为原始名：原始名与暴露名都收，非法前缀归一为 400。 */
+function normalizeRequestedTools(connectionId: string, requested: string[]): string[] {
+  try {
+    return requested.map((tool) => normalizeExposedToolName(connectionId, tool).raw);
+  } catch (err) {
+    rethrowAsBindError(err);
+  }
 }
 
 export class BindService {
@@ -78,6 +125,21 @@ export class BindService {
     }
 
     const plugins = entries.map((entry) => this.bindEntry(sessionId, principal, entry));
+
+    // 暴露名唯一性（issue #453）：同一会话内两个连接产生同名暴露名即拒绝。
+    // 前缀取连接的稳定标识，正常路径下同端点才会撞；撞了说明重复绑定同一连接，不放大成「取其一」。
+    try {
+      const groups = plugins.map((p) => ({
+        connectionId: defaultConnectionId(p.server),
+        tools: p.allowedTools,
+      }));
+      const duplicate = findDuplicateExposedTools(groups);
+      if (duplicate.length > 0) {
+        throw new BindError(409, 'TOOL_NAME_CONFLICT', `暴露名重复，拒绝绑定: ${duplicate.join(', ')}`);
+      }
+    } catch (err) {
+      rethrowAsBindError(err);
+    }
 
     const prev = this.store.get(sessionId);
     const record: SessionBindRecord = {
@@ -137,10 +199,24 @@ export class BindService {
     }
 
     // 4) 三级交集；平台层 `*` 表示不收紧（插件声明 ∩ 令牌授权）。
+    //    判定用原始名（线上 tools/call 用原始名），对外暴露名加连接稳定前缀（issue #453）。
     const platformAllow = this.options.platformAllow.includes('*')
       ? [...fragment.allowedTools, ...record.allowedTools]
       : this.options.platformAllow;
-    const intersection = intersectTools(platformAllow, fragment.allowedTools, record.allowedTools);
+
+    // 前缀只由不可变端点推导：连接改名（registry `name` PATCH）不改暴露名。
+    const connectionId = defaultConnectionId(fragment.endpoint);
+
+    // 先校验两侧工具名字面量：非法名即使没进交集也要按 400 拒，
+    // 不能让它被交集过滤后退化成「交集为空」的 403（拒绝理由会误导排查）。
+    assertRawToolNames([...fragment.allowedTools, ...record.allowedTools]);
+
+    const intersection = namespacedIntersection(
+      platformAllow,
+      fragment.allowedTools,
+      record.allowedTools,
+      connectionId,
+    );
 
     let allowed = intersection.allowed;
     if (entry.requestedTools !== undefined) {
@@ -150,20 +226,26 @@ export class BindService {
       ) {
         throw new BindError(400, 'INVALID_TOOLS', 'requestedTools 存在非法项');
       }
-      const missing = entry.requestedTools.filter((t) => !allowed.includes(t));
+      // 原始名与暴露名都收：门户可沿用原始名挑选，agent 侧可回传暴露名。
+      const requestedRaw = normalizeRequestedTools(connectionId, entry.requestedTools);
+      const missing = requestedRaw.filter((t) => !intersection.allowed.includes(t));
       if (missing.length > 0) {
         throw new BindError(403, 'FORBIDDEN_TOOL', `工具未进入三级交集，拒绝绑定: ${missing.join(', ')}`);
       }
-      allowed = [...entry.requestedTools].sort();
+      allowed = [...new Set(requestedRaw)].sort();
     }
     if (allowed.length === 0) {
       throw new BindError(403, 'FORBIDDEN_TOOL', '三级交集为空，无可绑定工具');
     }
 
+    // 审计记暴露名：`<connectionId>__<tool>` 本身同时携带连接标识与原始工具名
+    // （分隔符为预留字符，原始名内含它会在上面被拒，故可无歧义反解）。
+    const exposedTools = allowed.map((tool) => qualifyToolName(connectionId, tool));
+
     this.audit.recordVerified(
       { userId: principal, pluginId: entry.pluginId, tokenId: record.tokenId },
       'mcp.bind',
-      { server: fragment.endpoint, tools: allowed, result: 'success' },
+      { server: fragment.endpoint, tools: exposedTools, result: 'success' },
     );
 
     return {
