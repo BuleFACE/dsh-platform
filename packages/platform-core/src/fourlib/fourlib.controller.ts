@@ -319,20 +319,46 @@ function actorOf(subject: FourLibSubject): string {
 }
 
 /**
- * 从原始 body 尽力取目标层，**只给审计用**（取不到就当平台级事件，不臆造某个用户的层）。
- * 刻意不解析成 `ResourceInput`、不做任何校验：判权要在校验之前（缺权限的坏 body 也该是 403）。
+ * 从原始 body 尽力取审计目标，**只给审计用**：不校验、不解析成 `ResourceInput`、**绝不触碰 value**。
+ *
+ * 存在的理由：判权必须在校验之前（缺权限的坏 body 也该是 403），但被拒写入的审计同样要能说出
+ * "想写哪条" —— 只带 `scope` 的话 `payload.key` 恒为 null，"谁试过写公共层的哪条规则"就查不出来。
+ * 取不到（坏 JSON / 字段类型不对 / 空串）就对应该字段留 `undefined`，`scope` 回落 `'platform'`。
  */
-function auditScopeOf(raw: string): Scope {
+function auditTargetOf(raw: string): {
+  scope: Scope;
+  resourceType?: string;
+  scopeId?: string;
+  key?: string;
+} {
+  /** 只认非空字符串；其余（数字、对象、空串、缺字段）一律当"没给"，不臆造 `''`。 */
+  const textOf = (value: unknown): string | undefined =>
+    typeof value === 'string' && value !== '' ? value : undefined;
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const scope = (parsed as { scope?: unknown }).scope;
-      if (typeof scope === 'string' && isScope(scope)) return scope;
+      const body = parsed as Record<string, unknown>;
+      const rawScope = textOf(body['scope']);
+      const resourceType = textOf(body['resourceType']);
+      const scopeId = textOf(body['scopeId']);
+      const key = textOf(body['key']);
+      return {
+        // scope 非法 / 缺失 → 按平台级事件记（与原 `auditScopeOf` 行为一致）
+        scope: rawScope !== undefined && isScope(rawScope) ? rawScope : 'platform',
+        ...(resourceType === undefined ? {} : { resourceType }),
+        ...(scopeId === undefined ? {} : { scopeId }),
+        ...(key === undefined ? {} : { key }),
+      };
     }
   } catch {
     // 坏 JSON 的 400 由 `parseFourLibUpsertBody` 报，这里只管审计落点
   }
-  return 'platform';
+  return { scope: 'platform' };
+}
+
+/** 只关心审计落点层的调用方（oversize / 400 分支）继续用这个签名。 */
+function auditScopeOf(raw: string): Scope {
+  return auditTargetOf(raw).scope;
 }
 
 const RESOURCE_TYPES_TEXT = RESOURCE_TYPES.join('/');
@@ -567,9 +593,11 @@ export class FourLibController {
     const required = write ? 'org:write' : 'org:read';
     if (!hasFourLibScope(subject, required)) {
       if (write) {
-        // 判据 4：被拒的写入也落审计（status='failure'），否则"谁试过写公共层"完全无痕
+        // 判据 4：被拒的写入也落审计（status='failure'），否则"谁试过写公共层"完全无痕。
+        // 判权先于解析，所以这里用 `auditTargetOf` 从**原始 body** 尽力取目标（不校验、不碰 value）：
+        // 只带 scope 会让 `payload.key` 恒为 null，"想写哪条"无从查证。
         await this.recordUpsert(subject, orgId, {
-          scope: auditScopeOf(request.body ?? ''),
+          ...auditTargetOf(request.body ?? ''),
           status: 'failure',
           reason: 'TOKEN_SCOPE_MISMATCH',
         });
