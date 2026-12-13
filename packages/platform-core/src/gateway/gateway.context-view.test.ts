@@ -61,3 +61,46 @@ describe('上下文视图装配与压缩', () => {
     void mongo.write;
   });
 });
+
+/**
+ * B36-I14 · 判据 1：租户绑定回归**锁定**（不是修复——本用例在改动前就是绿的）。
+ *
+ * 为什么本来能过：ctx 不带 orgId（生产口径）时，`fourlib/provider.ts` 的 `resolveOrgId` 只在
+ * `explicit === undefined` 时回退 provider 绑定值，所以只要装配期把 provider 钉在 org-a
+ * （`gateway/gateway.module.ts` 的 `createFourLibProvider`），生产口径 ctx 就能读到 org-a 的行。
+ * 正因为"能过"完全依赖装配期绑定，这里把**拿掉绑定后的故障形态**一并钉住：
+ * 一旦有人让 provider 不绑组织，同一条 org-a 的行立刻读空（#393 的形态），用例当场变红。
+ */
+describe('B36-I14 租户绑定回归锁定（锁定非修复）', () => {
+  const mnemon = (): DshMnemonClient => new DshMnemonClient(new StubMnemonTransport());
+
+  it('绑定 org-a 的 provider + 无 orgId 的 ctx → 读到 org-a 的行；绑定被拿掉 → 同一条行读空', async () => {
+    const bound = new FourLibService(new MemoryFourLibProvider({ orgId: 'org-a' }));
+    await bound.upsert({
+      resourceType: 'knowledge',
+      scope: 'user',
+      scopeId: 'u-1',
+      key: 'kb-org-a',
+      value: 'org-a 的用户知识',
+    });
+
+    const view = await assembleContextView(createGateway({ fourlib: bound, mnemon: mnemon() }), { userId: 'u-1' });
+    expect(view.knowledge.map((e) => e.key)).toEqual(['kb-org-a']);
+    expect(view.knowledge[0]?.active.orgId).toBe('org-a');
+
+    // 故障形态对照：provider 不绑组织时，落在 org-a 空间的行在"无 orgId 的 ctx"下读不到。
+    const unbound = new FourLibService(new MemoryFourLibProvider());
+    await unbound.upsert({
+      resourceType: 'knowledge',
+      scope: 'user',
+      scopeId: 'u-1',
+      key: 'kb-org-a',
+      value: 'org-a 的用户知识',
+      orgId: 'org-a',
+    });
+    const dropped = await assembleContextView(createGateway({ fourlib: unbound, mnemon: mnemon() }), {
+      userId: 'u-1',
+    });
+    expect(dropped.knowledge).toEqual([]);
+  });
+});
