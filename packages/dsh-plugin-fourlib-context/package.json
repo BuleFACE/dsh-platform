@@ -2,7 +2,7 @@
   "name": "@dsh/dsh-plugin-fourlib-context",
   "version": "0.0.0",
   "private": true,
-  "description": "平台自带插件骨架：四库上下文投影（B37-I03a 只落骨架与装配口径，四库取数归 I03b）",
+  "description": "平台自带插件：四库上下文投影——pre-step 每轮取合并视图写快照，systemPrompt.context({text}) 同步读快照注入【平台四库上下文】+【规则】（B37-I03b）",
   "type": "module",
   "main": "./dist/index.js",
   "exports": {
@@ -14,6 +14,8 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint src tests --max-warnings=0",
+    "test": "vitest run",
     "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
   },
   "license": "MIT"
