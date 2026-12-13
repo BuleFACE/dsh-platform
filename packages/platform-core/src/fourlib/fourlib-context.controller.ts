@@ -407,12 +407,12 @@ export class FourLibContextController {
       auth = await this.options.auth.authorize(request.headers);
     } catch (error) {
       this.notify(asError(error), { phase: 'auth' });
-      await this.recordUnauthorized('UNAUTHORIZED');
+      await this.recordUnauthorized('UNAUTHORIZED', '鉴权不可用');
       return errorResponse(401, 'UNAUTHORIZED', '鉴权不可用');
     }
     if (!auth.ok) {
       this.notify(new Error(`fourlib-context 鉴权失败：${auth.code}`), { phase: 'auth' });
-      if (auth.status === 401) await this.recordUnauthorized(auth.code);
+      if (auth.status === 401) await this.recordUnauthorized(auth.code, auth.message);
       return errorResponse(auth.status, auth.code, auth.message);
     }
 
@@ -516,9 +516,13 @@ export class FourLibContextController {
    *   2. **不臆造主体与组织**：未通过鉴权的请求没有可信 `actor` / `orgId`，故 `actor:'unknown'`、
    *      `orgId` 缺省（落 NULL）；宁缺勿假（`audit.types.ts:94-101` 同一口径）。
    *   3. **旁路**：WARN 与审计自己炸了都不改响应——401 必须先于观测返回。
+   *
+   * 为什么 WARN 里带 `message`：挂载侧的 auth 适配器把所有失败**塌成 `UNAUTHORIZED`**
+   * （`mount/mount.runtime.ts:519-521`），`EPOCH_STALE` / 过期 / 缺令牌的区别只剩 message。
+   * 审计为了"只有错误码"仍只写 `code`，排障靠日志里的 message。
    */
-  private async recordUnauthorized(code: string): Promise<void> {
-    this.warnUnauthorized(code);
+  private async recordUnauthorized(code: string, message: string): Promise<void> {
+    this.warnUnauthorized(code, message);
     const audit = this.options.audit;
     if (audit === undefined) return;
     const event: AuditEventInput = {
@@ -540,18 +544,18 @@ export class FourLibContextController {
   }
 
   /** 401 的 WARN：注入了 `warn` 就用它（Nest 侧 `Logger.warn`），否则控制台兜底。 */
-  private warnUnauthorized(code: string): void {
-    const message = `fourlib-context 401：${code}（已审计 ${FOURLIB_CONTEXT_UNAUTHORIZED_AUDIT_ACTION}）`;
-    const meta = { code, action: FOURLIB_CONTEXT_UNAUTHORIZED_AUDIT_ACTION };
+  private warnUnauthorized(code: string, message: string): void {
+    const line = `fourlib-context 401：${code}（已审计 ${FOURLIB_CONTEXT_UNAUTHORIZED_AUDIT_ACTION}）`;
+    const meta = { code, message, action: FOURLIB_CONTEXT_UNAUTHORIZED_AUDIT_ACTION };
     if (this.options.warn !== undefined) {
       try {
-        this.options.warn(message, meta);
+        this.options.warn(line, meta);
         return;
       } catch {
         // 注入的 logger 炸了 → 退到控制台，不吞掉这条 WARN
       }
     }
-    console.warn(`[WARN] ${message}`, meta);
+    console.warn(`[WARN] ${line}`, meta);
   }
 
   private notify(error: Error, context: { phase: 'auth' | 'read' | 'write'; orgId?: string }): void {
