@@ -29,6 +29,7 @@ function harness(
     credentials?: ServiceCredentialPort;
     clientScopes?: Record<string, readonly string[]>;
     epochs?: ServiceEpochPort;
+    adminToken?: string;
   } = {},
 ): Harness {
   const keys = generateEs256KeyPair();
@@ -43,6 +44,7 @@ function harness(
     tokens: tokenService,
     clientScopes: options.clientScopes ?? { [CLIENT]: ['event:write', 'task:rw'] },
     ...(options.epochs === undefined ? {} : { epochs: options.epochs }),
+    ...(options.adminToken === undefined ? {} : { adminToken: options.adminToken }),
     now: () => NOW_MS,
   });
   return { controller, verify: (token: string) => tokenService.verify(token) };
@@ -53,11 +55,12 @@ function call(
   body: unknown,
   path = '/v1/auth/token',
   method = 'POST',
+  headers: Record<string, string | undefined> = {},
 ): Promise<AuthHttpResponse> {
   return h.controller.handleHttp({
     method,
     path,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: typeof body === 'string' ? body : JSON.stringify(body),
   });
 }
@@ -255,5 +258,174 @@ describe('I15 · scope 解析纯函数', () => {
     expect(parseRequestedScope(null)).toEqual({ kind: 'ok', scope: [] });
     expect(parseRequestedScope(['ticker:fire'])).toEqual({ kind: 'ok', scope: ['ticker:fire'] });
     expect(parseRequestedScope('ticker:fire').kind).toBe('bad');
+  });
+});
+
+/* ─────────────────────── B37-I08 · 长效档 serviceLong（判据 4：只管理面可签） ─────────────────────── */
+
+const ADMIN = 'admin-token-value-1';
+
+describe('B37-I08 · 长效档 serviceLong：只管理面可签（fail-closed）', () => {
+  it('管理凭据正确 + ttlClass=long ⇒ 200，expiresIn=2592000，act 仍是 service、ttlClass=long', async () => {
+    const h = harness({ adminToken: ADMIN });
+    const res = await call(
+      h,
+      { clientId: CLIENT, clientSecret: SECRET, ttlClass: 'long', scope: ['event:write'] },
+      '/v1/auth/token',
+      'POST',
+      { 'x-admin-token': ADMIN },
+    );
+    expect(res.status).toBe(200);
+    const body = bodyOf(res);
+    // 按实际签出的档回显（不是写死 1800）
+    expect(body.expiresIn).toBe(2592000);
+    expect(body.orgId).toBe('org-a');
+    expect(body.scope).toEqual(['event:write']);
+
+    const verified = h.verify(String(body.accessToken));
+    expect(verified.actorType).toBe('service');
+    expect(verified.ttlClass).toBe('long');
+    expect(verified.expiresAt - verified.issuedAt).toBe(2592000);
+  });
+
+  it('【必红证据】缺 X-Admin-Token ⇒ 403 TOKEN_LONG_TTL_FORBIDDEN，且**不降级成 1800s 静默签**', async () => {
+    const h = harness({ adminToken: ADMIN });
+    const res = await call(h, { clientId: CLIENT, clientSecret: SECRET, ttlClass: 'long' });
+    expect(res.status).toBe(403);
+    const body = bodyOf(res);
+    expect(body).toMatchObject({ error: { code: 'TOKEN_LONG_TTL_FORBIDDEN', details: { field: 'ttlClass' } } });
+    // 关键：没有任何令牌被签出来（降级签 1800s 会让调用方以为拿到了 30 天）
+    expect(body.accessToken).toBeUndefined();
+  });
+
+  it('【必红证据】普通 client 凭据 + ttlClass=long（无管理凭据）⇒ 403：客户端凭据/普通 agent 不可自签长效', async () => {
+    // 凭据完全正确、白名单也够，但就是没有管理面凭据 —— 一律不许签长效
+    const h = harness({
+      adminToken: ADMIN,
+      credentials: credentialsReturning({ ok: true, orgId: 'org-a' }),
+      clientScopes: { [CLIENT]: ['org:read', 'event:write'] },
+    });
+    const res = await call(h, { clientId: CLIENT, clientSecret: SECRET, ttlClass: 'long', scope: ['org:read'] });
+    expect(res.status).toBe(403);
+    expect(bodyOf(res)).toMatchObject({ error: { code: 'TOKEN_LONG_TTL_FORBIDDEN' } });
+  });
+
+  it('错 X-Admin-Token ⇒ 403（常量时间比较，不因"前缀对"而放行）', async () => {
+    const h = harness({ adminToken: ADMIN });
+    const res = await call(
+      h,
+      { clientId: CLIENT, clientSecret: SECRET, ttlClass: 'long' },
+      '/v1/auth/token',
+      'POST',
+      { 'x-admin-token': `${ADMIN}-wrong` },
+    );
+    expect(res.status).toBe(403);
+    expect(bodyOf(res)).toMatchObject({ error: { code: 'TOKEN_LONG_TTL_FORBIDDEN' } });
+  });
+
+  it('未配置管理凭据（装配缺失）⇒ 一律 403：空配置 fail-closed，不是"谁都放行"', async () => {
+    const h = harness(); // 不传 adminToken
+    for (const headers of [{}, { 'x-admin-token': '' }, { 'x-admin-token': 'anything' }]) {
+      const res = await call(
+        h,
+        { clientId: CLIENT, clientSecret: SECRET, ttlClass: 'long' },
+        '/v1/auth/token',
+        'POST',
+        headers,
+      );
+      expect(res.status).toBe(403);
+      expect(bodyOf(res)).toMatchObject({ error: { code: 'TOKEN_LONG_TTL_FORBIDDEN' } });
+    }
+  });
+
+  it('不带 ttlClass ⇒ 老行为逐字不变：1800s、无管理凭据也照发', async () => {
+    const h = harness({ adminToken: ADMIN });
+    const res = await call(h, { clientId: CLIENT, clientSecret: SECRET });
+    expect(res.status).toBe(200);
+    expect(bodyOf(res).expiresIn).toBe(1800);
+    const verified = h.verify(String(bodyOf(res).accessToken));
+    expect(verified.ttlClass).toBeUndefined();
+    expect(verified.expiresAt - verified.issuedAt).toBe(1800);
+  });
+
+  it('ttlClass 闭集外的值 ⇒ 400 INVALID_ARGUMENT（不静默忽略、不降级）', async () => {
+    const h = harness({ adminToken: ADMIN });
+    for (const bad of ['short', '', 'LONG', 1, true, {}]) {
+      const res = await call(
+        h,
+        { clientId: CLIENT, clientSecret: SECRET, ttlClass: bad },
+        '/v1/auth/token',
+        'POST',
+        { 'x-admin-token': ADMIN },
+      );
+      expect(res.status).toBe(400);
+      expect(bodyOf(res)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', details: { field: 'ttlClass' } } });
+    }
+  });
+
+  it('判据 5：long 签发走**同一条** epoch 路径 —— epochOf 被调用、令牌带该值', async () => {
+    let calls = 0;
+    const epochs: ServiceEpochPort = {
+      epochOf: async (principalId: string) => {
+        calls += 1;
+        expect(principalId).toBe(CLIENT);
+        return 4;
+      },
+    };
+    const h = harness({ adminToken: ADMIN, epochs });
+    const res = await call(
+      h,
+      { clientId: CLIENT, clientSecret: SECRET, ttlClass: 'long' },
+      '/v1/auth/token',
+      'POST',
+      { 'x-admin-token': ADMIN },
+    );
+    expect(res.status).toBe(200);
+    expect(calls).toBe(1);
+    expect(h.verify(String(bodyOf(res).accessToken)).epoch).toBe(4);
+  });
+
+  it('判据 5：epoch 不可用 ⇒ 503（long 与既有档同样 fail-closed，不签名不出来的令牌）', async () => {
+    const epochs: ServiceEpochPort = {
+      epochOf: async () => {
+        throw new Error('pg down');
+      },
+    };
+    const h = harness({ adminToken: ADMIN, epochs });
+    const res = await call(
+      h,
+      { clientId: CLIENT, clientSecret: SECRET, ttlClass: 'long' },
+      '/v1/auth/token',
+      'POST',
+      { 'x-admin-token': ADMIN },
+    );
+    expect(res.status).toBe(503);
+    expect(bodyOf(res)).toMatchObject({ error: { code: 'UPSTREAM_UNAVAILABLE' } });
+  });
+
+  it('scope 收敛对 long 同样生效：越界 ⇒ 403 TOKEN_SCOPE_MISMATCH（不因长效放宽）', async () => {
+    const h = harness({ adminToken: ADMIN });
+    const res = await call(
+      h,
+      { clientId: CLIENT, clientSecret: SECRET, ttlClass: 'long', scope: ['org:read'] },
+      '/v1/auth/token',
+      'POST',
+      { 'x-admin-token': ADMIN },
+    );
+    expect(res.status).toBe(403);
+    expect(bodyOf(res)).toMatchObject({ error: { code: 'TOKEN_SCOPE_MISMATCH' } });
+  });
+
+  it('凭据错 + 管理凭据对 ⇒ 仍 401（长效不是"绕过客户端凭据"的后门）', async () => {
+    const h = harness({ adminToken: ADMIN, credentials: credentialsReturning({ ok: false }) });
+    const res = await call(
+      h,
+      { clientId: CLIENT, clientSecret: 'wrong', ttlClass: 'long' },
+      '/v1/auth/token',
+      'POST',
+      { 'x-admin-token': ADMIN },
+    );
+    expect(res.status).toBe(401);
+    expect(bodyOf(res)).toMatchObject({ error: { code: 'UNAUTHORIZED' } });
   });
 });

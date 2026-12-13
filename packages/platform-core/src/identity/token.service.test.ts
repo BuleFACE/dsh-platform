@@ -7,14 +7,18 @@ import {
   MAX_CLAIM_ITEM_LENGTH,
   MAX_CLAIM_LIST_ITEMS,
   MAX_DELEGATED_SUBJECT_LENGTH,
+  TTL_CLASS_CLAIM,
   TOKEN_ENV_KEYS,
   TOKEN_SERVICE,
+  TOKEN_TIERS,
+  TOKEN_TTL_CLASSES,
   TOKEN_TTL_SECONDS,
   TokenError,
   TokenService,
   generateEs256KeyPair,
   isTokenActorType,
   isTokenTier,
+  isTokenTtlClass,
   tokenHasScope,
   tokenServiceFromEnv,
   type TokenErrorCode,
@@ -603,5 +607,153 @@ describe('tokenServiceFromEnv：只从 Secret 注入读', () => {
     });
     const issued = service.issue({ subject: 'agt_1', orgId: 'org-1', actorType: 'agent' });
     expect(service.verify(issued.token).subject).toBe('agt_1');
+  });
+});
+
+/* ───────────────────────────── B37-I08 · 长效档 serviceLong ───────────────────────────── */
+
+describe('B37-I08 · 第四档 serviceLong（2592000s，act 仍为 service）', () => {
+  it('闭集与 TTL 表同键：TOKEN_TIERS 覆盖且仅覆盖 TOKEN_TTL_SECONDS 的每一档', () => {
+    expect(TOKEN_TTL_SECONDS.serviceLong).toBe(2592000);
+    expect([...TOKEN_TIERS].sort()).toEqual(Object.keys(TOKEN_TTL_SECONDS).sort());
+    expect(isTokenTier('serviceLong')).toBe(true);
+    expect(isTokenTtlClass('long')).toBe(true);
+    expect(TOKEN_TTL_CLASSES).toEqual(['long']);
+  });
+
+  it('判据 1：issue({service, ttlClass:long}) ⇒ tier=serviceLong、exp−iat 精确 2592000、act 仍是 service', () => {
+    const clock = fixedClock();
+    const service = makeService({ now: clock.now });
+    const issued = service.issue({
+      subject: 'svc-fourlib',
+      orgId: 'org-1',
+      actorType: 'service',
+      ttlClass: 'long',
+    });
+
+    // 档位与 act **解耦**：tier 变了、act 没变
+    expect(issued.tier).toBe('serviceLong');
+    const payload = decodeSegment(issued.token.split('.')[1]);
+    expect(payload.act).toBe('service');
+    expect(payload[TTL_CLASS_CLAIM]).toBe('long');
+    // 精确值（不写区间）：注入 now 之后 exp − iat 必须正好 30 天
+    expect(Number(payload.exp) - Number(payload.iat)).toBe(2592000);
+    expect(issued.expiresAt).toBe(new Date((1_800_000_000 + 2592000) * 1000).toISOString());
+    expect(issued.epoch).toBe(0);
+    expect(issued.tokenId.startsWith('tok_')).toBe(true);
+  });
+
+  it('判据 2：不传 ttlClass ⇒ 载荷不含 ttlClass 键、exp−iat 仍 1800、键集合与老口径逐字一致', () => {
+    const clock = fixedClock();
+    const service = makeService({ now: clock.now });
+    const issued = service.issue({ subject: 'svc-1', orgId: 'org-1', actorType: 'service' });
+
+    expect(issued.tier).toBe('service');
+    const payload = decodeSegment(issued.token.split('.')[1]);
+    expect(Number(payload.exp) - Number(payload.iat)).toBe(1800);
+    // 逐字一致：连键集合都不许多一个
+    expect(Object.keys(payload).sort()).toEqual(['act', 'epoch', 'exp', 'iat', 'iss', 'jti', 'org', 'sub']);
+    expect(TTL_CLASS_CLAIM in payload).toBe(false);
+    // 显式传 undefined 与不传等价（装配侧读 obj.ttlClass 可能是 undefined）
+    const explicitUndefined = service.issue({
+      subject: 'svc-1',
+      orgId: 'org-1',
+      actorType: 'service',
+      ttlClass: undefined,
+    });
+    expect(Object.keys(decodeSegment(explicitUndefined.token.split('.')[1])).sort()).toEqual(
+      Object.keys(payload).sort(),
+    );
+  });
+
+  it('判据 3：ttlClass 是闭集 —— short / 空串 / 非字符串一律 bad-claims（不静默忽略）', () => {
+    const service = makeService();
+    const base = { subject: 'svc-1', orgId: 'org-1', actorType: 'service' } as const;
+    for (const bad of ['short', '', 'LONG', 0, 1, true, {}, [], null]) {
+      expectTokenError(
+        () => service.issue({ ...base, ttlClass: bad as unknown as 'long' }),
+        'bad-claims',
+      );
+    }
+  });
+
+  it('判据 3：非 act=service 传 ttlClass ⇒ bad-claims（user / agent 都不许自签长效）', () => {
+    const service = makeService();
+    expectTokenError(
+      () => service.issue({ subject: 'u-1', orgId: 'org-1', actorType: 'user', ttlClass: 'long' }),
+      'bad-claims',
+    );
+    expectTokenError(
+      () => service.issue({ subject: 'agt_1', orgId: 'org-1', actorType: 'agent', ttlClass: 'long' }),
+      'bad-claims',
+    );
+  });
+
+  it('判据 6：验签 —— long 令牌回 ttlClass=long 且 act 仍是 service；老令牌 ttlClass 为 undefined', () => {
+    const service = makeService();
+    const long = service.issue({ subject: 'svc-1', orgId: 'org-1', actorType: 'service', ttlClass: 'long' });
+    const verifiedLong = service.verify(long.token);
+    expect(verifiedLong.actorType).toBe('service');
+    expect(verifiedLong.ttlClass).toBe('long');
+    expect(verifiedLong.expiresAt - verifiedLong.issuedAt).toBe(2592000);
+
+    // 老令牌（改动前签出的形状 = 无 ttlClass）：解析结果逐字一致，只多一个 undefined
+    const legacy = service.issue({ subject: 'svc-1', orgId: 'org-1', actorType: 'service' });
+    const verifiedLegacy = service.verify(legacy.token);
+    expect(verifiedLegacy.ttlClass).toBeUndefined();
+    expect(Object.keys(verifiedLegacy).sort()).toEqual(
+      ['actorType', 'epoch', 'expiresAt', 'fingerprint', 'issuedAt', 'issuer', 'orgId', 'roles', 'scope', 'subject', 'tokenId'],
+    );
+  });
+
+  it('判据 6：重签的非法 ttlClass（user 档带 long / 闭集外取值）验签也拒 bad-claims', () => {
+    const clock = fixedClock();
+    const service = makeService({ now: clock.now });
+    const good = decodeSegment(service.issue({ subject: 'svc-1', orgId: 'org-1', actorType: 'service' }).token.split('.')[1]);
+
+    const resign = (patch: Record<string, unknown>): string => {
+      const b64 = (input: string): string => Buffer.from(input).toString('base64url');
+      const header = { alg: 'ES256', typ: 'JWT', kid: 'k-2026-12' };
+      const payload = { ...good, ...patch };
+      const h = b64(JSON.stringify(header));
+      const p = b64(JSON.stringify(payload));
+      const signature = sign('sha256', Buffer.from(`${h}.${p}`), {
+        key: createPrivateKey({ key: keys.privateKeyPem, format: 'pem' }),
+        dsaEncoding: 'ieee-p1363',
+      });
+      return `${h}.${p}.${signature.toString('base64url')}`;
+    };
+
+    expectTokenError(() => service.verify(resign({ act: 'user', [TTL_CLASS_CLAIM]: 'long' })), 'bad-claims');
+    expectTokenError(() => service.verify(resign({ [TTL_CLASS_CLAIM]: 'short' })), 'bad-claims');
+    expectTokenError(() => service.verify(resign({ [TTL_CLASS_CLAIM]: 1 })), 'bad-claims');
+  });
+
+  it('判据 5：long 令牌照旧带 epoch 与 exp/iat —— 吊销比对与既有档**同一形状**（无第二套语义）', () => {
+    const clock = fixedClock();
+    const service = makeService({ now: clock.now });
+    const long = service.verify(
+      service.issue({ subject: 'svc-1', orgId: 'org-1', actorType: 'service', epoch: 3, ttlClass: 'long' }).token,
+    );
+    const plain = service.verify(
+      service.issue({ subject: 'svc-1', orgId: 'org-1', actorType: 'service', epoch: 3 }).token,
+    );
+    // 唯一差别是 TTL 与 ttlClass：epoch / 主体 / 组织 / 指纹口径完全相同（⇒ 守卫走同一条 epoch 比对）
+    expect(long.epoch).toBe(plain.epoch);
+    expect(long.subject).toBe(plain.subject);
+    expect(long.orgId).toBe(plain.orgId);
+    expect(Object.keys(long).sort()).toEqual(['actorType', 'epoch', 'expiresAt', 'fingerprint', 'issuedAt', 'issuer', 'orgId', 'roles', 'scope', 'subject', 'tokenId', 'ttlClass']);
+  });
+
+  it('判据 3 反向：ttlClass 不进鉴权 —— 它不许改变 scope 判定', () => {
+    const service = makeService();
+    const noScope = service.verify(
+      service.issue({ subject: 'svc-1', orgId: 'org-1', actorType: 'service', ttlClass: 'long' }).token,
+    );
+    expect(tokenHasScope(noScope, 'org:read')).toBe(false);
+    const withScope = service.verify(
+      service.issue({ subject: 'svc-1', orgId: 'org-1', actorType: 'service', scope: ['org:read'], ttlClass: 'long' }).token,
+    );
+    expect(tokenHasScope(withScope, 'org:read')).toBe(true);
   });
 });

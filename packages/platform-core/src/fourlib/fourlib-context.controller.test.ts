@@ -453,3 +453,210 @@ describe('GET /v1/fourlib/context · 真平台令牌链路（判据 1）', () =>
     expect(JSON.parse(res?.body ?? '{}')).toMatchObject({ error: { code: 'TOKEN_MISCONFIGURED' } });
   });
 });
+
+/* ─────────────────── B37-I08 · §25.3② 401 WARN + 审计 fourlib.context.unauthorized ─────────────────── */
+
+describe('B37-I08 · 401 WARN + 审计 fourlib.context.unauthorized（§25.3②）', () => {
+  interface WarnSpy {
+    warns: Array<{ message: string; meta?: Record<string, unknown> }>;
+    port: (message: string, meta?: Record<string, unknown>) => void;
+  }
+  function warnSpy(): WarnSpy {
+    const warns: WarnSpy['warns'] = [];
+    return {
+      warns,
+      port: (message, meta) => {
+        warns.push(meta === undefined ? { message } : { message, meta });
+      },
+    };
+  }
+
+  function controllerWith(auth: FourLibContextAuthPort, opts: { audit?: (i: AuditEventInput) => Promise<void> } = {}) {
+    const warn = warnSpy();
+    const controller = new FourLibContextController({
+      auth,
+      service: new FourLibService(new MemoryFourLibProvider()),
+      ...(opts.audit === undefined ? {} : { audit: opts.audit }),
+      warn: warn.port,
+    });
+    return { controller, warn };
+  }
+
+  it('鉴权失败（401）⇒ 打 WARN + 落 1 条 fourlib.context.unauthorized，payload 只有 code', async () => {
+    const audit = auditSpy();
+    const { controller, warn } = controllerWith(failAuth(), { audit: audit.port });
+
+    const res = await controller.handleHttp(get({ authorization: 'Bearer expired-token-should-not-leak' }));
+
+    expect(res.status).toBe(401);
+    // WARN 必须真的出去（否则"401 累积不报错"原样保留）
+    expect(warn.warns).toHaveLength(1);
+    expect(warn.warns[0]?.message).toContain('fourlib-context 401');
+    expect(warn.warns[0]?.meta).toMatchObject({ code: 'UNAUTHORIZED', action: 'fourlib.context.unauthorized' });
+
+    // 审计端口收到的是 401 审计，不是既有的 serve
+    expect(audit.events).toHaveLength(1);
+    const event = audit.events[0];
+    if (event === undefined) throw new Error('期望 1 条 401 审计事件');
+    expect(event.action).toBe('fourlib.context.unauthorized');
+    expect(event.status).toBe('failure');
+    expect(Object.keys(event.payload ?? {})).toEqual(['code']);
+    expect(event.orgId).toBeUndefined(); // 未通过鉴权 ⇒ 不臆造组织
+    // 令牌 / 请求头 / 正文一个字都不许进审计
+    const serialized = JSON.stringify(event);
+    expect(serialized).not.toContain('expired-token-should-not-leak');
+    expect(serialized).not.toContain('authorization');
+  });
+
+  it('鉴权端口抛错（401 鉴权不可用）⇒ 同样 WARN + 审计', async () => {
+    const audit = auditSpy();
+    const { controller, warn } = controllerWith(
+      {
+        authorize: () => {
+          throw new Error('verifier exploded');
+        },
+      },
+      { audit: audit.port },
+    );
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(401);
+    expect(warn.warns).toHaveLength(1);
+    expect(audit.events).toHaveLength(1);
+    expect(audit.events[0]?.action).toBe('fourlib.context.unauthorized');
+  });
+
+  it('200 成功路径**不**打 401 审计（只有 serve 一条）', async () => {
+    const provider = new MemoryFourLibProvider();
+    await seed(provider, { resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
+    const audit = auditSpy();
+    const { controller, warn } = controllerWith(okAuth({ orgId: 'org-a', actorType: 'service', subject: 'svc-1' }), {
+      audit: audit.port,
+    });
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(200);
+    expect(warn.warns).toHaveLength(0);
+    expect(audit.events.map((e) => e.action)).toEqual(['fourlib.context.serve']);
+  });
+
+  it('403（scope 不含 org:read）不是 401 ⇒ 不打 unauthorized 审计（口径只覆盖 401）', async () => {
+    const provider = new MemoryFourLibProvider();
+    await seed(provider, { resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
+    const audit = auditSpy();
+    const { controller } = controllerWith(
+      { authorize: () => ({ ok: true, claims: { orgId: 'org-a', actorType: 'service', subject: 'svc-1', scope: ['session:read'] } }) },
+      { audit: audit.port },
+    );
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(403);
+    expect(audit.events).toEqual([]);
+  });
+
+  it('审计端口抛错也不改响应（401 必须先返回）', async () => {
+    const { controller } = controllerWith(failAuth(), { audit: auditSpy(true).port });
+    const res = await controller.handleHttp(get());
+    expect(res.status).toBe(401);
+  });
+});
+
+/* ─────────────────── B37-I08 · serviceLong 令牌在真链路里可达（判据 0 问②） ─────────────────── */
+
+describe('B37-I08 · serviceLong 令牌走 GET /v1/fourlib/context（真 TokenService + epoch）', () => {
+  function keyPem(): string {
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    return privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+  }
+  function fakePool() {
+    return { query: async () => ({ rows: [] as Record<string, unknown>[] }), end: async () => undefined };
+  }
+  function ownership() {
+    return { registerAssistant: async () => undefined };
+  }
+  function runtimeWith(pem: string, audit?: (input: AuditEventInput) => Promise<void>) {
+    const provider = new MemoryFourLibProvider();
+    const runtime = createMountRuntime(
+      {
+        DSH__SESSION__PG__URL: 'postgres://fake/db',
+        DSH__FOURLIB__PG__ENABLED: 'true',
+        DSH__FOURLIB__PG__URL: 'postgres://fake/fourlib',
+        DSH__IDENTITY__ES256_PRIVATEKEY: pem,
+        DSH__IDENTITY__ES256_KID: 'dsh-1',
+      },
+      {
+        now: () => NOW,
+        createPool: () => fakePool() as never,
+        createFourLibService: () => new FourLibService(provider),
+        agentOwnership: ownership(),
+        ...(audit === undefined ? {} : { audit }),
+      },
+    );
+    return { runtime, provider };
+  }
+  function longToken(pem: string, opts: { scope?: string[]; epoch?: number } = {}): string {
+    const ts = new TokenService({ privateKeyPem: pem, kid: 'dsh-1', now: () => NOW });
+    return ts
+      .issue({
+        subject: 'svc-fourlib',
+        orgId: 'org-a',
+        actorType: 'service',
+        ttlClass: 'long',
+        ...(opts.scope === undefined ? {} : { scope: opts.scope }),
+        ...(opts.epoch === undefined ? {} : { epoch: opts.epoch }),
+      })
+      .token;
+  }
+
+  it('long 令牌·无 scope claim ⇒ 200 放行 + 审计 scope_absent=true（I07 可直接用这支）', async () => {
+    const pem = keyPem();
+    const events: AuditEventInput[] = [];
+    const { runtime, provider } = runtimeWith(pem, async (e) => {
+      events.push(e);
+    });
+    await provider.upsert({ resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
+
+    const res = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: `Bearer ${longToken(pem)}` },
+    });
+    expect(res?.status).toBe(200);
+    expect(JSON.parse(res?.body ?? '{}').params).toEqual([{ key: 'p', value: 'v' }]);
+    expect(events.find((e) => e.action === 'fourlib.context.serve')?.payload).toMatchObject({ scope_absent: true });
+  });
+
+  it('long 令牌·带 org:read ⇒ 200（正式口径：I07 应让 client 白名单含 org:read）', async () => {
+    const pem = keyPem();
+    const { runtime, provider } = runtimeWith(pem);
+    await provider.upsert({ resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
+    const res = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: `Bearer ${longToken(pem, { scope: ['org:read'] })}` },
+    });
+    expect(res?.status).toBe(200);
+  });
+
+  it('判据 5：long 令牌 epoch 落后 ⇒ 401 EPOCH_STALE，与既有 service 档**同一路径**', async () => {
+    const pem = keyPem();
+    const { runtime } = runtimeWith(pem);
+    const staleLong = longToken(pem, { epoch: 5 });
+    const res = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: `Bearer ${staleLong}` },
+    });
+    // Fake pool 无吊销行 ⇒ epoch 0；令牌 epoch 5 ⇒ 落后（吊销即失效，不因 30 天而豁免）
+    expect(res?.status).toBe(401);
+    expect(JSON.parse(res?.body ?? '{}')).toMatchObject({ error: { code: 'EPOCH_STALE' } });
+
+    // 同一枚令牌换成普通 service 档（epoch 同样落后）⇒ 同一个 code：没有第二套吊销语义
+    const ts = new TokenService({ privateKeyPem: pem, kid: 'dsh-1', now: () => NOW });
+    const stalePlain = ts.issue({ subject: 'svc-fourlib', orgId: 'org-a', actorType: 'service', epoch: 5 }).token;
+    const plainRes = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: `Bearer ${stalePlain}` },
+    });
+    expect(plainRes?.status).toBe(401);
+    expect(JSON.parse(plainRes?.body ?? '{}')).toMatchObject({ error: { code: 'EPOCH_STALE' } });
+  });
+});
