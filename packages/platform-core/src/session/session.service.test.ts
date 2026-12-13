@@ -757,16 +757,26 @@ interface AuditQueryCall {
   pageSize?: number;
 }
 
-function gateRig(options: { max?: number; defaultRetryAfterMs?: number; latencies?: number[] } = {}) {
+function gateRig(
+  options: {
+    max?: number;
+    defaultRetryAfterMs?: number;
+    latencies?: number[];
+    /** true 时 `query` 挂起，等 `resolveNextQuery()` 手动放行 —— 用来命中 async 取闸的竞态窗口。 */
+    queryGate?: boolean;
+  } = {},
+) {
   const gated = gatedAdapter();
   const records: Recorded[] = [];
   const queries: AuditQueryCall[] = [];
+  /** 每个挂起的 `audit.query` 一个 resolver（按调用顺序），供 `resolveNextQuery()` 逐个放行。 */
+  const queryResolvers: Array<() => void> = [];
   const audit = {
     record: async (event: { status: string; action: string; payload?: Record<string, unknown> }) => {
       records.push({ status: event.status, action: event.action, payload: event.payload });
     },
     /** 只回本会话最近 N 条 `session.turn`（PG 侧按 ts DESC），供 `retryAfterMs` 依据用。 */
-    query: async (q: AuditQueryCall) => {
+    query: (q: AuditQueryCall) => {
       queries.push(q);
       const all = options.latencies ?? [];
       const items = all.slice(0, q.pageSize ?? 20).map((latencyMs, index) => ({
@@ -779,7 +789,9 @@ function gateRig(options: { max?: number; defaultRetryAfterMs?: number; latencie
         sessionId: q.sessionId,
         latencyMs,
       }));
-      return { items, total: items.length, page: 1, pageSize: q.pageSize ?? 20 };
+      const page = { items, total: items.length, page: 1, pageSize: q.pageSize ?? 20 };
+      if (!options.queryGate) return page;
+      return new Promise<typeof page>((resolve) => queryResolvers.push(() => resolve(page)));
     },
   } as unknown as AuditService;
   const turnQueue: Record<string, number> = {};
@@ -790,7 +802,18 @@ function gateRig(options: { max?: number; defaultRetryAfterMs?: number; latencie
       ? undefined
       : ({ session: { turnQueue } } as unknown as PlatformConfig);
   const service = new SessionService(gated.adapter, audit, config);
-  return { service, records, queries, ...gated };
+  return {
+    service,
+    records,
+    queries,
+    /** 还没被放行的 `audit.query` 个数（>0 说明有轮次停在 `await retryAfterMsOf` 上）。 */
+    pendingQueries: (): number => queryResolvers.length,
+    /** 放行最早一个挂起的 `audit.query`。 */
+    resolveNextQuery: (): void => {
+      queryResolvers.shift()?.();
+    },
+    ...gated,
+  };
 }
 
 /** 停用智能体的续接桩：`resumeSession` 在 agent 闸处 409 `AGENT_NOT_ACTIVE`（本次未改该路径）。 */
@@ -880,6 +903,137 @@ describe('SessionService 同会话串行闸（B37-I04）', () => {
     expect(typeof turns[1]?.payload?.queueWaitMs).toBe('number');
     expect(Number(turns[1]?.payload?.queueWaitMs)).toBeGreaterThanOrEqual(0);
     expect(rig.maxActive()).toBe(1);
+  });
+
+  it('判据 1a：同一 tick 内并发发起两轮（真并发起点）→ 仍只有 1 轮进 adapter', async () => {
+    const rig = gateRig();
+    const handle = await rig.service.open({ userId: 'u1', model: 'dsh-default' });
+
+    // 两次发起之间**没有** await：第一条还没跑起来，第二条就已经在入口排队 —— 真正的同刻并发。
+    // 取闸前置位（首个 await 之前）若被挪到 await 之后，这里会两条都通过检查、双双进 adapter。
+    const firstRun = collect(rig.service.stream(handle.sessionId, turnOf('turn-1')), []);
+    const secondRun = collect(rig.service.stream(handle.sessionId, turnOf('turn-2')), []);
+    await flush();
+    expect(rig.maxActive()).toBe(1);
+    expect(rig.entered()).toEqual(['turn-1']);
+
+    rig.release();
+    await firstRun;
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2']);
+    rig.release();
+    await secondRun;
+    expect(rig.maxActive()).toBe(1);
+  });
+
+  // async 取闸的竞态窗口：`acquireTurn` 的「队列满」支路要 `await retryAfterMsOf(...)`（查审计），
+  // 这段时间闸可能已被移交或彻底释放。下面两条用例把它钉住 —— 它们只在 `query` 可挂起时才有意义。
+  it('判据 1b：await 审计期间闸被移交（队列空出 1 位）→ 恢复的两个调用者恰好一个入队、一个 409', async () => {
+    const rig = gateRig({ max: 1, queryGate: true, latencies: [3_000] });
+    const handle = await rig.service.open({ userId: 'u1', model: 'dsh-default' });
+
+    const firstEvents: EngineEvent[] = [];
+    const firstRun = collect(rig.service.stream(handle.sessionId, turnOf('turn-1')), firstEvents);
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1']);
+
+    // 占满唯一的排队位
+    const secondEvents: EngineEvent[] = [];
+    const secondRun = collect(rig.service.stream(handle.sessionId, turnOf('turn-2')), secondEvents);
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1']);
+
+    // 第三、第四个都进「队列满」支路，且都停在 `await audit.query` 上。
+    // `settled` 记「判决已落定」的顺序：入队者不会落定（它还要等闸），被拒者立刻落定。
+    const settled: string[] = [];
+    const thirdRun = collectExpectingError(rig.service.stream(handle.sessionId, turnOf('turn-3'))).then(
+      (result) => {
+        settled.push('turn-3');
+        return result;
+      },
+    );
+    const fourthRun = collectExpectingError(rig.service.stream(handle.sessionId, turnOf('turn-4'))).then(
+      (result) => {
+        settled.push('turn-4');
+        return result;
+      },
+    );
+    await flush();
+    expect(rig.pendingQueries()).toBe(2);
+    expect(rig.entered()).toEqual(['turn-1']);
+    expect(rig.maxActive()).toBe(1);
+
+    // 放行第一轮 → 闸直接移交给第二轮（排队位空出），两个判决仍挂在 await 上
+    rig.release();
+    await firstRun;
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2']);
+    expect(rig.maxActive()).toBe(1);
+
+    // 逐个恢复：第一个按**最新**状态入队（不落定、不进 adapter），第二个按最新状态 409
+    rig.resolveNextQuery();
+    await flush();
+    expect(settled).toEqual([]);
+    expect(rig.pendingQueries()).toBe(1);
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2']);
+    expect(rig.maxActive()).toBe(1);
+
+    rig.resolveNextQuery();
+    await flush();
+    expect(settled).toEqual(['turn-4']);
+    const fourth = await fourthRun;
+    expect(fourth.events).toEqual([]);
+    expect(fourth.error).toMatchObject({ status: 409, code: 'SESSION_BUSY' });
+    expect((fourth.error as SessionRegistryError).retryAfterMs).toBe(3_000);
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2']);
+    expect(rig.maxActive()).toBe(1);
+
+    // 放行第二轮 → 入队的那一个拿到闸并正常跑完
+    rig.release();
+    await secondRun;
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2', 'turn-3']);
+    expect(rig.maxActive()).toBe(1);
+    rig.release();
+    const third = await thirdRun;
+    expect(third.error).toBeUndefined();
+    expect(third.events.map((event) => event.type)).toEqual(['stream.delta', 'stream.done']);
+    expect(rig.maxActive()).toBe(1);
+  });
+
+  it('判据 1c：await 审计期间闸被彻底释放（表项已删）→ 恢复的调用者直接拿闸，不得回 409', async () => {
+    const rig = gateRig({ max: 1, queryGate: true, latencies: [3_000] });
+    const handle = await rig.service.open({ userId: 'u1', model: 'dsh-default' });
+
+    const firstRun = collect(rig.service.stream(handle.sessionId, turnOf('turn-1')), []);
+    await flush();
+    const secondRun = collect(rig.service.stream(handle.sessionId, turnOf('turn-2')), []);
+    await flush();
+    const thirdRun = collectExpectingError(rig.service.stream(handle.sessionId, turnOf('turn-3')));
+    await flush();
+    expect(rig.pendingQueries()).toBe(1);
+
+    // 把前两轮都跑完：闸移交 → 跑完 → 无等待者 → 置空并 `turnGates.delete`
+    rig.release();
+    await firstRun;
+    await flush();
+    rig.release();
+    await secondRun;
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2']);
+
+    // 此刻才恢复第三轮：闸已不存在 ⇒ 必须直接拿到闸（新表项），不能按"忙"回 409
+    rig.resolveNextQuery();
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2', 'turn-3']);
+    expect(rig.maxActive()).toBe(1);
+
+    rig.release();
+    const third = await thirdRun;
+    expect(third.error).toBeUndefined();
+    expect(third.events.map((event) => event.type)).toEqual(['stream.delta', 'stream.done']);
+    const turns = rig.records.filter((r) => r.action === 'session.turn');
+    expect(turns[turns.length - 1]?.payload?.queued).toBe(false);
   });
 
   it('判据 2：队列上限（session.turnQueue.max=1）满 → 新轮立刻 409 SESSION_BUSY + 正数 retryAfterMs，不进 adapter', async () => {
