@@ -27,7 +27,7 @@
 | 编码 | 路径段做 `decodeURIComponent`；解码失败按不命中处理 | L190-208 |
 | 鉴权 | `Authorization: Bearer <平台令牌>`（`Bearer` 大小写不敏感，取 `Authorization` 头，头名大小写不敏感） | L86-101 |
 | 错误信封 | `{ "error": { "code": string, "message": string, "details"?: object } }` | `org-config.controller.ts:136-145` |
-| 时间 | 毫秒精度 ISO 8601（`createdAt` / `updatedAt`），出参原样回存储值 | L417-418 |
+| 时间 | 毫秒精度 ISO 8601（`createdAt` / `updatedAt`），**写与读同一出口归一**（B36-I15 起：写响应不再回 `Date.toString()` 形态；同一行写后 GET 与写响应等值） | L417-418、`pg-provider.ts` 读写共用 `toIso` |
 | body 上限 | 256 KB（`FOURLIB_MAX_BODY_BYTES = 256 * 1024`），按 UTF-8 字节数计 | L54、L619-627 |
 | 分页 | **无**。list 单层全量返回，量级由四库自身规模决定（L28-30） | L546-564 |
 | 幂等 | **无幂等表**；upsert 对同一身份天然幂等，重复提交结果一致 | L29-30、L516 |
@@ -66,9 +66,9 @@
 | body 白名单 | 只收上面 7 个键（`UPSERT_KEYS`，L265）；多任何一个键 → `400 INVALID_ARGUMENT`，`message` 明示"四库资源只接受 {…}，不接受 <多出的键>" |
 | 字段校验 | `resourceType` 必须在 4 值枚举内；`scope` 必须在 4 值枚举内；`key` 非空串（服务端 `trim`）；`value` 必须是字符串（**允许空串**）；`label` 给定时必须是字符串；`payload` 给定时必须是对象（非 `null`、非数组）。违反 → `400 INVALID_ARGUMENT`，`details.field` 指向该字段（L302-325） |
 | `scopeId` 形状 | `platform` ⇒ 必须省略或显式 `null`，带了值 → `400 FOURLIB_SCOPE_INVALID`；非 `platform` ⇒ 必须是非空字符串（服务端 `trim`），缺 / 空串 → `400 FOURLIB_SCOPE_INVALID`（L327-351） |
-| 归属断言 | 在 `FourLibService.upsertFor` 内、落库前执行（`fourlib.service.ts:40-45` → `ownership.ts:231-292`）；失败 → `403 FORBIDDEN` |
+| 归属断言 | 在 `FourLibService.upsertFor` 内、落库前执行（`fourlib.service.ts:40-45` → `ownership.ts:231-292`）；失败 → `403`，**`error.code` = `FOURLIB_NOT_OWNED` / `FOURLIB_OWNERSHIP_UNREGISTERED`**（B36-I07 起落 body，不再塌成 `FORBIDDEN`） |
 | 成功响应 | `201`：`FourLibResourceMeta`（**不含 `value`、不含 `payload`**） |
-| 错误码 | `401 UNAUTHORIZED`；`403 ORG_MISMATCH`；`403 TOKEN_SCOPE_MISMATCH`；`403 FORBIDDEN`（归属失败，见 §4）；`400 INVALID_ARGUMENT`；`400 FOURLIB_SCOPE_INVALID`；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND`（路径 / 方法不匹配） |
+| 错误码 | `401 UNAUTHORIZED`；`403 ORG_MISMATCH`；`403 TOKEN_SCOPE_MISMATCH`（写要 `org:write`，`details={required,have}`）；`403 FOURLIB_NOT_OWNED` / `403 FOURLIB_OWNERSHIP_UNREGISTERED`（归属失败，见 §4）；`400 INVALID_ARGUMENT`；`400 FOURLIB_SCOPE_INVALID`；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND`（路径 / 方法不匹配） |
 | 语义 | **upsert，不是 create**：同一 `(orgId, resourceType, scope, scopeId, key)` 重复写覆盖旧值，仍回 `201`（L516 注释：判据 1 钉死 201）。表无 version 列，重复写入只推进 `updatedAt` |
 
 请求示例（user 层，带可选字段）：
@@ -153,7 +153,7 @@ Content-Type: application/json
 | 成功响应 | `200`：`{ "orgId": string, "resourceType": ResourceType, "scope": Scope, "scopeId": string\|null, "total": number, "items": FourLibReadView[] }` |
 | `FourLibReadView` | `{ orgId, resourceType, scope, scopeId, key, label?, createdAt, updatedAt, value, payload? }`——**读响应带正文**（L422-425） |
 | 排序 | `items` 按 `key` 升序（`localeCompare`，L556） |
-| 错误码 | `401 UNAUTHORIZED`；`403 ORG_MISMATCH`；`403 TOKEN_SCOPE_MISMATCH`；`403 FORBIDDEN`（跨层读 / 归属断言失败）；`400 INVALID_ARGUMENT`；`400 FOURLIB_SCOPE_INVALID`；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
+| 错误码 | `401 UNAUTHORIZED`；`403 ORG_MISMATCH`；`403 TOKEN_SCOPE_MISMATCH`（读要 `org:read`，`details={required,have}`）；`403 FORBIDDEN`（跨层读，`details={scope,scopeId}`）；`403 FOURLIB_NOT_OWNED` / `FOURLIB_OWNERSHIP_UNREGISTERED`（归属断言失败）；`400 INVALID_ARGUMENT`；`400 FOURLIB_SCOPE_INVALID`；`503 UPSTREAM_UNAVAILABLE`；`404 NOT_FOUND` |
 | 空结果 | 该层无数据回 `200` + `"total": 0, "items": []`，**不 404** |
 
 请求示例：
@@ -293,7 +293,7 @@ Authorization: Bearer <平台令牌>
 | `FORBIDDEN` | body code · 403 | 归属断言失败（承载上面两个内部码）、或读请求的 `(scope, scopeId)` 不等于主体自身层 | 通用拒绝。`details.reason` 是归属异常的原 `message` 文本（`reason` 字段名承载的是 message，不是 code，见附录 A-1） |
 | `ORG_MISMATCH` | body code · 403 | 令牌绑定组织 ≠ 路径 `:orgId` | 跨组织访问被拒；不回 404，避免探测组织存在性 |
 | `UNAUTHORIZED` | body code · 401 | 鉴权端口拒绝（未配置令牌 / 缺 `Authorization` / 非 `Bearer` / 值不匹配）、主体 `uid` 为空 | fail-closed：认证任何不确定都回本码 |
-| `TOKEN_SCOPE_MISMATCH` | body code · 403 | 鉴权端口判定令牌范围不覆盖目标操作（端口能力，四库未定义 scope 词表，见附录 A-2） | 令牌范围不足 |
+| `TOKEN_SCOPE_MISMATCH` | body code · 403 | **控制器**判定令牌 scope 不覆盖目标操作：`GET` 要 `org:read`、`POST` 要 `org:write`（B36-I07 起；与成员面同码）。`details={required, have[]}`；主体没透传 scopes 时**fail-closed 一律拒**，`message` 明示「装配缺口」 | 令牌范围不足；写权限不足也回本码 |
 | `NOT_FOUND` | body code · 404 | 路径 / 方法不匹配；单条资源不存在 | 通用 404。**v1 不定义 405** |
 | `UPSTREAM_UNAVAILABLE` | body code · 503 | 存储层非业务异常 | 四库数据暂不可用。响应固定文案"四库数据暂不可用，稍后重试"，**不回显 SQL / 上游原文** |
 
@@ -352,11 +352,16 @@ Authorization: Bearer <平台令牌>
 
 ## 附录 A. 与本实现的一致性登记（如实记账）
 
+> **修订记录**
+> - v1（2026-11-23 / B36-I09 冻结）：按当时实现记账，附录 A-1～A-6 登记差异。
+> - **v1.1（2026-12-13 / B36-I07 + I15 回写）**：A-1、A-2 已消解，A-3 已缓解；§1 时间口径、§2.1 归属错误码与写入错误码、§2.2 读错误码、§3 错误码表按实现改写。
+>   改写依据：I07 判权与错误码落 body（PR #426 `c4ea08ec`）、I15 时间字段统一 `toIso`（PR #431 `cbc78b11`）。
+
 | # | 差异点 | 现状（代码真值） | 契约处置 |
 | --- | --- | --- | --- |
-| A-1 | 归属错误码没落到 `error.code` | `handleServiceError` 对 `FourLibOwnershipError` 一律回 `orgConfigError(403, 'FORBIDDEN', message, { reason: error.reason })`（L636-638）。`FOURLIB_NOT_OWNED` / `FOURLIB_OWNERSHIP_UNREGISTERED` 只存在于 `Error.code`，**客户端在 body 里拿不到这两个码**；`details.reason` 装的是异常 `message` 文本（中文描述），不是码 | 契约按真值登记：本文件 §4 用「通路」列区分 body code 与内部 code，不把内部码写成可读的 `error.code`。是否需要把内部码透到 body（新增 `details.errorCode` 之类）属契约变更，留后续 issue 裁决，本条不改代码 |
-| A-2 | 四库无 `scope` 词表 | 控制器不按令牌 scope 细分权限（L27-28），只有 `auth` 端口 fail-closed；`TOKEN_SCOPE_MISMATCH` 是端口能力，四库端点自身不产生 | 契约不硬造 `fourlib:read` / `fourlib:write` 词表（先于契约冻结，等于私开接口）；细粒度授权留给装配条 |
-| A-3 | `platform` 层写入不校验主体归属 | `assertWriteOwnership` 无 `platform` 分支（L231-292），任意已认证主体（含 `user` / `agent` 令牌）都能写平台公共层，只要求 `scopeId` 为空 | 契约如实写「不校验归属」（§5.2）。是否收紧为仅 `service` 主体可写，属权限模型变更，不在本条 |
+| A-1 | ~~归属错误码没落到 `error.code`~~ **已消解（B36-I07）** | `handleServiceError` 现按 `error.code` 回 `orgConfigError(403, error.code, …)`：`FOURLIB_NOT_OWNED` / `FOURLIB_OWNERSHIP_UNREGISTERED` **已落 body**；`FORBIDDEN` 只剩「跨层读」一种语义（`只能读取自身的 <scope> 作用域层`） | 契约 §2.1 / §2.2 错误码表已按真值改写，不再区分「通路」与「内部码」 |
+| A-2 | ~~四库无 `scope` 词表~~ **已定案（B36-I07）** | 控制器**按令牌 scope 判权**：`GET` 要 `org:read`、`POST` 要 `org:write`，缺则 `403 TOKEN_SCOPE_MISMATCH`（`details={required,have}`）；主体没透传 `scopes` 时 **fail-closed 一律拒**（不把「装配忘传」读成「权限无限」） | **复用 B35 成员面的两个原子词**，不新增 `fourlib:read` / `fourlib:write` 词表（用户 Q2 裁决）；网关层 `route-table.ts` 仍只做 `org:read` 预判，写级别由控制器补——这是刻意的分层，不是遗漏 |
+| A-3 | `platform` 层写入不校验主体归属 | `assertWriteOwnership` 仍无 `platform` 分支（`ownership.ts:231-292`）；**但 B36-I07 已在控制器层用 `org:write` 闸覆盖 `scope='platform'`**（POST 一律要 `org:write`，不按层例外），故「任意已认证主体可写公共层」在生产路径上不再成立 | `ownership.ts` 的分支缺口仍在（该文件不在 I07 白名单），已登记 B37；契约 §5.2 改为「写平台层需 `org:write`」 |
 | A-4 | `value` 允许空串 | `parseFourLibUpsertBody` 只校验 `typeof value === 'string'`（L314-317），空串放行 | 契约不擅自写"`value` 非空"；如需非空校验需改实现 |
 | A-5 | node 薄壳的超限响应与控制器不一致 | 控制器超限回 `400 INVALID_ARGUMENT` + `details.field='body'` + 文案「body 超过上限 N 字节」；`createFourLibNodeHandler` 读 body 超限时直接回 `{error:{code:'INVALID_ARGUMENT', message:'body 读取失败或超限'}}`，**无 `details`**、文案不同（L682-687） | 两者状态码与 code 一致、仅 `details` 与文案有差；契约按控制器口径写，薄壳差异记于此 |
 | A-6 | 路由 / 方法不匹配统一 404 | 无 405；`POST` 打单条路径、`PUT` / `DELETE` 打集合路径均回 `404 NOT_FOUND`（`message='路由或方法不支持'`） | 契约 v1 不定义 405，与 I21 / 成员端点同口径 |
