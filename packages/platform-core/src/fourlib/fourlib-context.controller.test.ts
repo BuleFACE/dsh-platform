@@ -241,7 +241,9 @@ describe('FourLibContextController · 审计（判据 5）', () => {
     expect(event.action).toBe(FOURLIB_CONTEXT_AUDIT_ACTION);
     expect(event.orgId).toBe('org-a');
     // payload 键集固定；绝不含 value 正文
-    expect(Object.keys(event.payload ?? {}).sort()).toEqual(['counts', 'total', 'truncated']);
+    expect(Object.keys(event.payload ?? {}).sort()).toEqual(['counts', 'scope', 'scope_absent', 'total', 'truncated']);
+    // 桩 auth 未给 scope ⇒ 分级放行走"无 scope 放行"分支，审计标 scope_absent=true
+    expect((event.payload as { scope_absent?: boolean }).scope_absent).toBe(true);
     expect(JSON.stringify(event.payload)).not.toContain('机密正文');
     const counts = (event.payload as { counts: Record<string, number> }).counts;
     expect(counts.knowledge).toBe(1);
@@ -366,13 +368,12 @@ describe('GET /v1/fourlib/context · 真平台令牌链路（判据 1）', () =>
     expect(viaHeader?.status).toBe(200);
   });
 
-  it('判定：本端点**不校验 scope**——令牌带非 org:read 的 scope（或空 scope）仍放行', async () => {
+  it('scope 分级放行·第一支：令牌带 org:read ⇒ 200', async () => {
     const pem = keyPem();
     const { runtime, provider } = runtimeWith(pem);
     await provider.upsert({ resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
-    // 故意只带 session:read（不含 org:read）：若端点要求 org:read 会 403，这里断言 200 以锁住"不加 scope 校验"的判定。
     const ts = new TokenService({ privateKeyPem: pem, kid: 'dsh-1', now: () => NOW });
-    const token = ts.issue({ subject: 'svc-1', orgId: 'org-a', actorType: 'service', scope: ['session:read'] }).token;
+    const token = ts.issue({ subject: 'svc-1', orgId: 'org-a', actorType: 'service', scope: ['org:read'] }).token;
     const res = await runtime.handle({
       method: 'GET',
       url: '/v1/fourlib/context',
@@ -380,6 +381,48 @@ describe('GET /v1/fourlib/context · 真平台令牌链路（判据 1）', () =>
     });
     expect(res?.status).toBe(200);
     expect(JSON.parse(res?.body ?? '{}').params).toEqual([{ key: 'p', value: 'v' }]);
+  });
+
+  it('scope 分级放行·第二支·A：令牌有 scope 但不含 org:read ⇒ 403 TOKEN_SCOPE_MISMATCH（details required/have）', async () => {
+    const pem = keyPem();
+    const { runtime } = runtimeWith(pem);
+    const ts = new TokenService({ privateKeyPem: pem, kid: 'dsh-1', now: () => NOW });
+    const token = ts.issue({ subject: 'svc-1', orgId: 'org-a', actorType: 'service', scope: ['session:read'] }).token;
+    const res = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res?.status).toBe(403);
+    expect(JSON.parse(res?.body ?? '{}')).toMatchObject({
+      error: { code: 'TOKEN_SCOPE_MISMATCH', details: { required: 'org:read', have: ['session:read'] } },
+    });
+  });
+
+  it('scope 分级放行·第二支·B：令牌无 scope claim ⇒ 200（放行）且审计 scope_absent=true', async () => {
+    const pem = keyPem();
+    const provider = new MemoryFourLibProvider();
+    const service = new FourLibService(provider);
+    const auditEvents: AuditEventInput[] = [];
+    const runtime = createMountRuntime(envWithKey(pem), {
+      now: () => NOW,
+      createPool: () => fakePool() as never,
+      createFourLibService: () => service,
+      agentOwnership: ownership(),
+      audit: async (input) => {
+        auditEvents.push(input);
+      },
+    });
+    await provider.upsert({ resourceType: 'param', scope: 'platform', key: 'p', value: 'v', orgId: 'org-a' });
+    const token = issue(pem, 'org-a'); // 不传 scope ⇒ 载荷无 scope claim
+    const res = await runtime.handle({
+      method: 'GET',
+      url: '/v1/fourlib/context',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res?.status).toBe(200);
+    const serve = auditEvents.find((e) => e.action === 'fourlib.context.serve');
+    expect(serve?.payload).toMatchObject({ scope_absent: true });
   });
 
   it('令牌验签器未配置（无 ES256 私钥）⇒ 401（fail-closed，不是免鉴权）', async () => {

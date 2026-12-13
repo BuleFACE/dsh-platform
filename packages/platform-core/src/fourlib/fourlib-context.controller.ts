@@ -52,24 +52,30 @@
  *   - 审计：落 1 条 `fourlib.context.serve`（顶层 `orgId` + 各块条数），`payload` **不含 value 正文**；审计失败只 warn、不阻断响应；
  *   - 上限：条数（每块）+ 字节（总量）双闸，超限截断并置 `truncated: true`，不抛错、不无界返回。
  *
- * ## 为什么本端点**不校验 scope**（判定：签发侧不保证带 `org:read`）
+ * ## scope **分级放行**（有则必含 `org:read`，无则放行并审计 `scope_absent`）
  *
- * 与 B36 `GET /v1/orgs/:orgId/fourlib/resource` 的 `org:read` 读口径**刻意不同**，理由在签发侧：
- *   1. **仓内没有 `act=agent` 档令牌的签发调用点**——全部 `tokens.issue({...})` 只有
- *      `identity/auth.controller.ts:301`（`actorType:'user'`）与 `identity/service-auth.controller.ts:252`
- *      （`actorType:'service'`）；`b29-api-v1.md:139` 也写明"agent 令牌仅在 I16 注册 + I47 演示时使用"。
- *   2. **service 档的 `scope` 是可选 claim**：`token.service.ts:15-17,112-116`（不传就不写），
- *      签发侧 `service-auth.controller.ts:14-15,250-259` 只在请求带了 scope 且落在 client 白名单里才写入。
- *   3. **`DSH__FOURLIB_CONTEXT_TOKEN` 在仓内未被任何代码物化**（仅插件 `source.ts:188-189` 读 env），
- *      没有调用点能证明"签发时会带 `org:read`"。
+ * 口径（项目负责人最终裁定）：
+ *   - **令牌带 `scope` claim（非空）** ⇒ 必须含 `org:read`（或 `*`），否则 `403 TOKEN_SCOPE_MISMATCH`
+ *     （`details: { required: 'org:read', have: [...] }`）——声明了能力边界就必须判，不判等于声明无效；
+ *   - **令牌没有 `scope` claim（空）** ⇒ 放行，但审计标 `scope_absent: true` ——
+ *     "没声明" ≠ "没权限"（`/v1/auth/token` 既定口径：请求不带 scope → 载荷不写 scope、响应回 `scope: []`，
+ *     `service-auth.controller.ts:14-15`）；当"权限为空"会直接把 I03b 通路打死（插件 403 → 注入空）。
  *
- * 若强行要求 `org:read`，缺 scope 的令牌会一律 `403` ⇒ 插件取不到数据 ⇒ 四库继续注入空——正是本批反复在治的病。
- * 故**不校验 scope**，用以下**等价防护**兜底：
+ * 判据 0（A）下，签发侧**不能证明** IM 插件令牌会带 `org:read`：
+ *   1. **仓内没有 `act=agent` 档令牌的签发调用点**——`tokens.issue({...})` 只有
+ *      `identity/auth.controller.ts:301`（user）与 `identity/service-auth.controller.ts:252`（service）；
+ *      `b29-api-v1.md:139` 亦写"agent 令牌仅在 I16 注册 + I47 演示时使用"。
+ *   2. service 档 `scope` 是**可选 claim**（`token.service.ts:15-17,112-116`；`service-auth.controller.ts:14-15,250-259`），
+ *      实际值来自部署级 `DSH__IDENTITY__CLIENTSCOPES`（`identity.module.ts:368`），仓内无该配置。
+ *   3. `DSH__FOURLIB_CONTEXT_TOKEN` **仓内未被任何代码物化**（仅插件 `source.ts:188-189` 读 env）。
+ *   ⇒ 判定为**未确定**：分级两支都实现、都有用例；"确定插件令牌签发是否带 `org:read`"记待办（签发侧配置）。
+ *
+ * 等价防护（在 scope 之外叠加）：
  *   - **只读**：只接受 `GET`/`HEAD`，无写入能力（写仍走 B36 `org:write` 面）；
  *   - **组织只从 claims 取**：无默认组织回退（缺 org ⇒ `400 ORG_REQUIRED`），头冲突 ⇒ `403 ORG_MISMATCH`，不能选别的组织；
- *   - **必须是通过验签且未过期的平台 JWT**（`act ∈ user|service|agent`，带 `org` claim；验签器未配置 ⇒ `401`）；
- *   - **每次服务落审计** `fourlib.context.serve`（`orgId` + 各块计数，无 value 正文），可追责；
- *   - 返回内容只是"引擎本就要注入给该组织 agent 的合并视图"，**不扩大可见面**（platform/assistant/project 层按令牌主体解析，跨组织一条不出）。
+ *   - **仅接受 `act ∈ user|service|agent`** 的有效未过期平台 JWT（其它 `act` / 验签器未配置 ⇒ `401`）；
+ *   - **每次服务落审计** `fourlib.context.serve`（`orgId` + 各块计数 + `scope_absent`/`scope`，无 value 正文）；
+ *   - 返回不扩大可见面（platform/assistant/project 层按令牌主体解析，跨组织一条不出）。
  *
  * 本文件是**框架无关**的 `handleHttp(纯入参 → 纯出参)`（与 `fourlib.controller.ts` 同款）：DI / HTTP 挂载在 `mount/**`。
  */
@@ -133,6 +139,11 @@ export interface FourLibContextClaims {
   userId?: string;
   /** 已解析出的 assistant 层主体（保留位；当前 A 不通路，恒缺省）。 */
   assistantId?: string;
+  /**
+   * 令牌的 `scope` claim。**空数组 / 缺省 = 载荷里没有 scope**（`TokenService.verify` 的 `readClaimList` 口径）。
+   * 分级放行用它判定："有 scope 必须含 org:read；无 scope 放行并审计 scope_absent"。
+   */
+  scope?: readonly string[];
 }
 
 export type FourLibContextAuthOutcome =
@@ -378,6 +389,17 @@ export class FourLibContextController {
     }
     // `X-Dsh-User-Id` 在 A 下**不消费**（user 层不注入）；故意不读，避免给出"user 层已生效"的假象。
 
+    // ②' scope **分级放行**：有 scope claim ⇒ 必须含 org:read（或 *）；无 scope claim ⇒ 放行并审计 scope_absent。
+    const tokenScope = [...(auth.claims.scope ?? [])];
+    const scopeAbsent = tokenScope.length === 0;
+    if (!scopeAbsent && !tokenScope.includes('org:read') && !tokenScope.includes('*')) {
+      this.notify(new Error('fourlib-context 鉴权失败：TOKEN_SCOPE_MISMATCH'), { phase: 'auth', orgId });
+      return errorResponse(403, 'TOKEN_SCOPE_MISMATCH', '令牌 scope 不含 org:read', {
+        required: 'org:read',
+        have: tokenScope,
+      });
+    }
+
     // ③ 取数（全部带 orgId 谓词；任一失败 ⇒ 503，不返回半包脏视图）
     const ctx = scopeContextOf({ ...auth.claims, orgId });
     const startedAt = Date.now();
@@ -407,7 +429,7 @@ export class FourLibContextController {
     const view = assembleView({ memory, knowledge, rules, params, conflicts, limits: this.limits });
 
     // ⑤ 审计（旁路：失败只 warn，不改响应）
-    await this.recordServe(auth.claims, orgId, view, Date.now() - startedAt);
+    await this.recordServe(auth.claims, orgId, view, Date.now() - startedAt, { scopeAbsent, scope: tokenScope });
 
     const response = jsonResponse(200, view.body);
     // HEAD 不回 body（与 HTTP 语义一致；状态与头部照常）。
@@ -419,6 +441,7 @@ export class FourLibContextController {
     orgId: string,
     view: AssembledView,
     latencyMs: number,
+    scopeInfo: { scopeAbsent: boolean; scope: string[] },
   ): Promise<void> {
     const audit = this.options.audit;
     if (audit === undefined) return;
@@ -429,11 +452,13 @@ export class FourLibContextController {
       orgId,
       status: 'success',
       latencyMs,
-      // payload 只放计数 + 截断标记，**不含任何 value 正文**（B36 口径）。
+      // payload 只放计数 + 截断 + scope 判定，**不含任何 value 正文**（B36 口径）。
       payload: {
         counts: { ...view.counts },
         total: view.total,
         truncated: view.truncated,
+        scope_absent: scopeInfo.scopeAbsent,
+        scope: [...scopeInfo.scope],
       },
     };
     try {

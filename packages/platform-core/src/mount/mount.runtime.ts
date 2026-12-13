@@ -510,9 +510,8 @@ export function createMountRuntime(
         }
         const outcome = await authorizePlatformRequest({
           authorization: `Bearer ${token}`,
-          // 本端点**不校验 scope**（`requiredScope: null`）：签发侧不保证带 `org:read`
-          //（仓内无 agent 档签发、service 档 scope 为可选 claim、四库上下文令牌未被物化），
-          // 加 org:read 会把插件打死 → 四库继续注入空。等价防护见控制器文件头。仍走验签 + epoch。
+          // scope 判在控制器层做**分级放行**（有 scope 必含 org:read、无 scope 放行并审计 scope_absent），
+          // 挂载侧不预判（requiredScope:null），仍走验签 + epoch。依据见控制器文件头。
           requiredScope: null,
           verifier: { verify: (t: string) => verifier.verify(t) },
           ...(epochs === undefined ? {} : { epochs: { epochOf: (id: string) => epochs.epochOf(id) } }),
@@ -527,6 +526,8 @@ export function createMountRuntime(
             orgId: claims.orgId,
             actorType: claims.actorType,
             subject: claims.subject,
+            // scope 交给控制器做**分级放行**（有则必含 org:read，无则放行并审计 scope_absent）。
+            scope: [...claims.scope],
             // A 下只有 `act=user` 能直译出 user 层；service / agent 档不下放 user（降级口径，见文件头）。
             ...(claims.actorType === 'user' ? { userId: claims.subject } : {}),
           },
