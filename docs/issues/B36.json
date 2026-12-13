@@ -1,0 +1,482 @@
+{
+  "batch": "B36",
+  "theme": "平台本体：四库写入入口 + 归属接线 + 真库验证",
+  "generated_at": "2026-12-13",
+  "base_branch": "main",
+  "pr_target": "batch/36",
+  "merge_to_main": "整批一次 merge commit，不 squash",
+  "total_issues": 12,
+  "total_estimate_days": 7.5,
+  "g1_review_fixes": [
+    "P0-1 I03 原写“同事务”不成立：identity 用 createSessionPgPool（库 dsh），四库用 createFourLibPgPool（库 dsh_fourlib），跨库无本地事务 → 改补偿式（登记失败置 retired）+ 对账兜底",
+    "P0-2 I04 原写“迁移 005 回填”不可行：回填需读 dsh.agents 写 dsh_fourlib，跨库 SQL 无 JOIN → 改为一次性幂等脚本 scripts/b36/backfill-assistant-ownership.mjs",
+    "P0-3 I09 白名单原写 docs/errors/codes.md（该文件不存在）→ 改 docs/contracts/b36-api-v1.md（沿用按批出契约惯例）",
+    "P1-1 I04 verify_cmd 原指 fourlib.org-id.test.ts（只测 003/org_id 防漂移，不覆盖回填）→ 改为脚本 --dry-run 输出",
+    "P1-2 I01 判据原含“id 不变”，但 pg-provider.ts:94-97 RETURNING 只有 created_at/updated_at，API 不暴露 id → 删除该项",
+    "P1-3 I06 漏依赖 I04、I10 漏依赖 I04（回填要在真机执行）→ 已补边",
+    "一致性 人日合计原写 7.5，逐条相加实为 7.0 → 已更正",
+    "一致性 新 I08/I09/I10 与立项草案旧 I08/I09/I10 撞名 → 草案作废、旧编号不复用"
+  ],
+  "scope_decision": "用户 2026-12-13 选 B：B36 只做平台自身能闭环的部分；MCP 连接管理 + 凭据链 + 记忆工具整体移交 B37（见 docs/issues/B37-候选.md）",
+  "gates": {
+    "G0": "approved（2026-12-12 Q1/Q2/Q3 全按推荐；2026-12-13 选 B 缩范围）",
+    "G1": "this_file",
+    "G2": "pending",
+    "G3": "pending",
+    "G4": "pending",
+    "G5": "pending（本批含，I10）",
+    "G6": "pending"
+  },
+  "user_rulings": {
+    "write_entry_form": "C：读走注入，知识/规则/参数写走平台 HTTP API，记忆走 agent 侧最小 MCP 工具（后者移交 B37）",
+    "Q1_memory_backend": "A：B37 处理，返回 503 MEMORY_BACKEND_UNAVAILABLE",
+    "Q2_scope_word": "A：复用 org:read / org:write，不新增第 9 个词",
+    "Q3_real_machine": "A：本批含 G5 真机复核（I10）",
+    "batch_split": "B：B36=平台自身闭环；B37=MCP 连接管理（任意数量/连接名/bearer）+ 凭据链 + 记忆工具"
+  },
+  "estimate_method": "人日按实测重估（B35 的 0.5/条 对含评审与 CI 往返的周期低估约 2 倍）。单条上限本批临时放宽到 1.0，超过即拆；若要求严格 ≤0.5，需把 I01/I03/I06/I10 各拆两条，总数 14。",
+  "out_of_scope": [
+    "MCP 连接管理与凭据链（B37）",
+    "记忆工具与记忆后端（B37）",
+    "外部四库真实端点接入（B37）",
+    "钩子插件（prestep orchestrator + self iteration）",
+    "portal arm64 / 启动竞态",
+    "契约尾巴 C14 / 兼容窗口 / MAX_DELIVER / TRIMMED",
+    "四库语义层改造（资源类型、优先级、冲突策略已冻结）",
+    "deploy/releases/latest.yaml"
+  ],
+  "baseline_facts": [
+    "fourlib.types.ts:10 SCOPES = ['platform','assistant','user','project']",
+    "fourlib.service.ts:40-45 upsertFor(ctx,input) 先 assertWriteOwnership 再 provider.upsert",
+    "fourlib/provider.ts:47-56 FourLibProvider = upsert/list/get/delete",
+    "migrations/001_fourlib_resources.up.sql:7-26 列 = id,resource_type,scope,scope_id,key,value,label,payload,created_at,updated_at（无 version 列）",
+    "migrations 实际文件名 001_fourlib_resources / 002_fourlib_ownership / 003_fourlib_org_id / 004_fourlib_org_unique",
+    "app.module.ts:45 已 import GatewayModule → FOURLIB_GATEWAY 在启动图内",
+    "session.service.ts:69 @Optional() FOURLIB_GATEWAY gateway?",
+    "gateway.ts:26-29 knowledge/rule/param 回落本地 FourLib*（PG）；memory 走 MnemonMemoryPort",
+    "identity/agents.controller.ts:434 createAgent（register* 接线点，文件 736 行）",
+    "mount/route-table.ts:81-90 members 分支在 underPrefix(ORG_CONFIG_PATH_PREFIX) 之前（I02 照抄此范式）",
+    "deploy/platform-core/01-config.yaml:43 DSH__FOURLIB__PG__ENABLED=true；:92 DSH__ORG__ORGID=org-a",
+    "90 机 PG：dsh-agent-platform/postgres:5432，库 dsh / dsh_fourlib / dsh_audit"
+  ],
+  "issues": [
+    {
+      "id": "B36-I01",
+      "title": "四库写 API 控制器（upsert / list / get）",
+      "wave": 0,
+      "depends_on": [],
+      "locate": "四库只有内部 service（fourlib.service.ts:40-45），无对外写入口；读来自 gateway.ts:27-29 注入",
+      "goal": "提供 /v1/orgs/:orgId/fourlib/resource 的 POST(upsert) / GET(list) / GET 单条；控制器只解析校验委派，不碰 provider",
+      "files": [
+        "packages/platform-core/src/fourlib/fourlib.controller.ts",
+        "packages/platform-core/src/fourlib/fourlib.controller.test.ts"
+      ],
+      "forbidden": [
+        "fourlib/fourlib.service.ts",
+        "fourlib/fourlib.types.ts",
+        "fourlib/provider.ts",
+        "fourlib/migrations/**",
+        "mount/**"
+      ],
+      "criteria": [
+        "POST 合法体 → 201，响应含 {orgId,resourceType,scope,scopeId,key}，不回明文 value",
+        "scope='platform' 带 scopeId，或非 platform 缺 scopeId → 400 FOURLIB_SCOPE_INVALID（与 001 CHECK 同口径）",
+        "同身份二次写入 → 行数不变、updatedAt 变大（pg-provider.ts:84 已 SET updated_at=now()；API 不暴露 id，故不断言 id）",
+        "GET list 必须带 resourceType+scope；非 platform 必须带 scopeId，否则 400",
+        "导出 matchFourLibPath(path) 供 I02 复用，整段判定（/v1/orgs/a/fourlibX 不命中）"
+      ],
+      "verify_cmd": "cd packages/platform-core && npx vitest run src/fourlib/fourlib.controller.test.ts",
+      "evidence_tier": "B",
+      "on_fail": "签名与 service 不匹配 → 改测试桩不改 service；确需改 service 则退回拆条",
+      "rollback": "删除两个新建文件",
+      "estimate": "1.0"
+    },
+    {
+      "id": "B36-I02",
+      "title": "mount 装配 fourlib 路由",
+      "wave": 1,
+      "depends_on": [
+        "B36-I01"
+      ],
+      "locate": "mount/route-table.ts:19-27 实为 8 条路径（B35 已加 members），仍无 fourlib 分支，handle() 无第 8 分支",
+      "goal": "四库面挂到 /v1/orgs/:orgId/fourlib/*；休眠态 403 且不建服务",
+      "files": [
+        "packages/platform-core/src/mount/route-table.ts",
+        "packages/platform-core/src/mount/mount.runtime.ts",
+        "packages/platform-core/src/mount/mount.module.ts",
+        "packages/platform-core/src/mount/mount.test.ts"
+      ],
+      "forbidden": [
+        "org/org.module.ts",
+        "app.module.ts",
+        "fourlib/fourlib.controller.ts"
+      ],
+      "criteria": [
+        "matchMountRoute('POST','/v1/orgs/org-a/fourlib/resource')?.route === 'fourlib'",
+        "fourlib 与 members 分支都排在 underPrefix(ORG_CONFIG_PATH_PREFIX) 之前；/v1/orgs/a/fourlibX 仍归 orgs",
+        "requiredScope 取 org:read（写由控制器判 org:write）",
+        "休眠态 handle() 403 且四库 service 槽位 undefined；激活态缺 service → 装配期抛错（fail-closed）"
+      ],
+      "verify_cmd": "cd packages/platform-core && npx vitest run src/mount/mount.test.ts",
+      "evidence_tier": "B",
+      "on_fail": "route 顺序错 → 退回，不接受在测试里调顺序绕过",
+      "rollback": "回退 4 文件",
+      "estimate": "0.5"
+    },
+    {
+      "id": "B36-I03",
+      "title": "register* 接线：agent 创建后补偿式登记归属（非事务）",
+      "wave": 0,
+      "depends_on": [],
+      "locate": "identity/agents.controller.ts:434 createAgent 后无归属登记；registerAssistant 全仓零调用（B35-DEFER-28）",
+      "goal": "创建 agent 后登记 fourlib_assistant_ownership；因跨库无事务，采用补偿式一致性：登记失败即把 agent 置 retired 并落审计，同时提供对账兜底",
+      "files": [
+        "packages/platform-core/src/identity/agents.controller.ts",
+        "packages/platform-core/src/fourlib/ownership.ts"
+      ],
+      "forbidden": [
+        "fourlib/migrations/**",
+        "fourlib/fourlib.controller.ts",
+        "mount/**",
+        "scripts/**（回填脚本在 I04）"
+      ],
+      "criteria": [
+        "POST /v1/agents 成功 → 归属表恰新增 1 行，(org_id,assistant_id,owner_user_id) 正确",
+        "登记失败（注入 ownership 抛错）→ 该 agent 被 setAgentStatus(agentId,'retired')（identity.repository.ts:339 已有），且落审计 status=failure 带 code",
+        "补偿失败（retired 也失败）→ 返回 503 并落审计，错误码含 AGENT_ORPHANED，不得静默 201",
+        "对账兜底：已存在但未登记的 agent 在首次写 assistant 作用域时被自动补登记（或明确拒绝并给出可操作错误码）",
+        "scope='assistant' 的 upsert 在登记后成功（此前 403 FOURLIB_NOT_OWNED）"
+      ],
+      "verify_cmd": "cd packages/platform-core && npx vitest run src/identity/agents.controller.test.ts src/fourlib/ownership.test.ts",
+      "evidence_tier": "B",
+      "on_fail": "改动超 1.0 人日 → 停在接线，把事务化改造拆 I03b 另派",
+      "rollback": "回退两文件",
+      "estimate": "1.0"
+    },
+    {
+      "id": "B36-I04",
+      "title": "存量 assistant 归属回填脚本（幂等 + dry-run）",
+      "wave": 0,
+      "depends_on": [],
+      "locate": "fourlib_assistant_ownership 表已存在（002），存量 agent 从未登记 → strict 模式下全部写不进。注意：agents 在库 dsh、归属在库 dsh_fourlib，跨库无法用 SQL 迁移回填",
+      "goal": "一次性幂等回填脚本：读 dsh.agents → 批量 upsert 归属，支持 --dry-run，可重复执行",
+      "files": [
+        "scripts/b36/backfill-assistant-ownership.mjs"
+      ],
+      "forbidden": [
+        "fourlib/migrations/**（跨库回填不做成迁移）",
+        "identity/**",
+        "mount/**"
+      ],
+      "criteria": [
+        "--dry-run 只输出统计（待补 N 行、已存在 M 行），不写库",
+        "实跑两次行数不变（幂等）；只补缺失行，不覆盖已有记录（ON CONFLICT DO NOTHING）",
+        "回填范围限定本 org_id，不跨租户；org 边界从 DSH__ORG__ORGID 读，不猜",
+        "同 assistant_id 已存在但 org_id 不同 → 跳过并计入冲突统计，不覆盖"
+      ],
+      "verify_cmd": "node scripts/b36/backfill-assistant-ownership.mjs --dry-run  # 输出计数；再实跑一次，第二次输出新增 0",
+      "evidence_tier": "B",
+      "on_fail": "存量数据存在跨租户歧义 → 停止并报批，不猜归属",
+      "rollback": "脚本提供 --revert（按 created_at 批次删除本脚本插入的行）",
+      "estimate": "0.5"
+    },
+    {
+      "id": "B36-I05",
+      "title": "CI 增加 PG service + integration job 骨架",
+      "wave": 0,
+      "depends_on": [],
+      "locate": "ci.yml 无 postgres service；DSH_E2E_PG_URL 用例全 skip（B35 §4.5：验证基础设施是瓶颈）",
+      "goal": "CI 能起真 PG 并跑通迁移 smoke；不动 build.yml",
+      "files": [
+        ".github/workflows/ci.yml",
+        "packages/platform-core/vitest.integration.config.ts"
+      ],
+      "forbidden": [
+        ".github/workflows/build.yml",
+        "deploy/**"
+      ],
+      "criteria": [
+        "新增 integration job：services.postgres 起 postgres:16 + pg_isready health",
+        "job 内跑 001~005 迁移后 to_regclass('fourlib_resources') 非空",
+        "integration job 在 PR 阶段不构建任何镜像",
+        "原 lint/typecheck/test 三 job 仍绿",
+        "integration job 必须置 DSH__FOURLIB__PG__ENABLED=true（migrate 走 createConfig，默认 false 会整段跳过迁移；I05 实做时发现并补上）"
+      ],
+      "verify_cmd": "本地等价：cd packages/platform-core && DSH_E2E_PG_URL=postgres://... npx vitest run --config vitest.integration.config.ts；CI 侧看 integration job 日志",
+      "evidence_tier": "B",
+      "on_fail": "PG 起不来 → 先确认镜像可拉与端口映射，必要时固定 minor 版本",
+      "rollback": "回退两文件",
+      "estimate": "0.5"
+    },
+    {
+      "id": "B36-I06",
+      "title": "真库用例：四库三表 org_id 隔离 + 唯一键 + 迁移幂等",
+      "wave": 1,
+      "depends_on": [
+        "B36-I05",
+        "B36-I04"
+      ],
+      "locate": "B35-I08/I10 的隔离证据只有 SQL 文本断言，从未在真库执行（B35 §2.1）",
+      "goal": "隔离与约束从静态断言升级为真库执行",
+      "files": [
+        "packages/platform-core/src/fourlib/fourlib.realpg.test.ts"
+      ],
+      "forbidden": [
+        "fourlib/migrations/**",
+        "fourlib/pg-provider.ts"
+      ],
+      "criteria": [
+        "org-a 写 1 条 → org-b 同 key 查询返回 0 条",
+        "scope='platform' 且 scope_id 非 NULL → 被 CHECK 拒绝（捕获 constraint 名）",
+        "同 (org_id,resource_type,scope,COALESCE(scope_id,''),key) 二次插入被 004 表达式索引拦住",
+        "001~004 up→down→up 两轮幂等，to_regclass 全程有效",
+        "无 DSH_E2E_PG_URL 时整文件 skip（本地不红）"
+      ],
+      "verify_cmd": "cd packages/platform-core && DSH_E2E_PG_URL=postgres://... npx vitest run --config vitest.integration.config.ts src/fourlib/fourlib.realpg.test.ts",
+      "evidence_tier": "A（CI 真库；90 机复核再升）",
+      "on_fail": "某条约束真库不成立 → 说明 003/004 有洞，停下报批，不在本 issue 改迁移",
+      "rollback": "删除测试文件",
+      "estimate": "1.0"
+    },
+    {
+      "id": "B36-I07",
+      "title": "四库写 API 的权限判定与审计",
+      "wave": 1,
+      "depends_on": [
+        "B36-I02"
+      ],
+      "locate": "I01 只保证能写，未定谁能写、写了留什么；B35 已确立顶层 org_id 审计口径",
+      "goal": "读写按 org:read/org:write 判定；写入落审计 1 条（顶层 orgId）；被拒带明确 code",
+      "files": [
+        "packages/platform-core/src/fourlib/fourlib.controller.ts",
+        "packages/platform-core/src/fourlib/fourlib.controller.test.ts",
+        "packages/platform-core/src/mount/mount.runtime.ts",
+        "packages/platform-core/src/mount/mount.test.ts",
+        "packages/platform-core/src/fourlib/fourlib.params.e2e.test.ts"
+      ],
+      "forbidden": [
+        "fourlib/fourlib.service.ts",
+        "audit/audit.service.ts",
+        "mount/route-table.ts",
+        "fourlib/ownership.ts",
+        "any *.sql / schema.ts",
+        "docs/**"
+      ],
+      "criteria": [
+        "无 org:write 的令牌 POST → 403 TOKEN_SCOPE_MISMATCH（与 members 同码）",
+        "有 org:read 无 org:write 的令牌 GET → 200",
+        "成功写入落审计 1 条：action='fourlib.upsert'、顶层 orgId 存在、payload 不含明文 value",
+        "被拒写入也落审计（status='failure'）",
+        "platform 层写入（scope='platform'）必须要求 org:write —— 现 assertWriteOwnership（ownership.ts:231-292）无 platform 分支，任意已认证主体可写公共层（I09 实读 I01 发现，非 I07 引入）",
+        "错误码必须落 response body.code：现 handleServiceError（fourlib.controller.ts:636-638）把四库归属错误统一成 403 FORBIDDEN，FOURLIB_NOT_OWNED / FOURLIB_OWNERSHIP_UNREGISTERED 只在 Error.code，客户端在 body 取不到"
+      ],
+      "verify_cmd": "cd packages/platform-core && npx vitest run src/fourlib/fourlib.controller.test.ts",
+      "evidence_tier": "B",
+      "on_fail": "权限词不够用 → 停下报批（Q2 已定复用 org:*）",
+      "rollback": "回退该文件至 I01 合入版",
+      "estimate": "0.5"
+    },
+    {
+      "id": "B36-I08",
+      "title": "参数模板渲染端到端（{{param:key}}）",
+      "wave": 1,
+      "depends_on": [
+        "B36-I02"
+      ],
+      "locate": "fourlib/params.ts 的解析与渲染只有单测，无写进去→渲染出来的端到端证据",
+      "goal": "API 写入 param → resolve 解析 → 模板渲染，三种缺失策略各验一例",
+      "files": [
+        "packages/platform-core/src/fourlib/params.ts",
+        "packages/platform-core/src/fourlib/fourlib.params.e2e.test.ts",
+        "packages/platform-core/src/fourlib/render.ts"
+      ],
+      "forbidden": [
+        "fourlib/fourlib.controller.ts",
+        "mount/**",
+        "render.ts 以外的渲染相关文件（渲染只允许在 render.ts 内改动，且改它须在回执单列）"
+      ],
+      "criteria": [
+        "写 scope='platform' {k:'v'} → resolve 得 'v'",
+        "user 层同 key 覆盖 platform 层（优先级 user>assistant>project>platform）",
+        "同 key 两层不同值 → 产出 conflict 且各层条目全部保留",
+        "{{param:k}} 渲染为 'v'；缺失时 keep/empty/throw 三策略各 1 例，throw 带 code"
+      ],
+      "verify_cmd": "cd packages/platform-core && npx vitest run src/fourlib/fourlib.params.e2e.test.ts",
+      "evidence_tier": "B",
+      "on_fail": "实现与三策略不符 → 只补测试暴露差异，改实现需报批（语义层已冻结）",
+      "rollback": "回退 params.ts + 删测试",
+      "estimate": "0.5"
+    },
+    {
+      "id": "B36-I09",
+      "title": "契约与错误码登记（四库写 API 对外化）",
+      "wave": 1,
+      "depends_on": [
+        "B36-I01"
+      ],
+      "locate": "四库写 API 是新增对外端点；docs/fourlib-endpoint-contract.md 只定义外部四库入向端点，未定义平台自己的写 API；错误码登记惯例是 docs/contracts/b<NN>-api-v1.md（b29/b30 已有），无 docs/errors 目录",
+      "goal": "按既有惯例新建 docs/contracts/b36-api-v1.md，登记新端点、参数、错误码；核查 clients 是否受影响",
+      "files": [
+        "docs/contracts/b36-api-v1.md"
+      ],
+      "forbidden": [
+        "docs/fourlib-endpoint-contract.md（v1 已冻结，只允许顶部加注）",
+        "docs/contracts/b29-api-v1.md",
+        "docs/contracts/b30-api-v1.md",
+        "packages/**"
+      ],
+      "criteria": [
+        "b36-api-v1.md 含三端点请求/响应示例、状态码表、错误码表",
+        "错误码 FOURLIB_SCOPE_INVALID / FOURLIB_NOT_OWNED / AGENT_ORPHANED 在 b36 契约可查且有触发条件",
+        "docs/fourlib-endpoint-contract.md 顶部加一行注记指向 b36 契约（不改 v1 语义）",
+        "clients 影响结论明确（有/无调用面，写清 grep 范围与命令）"
+      ],
+      "verify_cmd": "grep -nE 'FOURLIB_SCOPE_INVALID|FOURLIB_NOT_OWNED|AGENT_ORPHANED' docs/contracts/b36-api-v1.md",
+      "evidence_tier": "C",
+      "on_fail": "若 clients 已有四库调用面 → 另开 issue，不在本条夹带",
+      "rollback": "回退两份文档",
+      "estimate": "0.5"
+    },
+    {
+      "id": "B36-I10",
+      "title": "G5 真机复核（90 机）：写入 → 注入 → 审计 → 回填",
+      "wave": 2,
+      "depends_on": [
+        "B36-I02",
+        "B36-I06",
+        "B36-I07",
+        "B36-I04",
+        "B36-I11"
+      ],
+      "locate": "CI 真库成立不等于 90 机成立；回填迁移必须在真库执行一次",
+      "goal": "在 90 机 dsh-agent-platform 跑通完整链，留 A 级证据",
+      "files": [
+        "docs/reviews/B36-I10-回执.md"
+      ],
+      "forbidden": [
+        "deploy/releases/latest.yaml",
+        "任何业务代码"
+      ],
+      "criteria": [
+        "90 机 POST 四库写 API 返回 201，dsh_fourlib 查到该行（psql 原始输出）",
+        "下一轮会话 system message 含该条资源（注入生效，非空视图）",
+        "审计表查到 action='fourlib.upsert' 且顶层 org_id 正确",
+        "I04 脚本在真库执行回填（--dry-run 先跑，再实跑）：执行前后行数对比 + down→up 可回滚",
+        "每条附命令、时间、机器、镜像 sha；未执行写未执行"
+      ],
+      "verify_cmd": "kubectl -n dsh-agent-platform exec postgres-<pod> -- psql -U $POSTGRES_USER -d dsh_fourlib -c \"select ...\"",
+      "evidence_tier": "A",
+      "on_fail": "镜像未含本批代码 → 批次头先 dispatch 测试镜像，不在真机手工改代码",
+      "rollback": "回填 down + 删除测试写入行",
+      "estimate": "1.0"
+    },
+    {
+      "id": "B36-I11",
+      "title": "装配接线：identity.module 注入 ownership/audit + mount 透传",
+      "wave": 1,
+      "depends_on": [
+        "B36-I03",
+        "B36-I02"
+      ],
+      "locate": "I03（PR #416）把 ownership/audit 做成 agents.controller 的可选依赖，但 identity.module.ts / mount.runtime.ts 不在其白名单 → 生产启动图无人注入 → 补偿式路径永不执行（B35 教训：合入≠可达）",
+      "goal": "在真实启动图里注入 PgOwnershipRegistry 与 AuditService，使 create agent 后归属真的落库；并让补偿路径在生产代码上可达",
+      "files": [
+        "packages/platform-core/src/identity/identity.module.ts",
+        "packages/platform-core/src/mount/mount.runtime.ts",
+        "packages/platform-core/src/mount/mount.module.ts",
+        "packages/platform-core/src/mount/mount.test.ts"
+      ],
+      "forbidden": [
+        "fourlib/**",
+        "identity/agents.controller.ts（I03 地盘）",
+        "app.module.ts",
+        "org/org.module.ts",
+        "deploy/**",
+        ".github/workflows/*"
+      ],
+      "criteria": [
+        "启动图内 create agent 后 fourlib_assistant_ownership 恰 1 行（mount.test 以真注册表+假池断言，或集成用例）",
+        "注入缺失时 fail-closed：装配期抛错或接口返回 503 且带 code，不得静默 201",
+        "mount.test.ts 断言 identity 侧 ownership 端口被传入且非 undefined",
+        "补偿可达性：注入会抛错的 ownership 桩 → agent 被置 retired（证明生产路径能走到补偿）"
+      ],
+      "verify_cmd": "cd packages/platform-core && npx vitest run src/mount/mount.test.ts",
+      "evidence_tier": "B",
+      "on_fail": "若 identity.module 与 mount.module 产生循环依赖 → 用 forwardRef，并在回执说明原因；不得改为在控制器内 new 实例",
+      "rollback": "回退 4 文件",
+      "estimate": "0.5"
+    }
+  ],
+  "waves": {
+    "0": [
+      "B36-I01",
+      "B36-I03",
+      "B36-I04",
+      "B36-I05"
+    ],
+    "1": [
+      "B36-I02",
+      "B36-I06",
+      "B36-I07",
+      "B36-I08",
+      "B36-I09",
+      "B36-I11"
+    ],
+    "2": [
+      "B36-I10"
+    ]
+  },
+  "wave_gates": {
+    "W0": "4 条合并 + CI integration job 起库成功",
+    "W1": "5 条合并 + fourlib.realpg 真库用例通过",
+    "W2": "I10 真机 A 级证据齐（写→注入→审计→回填）"
+  },
+  "ownership_note": "I01 与 I07 共 fourlib.controller.ts → 串行；I02 与 I11 共 mount.runtime/mount.module/mount.test → 串行（I11 depends_on I02，I02 先合）；I03 与 I11 共 identity 装配面但文件不交（I03 改 controller/ownership.ts，I11 改 identity.module.ts）",
+  "dag_acyclic": true,
+  "moved_to_b37": [
+    "MCP 通用连接管理（任意数量 / 连接名 / bearer 鉴权 / 工具调用透传）",
+    "MCP 主令牌签发 + 派生令牌 + C5 多凭据 + patch tokenRef（原 B36 I09/I10）",
+    "记忆最小工具与记忆后端（原 B36 I08）",
+    "外部四库真实端点接入"
+  ],
+  "g1_revision_v1_1": {
+    "date": "2026-12-13",
+    "reason": "按批负责人实读复核结果修订字面，不改判据语义",
+    "changes": [
+      "I03 标题去掉「同事务」，改「补偿式」",
+      "I03 locate 行数 736→711（实读）",
+      "I02 locate 路径数 7→8（B35 已加 members）",
+      "I05/I06/I10 判据中 001~005 / 005 回填 → 001~004 + I04 脚本（回填不是迁移）",
+      "I08 白名单增 fourlib/render.ts（{{param:key}} 渲染实现在此），并限定改动须单列"
+    ]
+  },
+  "g1_revision_v1_2": {
+    "date": "2026-12-13",
+    "reason": "I03 交付暴露装配缺口（可选依赖无人注入）+ I05 实做发现迁移开关前置",
+    "changes": [
+      "新增 B36-I11 装配接线（W1，依赖 I02+I03），I10 依赖补 I11",
+      "I05 判据增：integration job 必须置 DSH__FOURLIB__PG__ENABLED=true",
+      "总数 10→11 条，人日 7.0→7.5"
+    ]
+  },
+  "g1_revision_v1_3": {
+    "date": "2026-12-13",
+    "reason": "I09 实读 I01 实现，发现两处权限/错误码缺口；按纪律不夹带，归入尚未派发的 I07",
+    "changes": [
+      "I07 判据增 2 条：platform 层写入需 org:write；错误码必须落 body.code"
+    ]
+  },
+  "ledger_gaps": [
+    "B36-I12（迁移 down 幂等）已于 PR #425 / b825d897 合入 batch/36，但母版未立条目（本轮补记 I07 时才发现）。以 docs/issues/B36.md 结果表为准，规格不追溯补写（避免事后编造 locate/判据）。",
+    "B36-I12 未计入 waves；实际按 W1 处理（依赖 I01 的迁移文件树）。"
+  ],
+  "g1_revision_v1_4": {
+    "date": "2026-12-13",
+    "reason": "I07 交付时发现母版白名单与既有授权不一致（母版只列 controller 1 个文件，实际授权 5 个），补记授权扩张，避免把合规交付读成夹带",
+    "changes": [
+      "I07 files 1 → 5：补 mount/mount.runtime.ts（不透传 scopes 则 fail-closed 会把生产四库面全 403，判权无意义）、mount/mount.test.ts（:604 把缺陷写成契约，不改必红）、fourlib/fourlib.controller.test.ts（与被改实现同文件族）、fourlib/fourlib.params.e2e.test.ts（仅补 fixture scopes，断言零改动，另行批准的唯一例外）",
+      "I07 forbidden 显式补齐：mount/route-table.ts、fourlib/ownership.ts、*.sql / schema.ts、docs/**",
+      "total_issues 11 → 12（计入 I12；I12 条目缺失记入 ledger_gaps，不追溯伪造）"
+    ]
+  }
+}
