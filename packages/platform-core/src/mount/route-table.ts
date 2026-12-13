@@ -7,6 +7,7 @@
  */
 
 import { BOOTSTRAP_PATH } from '../bootstrap/bootstrap.controller.js';
+import { FOURLIB_CONTEXT_PATH } from '../fourlib/fourlib-context.controller.js';
 import {
   FOURLIB_RESOURCE_SEGMENT,
   FOURLIB_SEGMENT,
@@ -46,6 +47,8 @@ export const MOUNT_PATHS = [
   MEMBERS_PATH_PREFIX,
   // B36-I02 · 四库面挂在 `/v1/orgs/:orgId/fourlib/resource` 之下，同样单列一条（第 9 条）
   FOURLIB_PATH_PREFIX,
+  // B37-I06 · 四库上下文合并视图（引擎内插件回连）：`GET /v1/fourlib/context`（第 10 条）
+  FOURLIB_CONTEXT_PATH,
   PRESETS_PATH,
   TASKS_PATH,
   AGENTS_PATH,
@@ -58,6 +61,7 @@ export type MountRoute =
   | 'orgs'
   | 'members'
   | 'fourlib'
+  | 'fourlib-context'
   | 'presets'
   | 'tasks'
   | 'agents'
@@ -94,6 +98,9 @@ export function matchMountRoute(method: string, path: string): RouteMatch | null
   if (clean === AUTH_TOKEN_PATH) return { route: 'auth-token', requiredScope: null, selfAuth: true };
   // B32-I09：引导面自己校验部署侧引导令牌，不走平台令牌 scope 预判。
   if (clean === BOOTSTRAP_PATH) return { route: 'bootstrap', requiredScope: null, selfAuth: true };
+  // B37-I06：四库上下文端点由控制器自己做**服务令牌**校验（`Authorization: Bearer` / `X-Dsh-Service-Token`，
+  // 平台令牌 claims → orgId），不走挂载侧的平台令牌 scope 预判（`selfAuth: true`）。精确匹配，避免近似段串台。
+  if (clean === FOURLIB_CONTEXT_PATH) return { route: 'fourlib-context', requiredScope: null, selfAuth: true };
 
   // B35-I14 · 成员面必须先于 `/v1/orgs` 的**前缀**判定，否则会被 `orgs` 抢走（`/v1/orgs/org-a/members`
   // 也 under `/v1/orgs`）。判定直接复用控制器自己导出的 `matchMembersPath`：路径解析只有一份真相，

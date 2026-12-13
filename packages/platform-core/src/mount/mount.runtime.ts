@@ -24,6 +24,19 @@
 import { BOOTSTRAP_PATH, BootstrapController, type BootstrapEndpoint } from '../bootstrap/bootstrap.controller.js';
 import { BootstrapService } from '../bootstrap/bootstrap.service.js';
 import {
+  DEFAULT_FOURLIB_CONTEXT_MAX_BYTES,
+  DEFAULT_FOURLIB_CONTEXT_MAX_ITEMS,
+  FOURLIB_CONTEXT_PATH,
+  FOURLIB_CONTEXT_TOKEN_HEADER,
+  FourLibContextController,
+  type FourLibContextAuthOutcome,
+  type FourLibContextAuthPort,
+  type FourLibContextControllerOptions,
+  type FourLibContextHeaders,
+  type FourLibContextLimits,
+  type FourLibContextServicePort,
+} from '../fourlib/fourlib-context.controller.js';
+import {
   FourLibController,
   type FourLibAuditPort,
   type FourLibAuthPort,
@@ -74,7 +87,7 @@ export interface MountRequest {
 export type MountFaceState = 'ready' | 'dormant';
 
 export interface MountRuntimeStatus {
-  /** 挂载的路径（`MOUNT_PATHS`，B36 起 9 条；启动日志与验收脚本都读这份）。 */
+  /** 挂载的路径（`MOUNT_PATHS`，B37 起 10 条；启动日志与验收脚本都读这份）。 */
   routes: readonly string[];
   org: MountFaceState;
   identity: MountFaceState;
@@ -260,10 +273,47 @@ function readFourLibPoolMax(env: Record<string, string | undefined>): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 5;
 }
 
+/**
+ * 四库上下文端点的上限（B37-I06）：`DSH__FOURLIB__CONTEXT__MAX_ITEMS` / `DSH__FOURLIB__CONTEXT__MAX_BYTES`。
+ * env 直读，precedent 同 `readFourLibPoolMax`（不经 `config.loader.ts`——那不在本条白名单）。缺省/非法回落常量。
+ */
+function readFourLibContextLimits(env: Record<string, string | undefined>): FourLibContextLimits {
+  const items = Number((env.DSH__FOURLIB__CONTEXT__MAX_ITEMS ?? '').trim());
+  const bytes = Number((env.DSH__FOURLIB__CONTEXT__MAX_BYTES ?? '').trim());
+  return {
+    maxItemsPerBlock: Number.isFinite(items) && items > 0 ? Math.floor(items) : DEFAULT_FOURLIB_CONTEXT_MAX_ITEMS,
+    maxBytes: Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : DEFAULT_FOURLIB_CONTEXT_MAX_BYTES,
+  };
+}
+
+function headerValue(headers: FourLibContextHeaders, name: string): string | undefined {
+  const direct = headers[name];
+  if (direct !== undefined) return direct;
+  const lower = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === lower) return value;
+  }
+  return undefined;
+}
+
+/**
+ * 服务令牌提取（B37-I06）：`Authorization: Bearer <token>`（优先）或 `X-Dsh-Service-Token: <token>`。
+ * 两者都是**同一枚平台令牌**（ES256 JWT）。与 butler `/mcp` 的 header 口径一致。
+ */
+function extractFourLibContextToken(headers: FourLibContextHeaders): string | undefined {
+  const auth = headerValue(headers, 'authorization');
+  if (auth !== undefined && auth.trim() !== '') {
+    const match = /^Bearer\s+(.+)$/i.exec(auth.trim());
+    if (match !== null) return (match[1] ?? '').trim();
+  }
+  const direct = headerValue(headers, FOURLIB_CONTEXT_TOKEN_HEADER);
+  return direct !== undefined && direct.trim() !== '' ? direct.trim() : undefined;
+}
+
 /* ───────────────────────────── 装配 ───────────────────────────── */
 
 /**
- * 纯函数装配：给定 env，返回 `MOUNT_PATHS`（B36 起 9 条）的挂载运行时。
+ * 纯函数装配：给定 env，返回 `MOUNT_PATHS`（B37 起 10 条）的挂载运行时。
  *
  * 装配本身**零副作用**（不连库、不连 NATS、不监听端口），第一次 `handle()` 才会打库。
  * 缺件不抛错、只休眠——server 不能因为"演示期没配 ES256 私钥"整个起不来。
@@ -437,6 +487,62 @@ export function createMountRuntime(
     ? 'identity 模块休眠（未配置 ES256 私钥 DSH__IDENTITY__ES256_PRIVATEKEY 或 PG），平台令牌无法验证'
     : 'identity 模块未提供令牌服务';
 
+  /* ── B37-I06：`GET /v1/fourlib/context`（四库上下文合并视图，引擎内插件回连） ── */
+  // 端点自己做**服务令牌**校验（授权头两选一），orgId 从平台令牌 claims 取（判据 0 = A）。
+  // 四库服务缺 `resolveParams`（休眠 / 只注入了写读端口桩）时按休眠处理，绝不留静默半残端点。
+  let fourLibContextEndpoint: IdentityHttpEndpoint;
+  const contextService =
+    fourLibService === undefined
+      ? undefined
+      : (fourLibService as unknown as Partial<FourLibContextServicePort> & FourLibServicePort);
+  if (contextService === undefined || typeof contextService.resolveParams !== 'function') {
+    fourLibContextEndpoint = dormantEndpoint(FOURLIB_CONTEXT_PATH, '未配置四库 PG（DSH__FOURLIB__PG__URL）');
+  } else {
+    const fourLibContextAuth: FourLibContextAuthPort = {
+      async authorize(headers): Promise<FourLibContextAuthOutcome> {
+        const token = extractFourLibContextToken(headers);
+        if (token === undefined) {
+          return { ok: false, status: 401, code: 'UNAUTHORIZED', message: '缺少服务令牌（Authorization: Bearer 或 X-Dsh-Service-Token）' };
+        }
+        // 令牌验签器未配置 ⇒ 401（fail-closed；不是"免鉴权"）。
+        if (verifier === undefined) {
+          return { ok: false, status: 401, code: 'TOKEN_MISCONFIGURED', message: '平台令牌验签未配置（缺 DSH__IDENTITY__ES256_PRIVATEKEY），一律拒绝' };
+        }
+        const outcome = await authorizePlatformRequest({
+          authorization: `Bearer ${token}`,
+          // scope 判在控制器层做**分级放行**（有 scope 必含 org:read、无 scope 放行并审计 scope_absent），
+          // 挂载侧不预判（requiredScope:null），仍走验签 + epoch。依据见控制器文件头。
+          requiredScope: null,
+          verifier: { verify: (t: string) => verifier.verify(t) },
+          ...(epochs === undefined ? {} : { epochs: { epochOf: (id: string) => epochs.epochOf(id) } }),
+        });
+        if (!outcome.ok) {
+          return { ok: false, status: 401, code: 'UNAUTHORIZED', message: outcome.message };
+        }
+        const claims = outcome.claims;
+        return {
+          ok: true,
+          claims: {
+            orgId: claims.orgId,
+            actorType: claims.actorType,
+            subject: claims.subject,
+            // scope 交给控制器做**分级放行**（有则必含 org:read，无则放行并审计 scope_absent）。
+            scope: [...claims.scope],
+            // A 下只有 `act=user` 能直译出 user 层；service / agent 档不下放 user（降级口径，见文件头）。
+            ...(claims.actorType === 'user' ? { userId: claims.subject } : {}),
+          },
+        };
+      },
+    };
+    const options: FourLibContextControllerOptions = {
+      auth: fourLibContextAuth,
+      service: contextService as unknown as FourLibContextServicePort,
+      limits: readFourLibContextLimits(env),
+      ...(fourLibAudit === undefined ? {} : { audit: fourLibAudit }),
+    };
+    fourLibContextEndpoint = new FourLibContextController(options);
+  }
+
   const status = (): MountRuntimeStatus => ({
     routes: [...MOUNT_PATHS],
     org: orgRuntime.dormant ? 'dormant' : 'ready',
@@ -461,14 +567,16 @@ export function createMountRuntime(
       ...(request.body === undefined ? {} : { body: request.body }),
     };
 
-    // ② 发令牌 / 引导的面自己做鉴权（它们校验门户令牌/服务凭据/引导令牌，不是平台令牌）
+    // ② 发令牌 / 引导 / 四库上下文的面自己做鉴权（不是挂载侧的平台令牌 scope 预判）
     if (match.selfAuth) {
       const endpoint =
         match.route === 'auth-exchange'
           ? identityRuntime.authController
           : match.route === 'auth-token'
             ? identityRuntime.serviceAuthController
-            : bootstrapController;
+            : match.route === 'fourlib-context'
+              ? fourLibContextEndpoint
+              : bootstrapController;
       return endpoint.handleHttp(httpRequest);
     }
 
