@@ -121,6 +121,11 @@
 | MCP 面 | 服务令牌 | `Authorization: Bearer <...>` 或 `X-Dsh-Service-Token` | `DSH_MCP_SERVICE_TOKEN` | `401` |
 | 管理签发口（**仅** `/v1/auth/token` 的 `ttlClass:"long"` 分支，v1.2.0） | 服务凭据**＋**管理端共享密钥 | `X-Admin-Token`（与 `clientId`/`clientSecret` 同时给） | `config.audit.adminToken`，timingSafeEqual，空配置 fail-closed | `403 TOKEN_LONG_TTL_FORBIDDEN` |
 
+> **§2.1 第 6 行（管理签发口）两句钉死（v1.2.0）**：
+>
+> 1. **复用，不是新增独立凭据**：`X-Admin-Token` 复用的就是既有管理凭据 `DSH__AUDIT__ADMINTOKEN`（`config.audit.adminToken`，与 `admin/*` 同一枚），**不为长效档新开一套凭据**。⇒ 该凭据一旦泄漏，影响面**包含长效令牌签发**（能签出 30 天 `serviceLong`），轮换它同时影响管理面与长效签发；拆分独立凭据列入 `B37-debt-07`（触发＝管理凭据轮换或泄漏事件），v1.2.0 **不拆**。
+> 2. **唯一点位**：`/v1/*` 上认 `X-Admin-Token` 的**仅此一处**——`/v1/auth/token` 的 `ttlClass:"long"` 分支；且该分支**必须同时通过服务凭据**。除这一处外，任何 `/v1/*` 端点都**不得**读该头；要在别处加管理凭据通道 ⇒ 先改本文件，否则视为私开接口。
+
 **三条铁律**：
 
 1. 用户令牌**不得**用于 `/internal/*` 与 `/mcp`；内部令牌**不得**用于 `/v1/*`。四套凭据的边界就是审计边界，混用等于审计失效。

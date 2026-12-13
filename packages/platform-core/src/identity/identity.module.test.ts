@@ -179,3 +179,67 @@ describe('I18 · 装配期输入校验', () => {
     ).toThrow(/词表/);
   });
 });
+
+/**
+ * B37-I08：`AuthTokenController.adminToken` 的**装配**（不是控制器自身逻辑——那部分在
+ * `service-auth.controller.test.ts` 已覆盖）。
+ *
+ * 只证明一件事：`DSH__AUDIT__ADMINTOKEN` 有值 ⇒ 这一行装配把凭据真传进去了；
+ * 缺 / 空串 ⇒ 不传（控制器内 fail-closed）。
+ * 判据用**行为**而不是读私有字段：过闸 ⇒ 走到凭据校验（假池必错 ⇒ 401）；
+ * 不过闸 ⇒ 403 TOKEN_LONG_TTL_FORBIDDEN（且绝不降级成 1800s）。
+ */
+describe('B37-I08 · 装配：管理凭据（DSH__AUDIT__ADMINTOKEN）注入长效档闸', () => {
+  const ADMIN = 'adm-装配-凭据';
+  const LONG_BODY = JSON.stringify({ clientId: 'svc-fourlib', clientSecret: 'x', ttlClass: 'long' });
+
+  async function askLong(
+    runtime: ReturnType<typeof createIdentityRuntime>,
+    headers: Record<string, string | undefined>,
+  ): Promise<{ status: number; body: string }> {
+    const res = await runtime.serviceAuthController.handleHttp({
+      method: 'POST',
+      path: '/v1/auth/token',
+      headers,
+      body: LONG_BODY,
+    });
+    return { status: res.status, body: res.body };
+  }
+
+  it('有 DSH__AUDIT__ADMINTOKEN ⇒ 装配传入 adminToken，长效闸放行（凭据那关才 401，不是 403）', async () => {
+    const runtime = createIdentityRuntime(
+      { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: ADMIN } as Record<string, string>,
+      { createPool: () => fakePool() as never },
+    );
+    const res = await askLong(runtime, { 'x-admin-token': ADMIN });
+    expect(res.status).toBe(401);
+    expect(res.body).not.toContain('TOKEN_LONG_TTL_FORBIDDEN');
+  });
+
+  it('有 DSH__AUDIT__ADMINTOKEN 但请求头不对 ⇒ 仍 403（传进去的是真凭据，不是"有配置就放行"）', async () => {
+    const runtime = createIdentityRuntime(
+      { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: ADMIN } as Record<string, string>,
+      { createPool: () => fakePool() as never },
+    );
+    const res = await askLong(runtime, { 'x-admin-token': 'nope' });
+    expect(res.status).toBe(403);
+    expect(res.body).toContain('TOKEN_LONG_TTL_FORBIDDEN');
+  });
+
+  it('无 DSH__AUDIT__ADMINTOKEN ⇒ 装配不传（fail-closed：403 TOKEN_LONG_TTL_FORBIDDEN，不降级 1800s）', async () => {
+    const runtime = createIdentityRuntime({ ...BASE_ENV }, { createPool: () => fakePool() as never });
+    const res = await askLong(runtime, { 'x-admin-token': ADMIN });
+    expect(res.status).toBe(403);
+    expect(res.body).toContain('TOKEN_LONG_TTL_FORBIDDEN');
+  });
+
+  it('DSH__AUDIT__ADMINTOKEN 是空串 ⇒ 同样不传（不把"空口令"当成一枚凭据）', async () => {
+    const runtime = createIdentityRuntime(
+      { ...BASE_ENV, DSH__AUDIT__ADMINTOKEN: '' } as Record<string, string>,
+      { createPool: () => fakePool() as never },
+    );
+    const res = await askLong(runtime, { 'x-admin-token': '' });
+    expect(res.status).toBe(403);
+    expect(res.body).toContain('TOKEN_LONG_TTL_FORBIDDEN');
+  });
+});
