@@ -25,6 +25,7 @@ import { BOOTSTRAP_PATH, BootstrapController, type BootstrapEndpoint } from '../
 import { BootstrapService } from '../bootstrap/bootstrap.service.js';
 import {
   FourLibController,
+  type FourLibAuditPort,
   type FourLibAuthPort,
   type FourLibSubject,
   type FourLibServicePort,
@@ -177,6 +178,14 @@ export interface MountRuntimeDeps {
    * 契约本身可选（缺省 = 归属失败不落审计），但生产装配必须给：补偿退役与孤儿态都要留痕。
    */
   agentAudit?: AgentAuditPort;
+  /**
+   * B36-I07：四库写入审计端口（`FourLibAuditPort`，与成员面的 `audit` 同签名 `(input) => Promise<void>`）。
+   *
+   * 缺省**回落到 `deps.audit`**：`mount.module.ts` 生产装配给的 `(input) => audit.record(input)` 就是
+   * 同一个 `AuditService`、同一张 `audit_events`，没必要为同一件事再开一个注入口。
+   * 显式给则以它为准（测试注入桩用）。两者都没有 = 四库写入不落审计（不在这里造假实现）。
+   */
+  fourLibAudit?: FourLibAuditPort;
 }
 
 /* ───────────────────────────── 四库面鉴权 ───────────────────────────── */
@@ -187,6 +196,11 @@ export interface MountRuntimeDeps {
  * 差异只有主体形状：`FourLibSubject` 比 `MountSubject` 多 `ownerUserId` / `projectId` 两个可选字段，
  * 而平台令牌的 claims 里没有这两个维度（缺省 = 该主体没有对应层的作用域，控制器侧按"只能写自己的层"判）。
  * 所以这里只做 `uid` / `typ` / `orgId` 三个字段的**直译**，不臆造归属。
+ *
+ * B36-I07：**`scopes` 必须一起透传**。原先是纯丢弃——控制器拿不到 scope 后，B36-I07 的判权
+ * （GET 要 `org:read`、POST 要 `org:write`）只能靠 fail-closed 一律 403，正常写入反而全被拦；
+ * 而"没有 scopes 就放行"更糟（等于挂载侧一忘，权限就全开）。两个错都别再犯：
+ * 控制器侧 fail-closed，装配侧就必须真给值（`toControllerScopes(verified.scope)` 已经在这里翻译好）。
  */
 export function fourLibSubjectAuth(): FourLibAuthPort {
   return {
@@ -198,6 +212,8 @@ export function fourLibSubjectAuth(): FourLibAuthPort {
       const translated: FourLibSubject = {
         uid: subject.uid,
         typ: subject.typ,
+        // 复制一份：ALS 里的主体是共享对象，控制器不该能改到中间件的账
+        scopes: [...subject.scopes],
         ...(subject.orgId === undefined ? {} : { orgId: subject.orgId }),
       };
       return { ok: true, subject: translated };
@@ -338,6 +354,8 @@ export function createMountRuntime(
   /* ── B36-I02：/v1/orgs/:orgId/fourlib/resource：要 PG；休眠态**不建服务**，只留 fail-closed 403 ── */
   let fourLibEndpoint: IdentityHttpEndpoint;
   let fourLibService: FourLibServicePort | undefined;
+  // B36-I07：四库写入审计端口（`deps.audit` 与 `FourLibAuditPort` 同签名，缺省复用同一份真适配）
+  const fourLibAudit: FourLibAuditPort | undefined = deps.fourLibAudit ?? deps.audit;
   if (pool === undefined) {
     // 判据 4 前半：休眠态不建池、不 new 服务、槽位 `undefined`，端点回 403 FORBIDDEN（不是 404）。
     fourLibEndpoint = dormantEndpoint(FOURLIB_PATH_PREFIX, orgDormantReason);
@@ -349,7 +367,13 @@ export function createMountRuntime(
       // 判据 4 后半：激活态缺服务 = 装配错，装配期抛错（fail-closed，不留静默死端点）。
       throw new Error('mount 装配失败：四库面激活但缺服务（fourLibService）');
     }
-    fourLibEndpoint = new FourLibController({ auth: fourLibSubjectAuth(), service: fourLibService });
+    fourLibEndpoint = new FourLibController({
+      auth: fourLibSubjectAuth(),
+      service: fourLibService,
+      // B36-I07 判据 3/4：写入审计。缺省复用成员面那一个（同一个 `AuditService.record` 适配），
+      // 否则"单测里审计条条通、生产里一条不落"——那正是 B35 已经踩过的"合入 ≠ 可达"。
+      ...(fourLibAudit === undefined ? {} : { audit: fourLibAudit }),
+    });
   }
 
   /* ── 平台令牌：验签 + epoch（identity 的 TokenService / RevocationService） ── */

@@ -23,15 +23,26 @@
  *   5. **不加 version 断言、不暴露 id**：表里没有 version 列（001），重复写入靠 `updated_at = now()`
  *      （pg-provider.ts:84）体现，所以响应只带 `createdAt`/`updatedAt`，判据 3 用它们证明"行数不变 + 时间前移"。
  *
- * 明确不做的两件事（写进回执）：
- *   - **不按令牌 scope 细分权限**：issue #404 判据未定义 fourlib 的 scope 词表（`fourlib:read` / `fourlib:write`
- *     之类），硬造词表等于先于契约冻结；认证只由 `auth` 端口 fail-closed 完成，细粒度授权留给装配条。
+ * B36-I07（issue #410）在此之上补四件事，**判权一律落在控制器层**：
+ *   6. **读写按 `org:read` / `org:write` 判**（复用 B35 成员面的两个原子词，不自造 `fourlib:*` 词表）：
+ *      `GET` 要 `org:read`，`POST` 要 `org:write`，缺则 `403 TOKEN_SCOPE_MISMATCH`（与 members 同码）。
+ *      **fail-closed**：主体没有 `scopes`（装配侧没透传 / 端口没给）一律当"无 scope"拒绝，不是放行。
+ *   7. **platform 层写入同样要 `org:write`**：`ownership.ts` 的 `assertWriteOwnership` 没有 platform 分支
+ *      （任意已认证主体都能写公共层），而它不在本条白名单——所以这条闸只能落在这里，且必须覆盖
+ *      `scope='platform'`（POST 一律要 `org:write`，天然覆盖，不按层例外）。
+ *   8. **写入落审计 1 条**（`action='fourlib.upsert'`，顶层 `orgId`，`payload` 不含明文 value）；
+ *      被拒的写入也落（`status='failure'` + `reason`）。审计是旁路：写失败只影响观测，不影响响应。
+ *   9. **错误码落 response body**：归属错误按 `error.code` 回 `FOURLIB_NOT_OWNED` /
+ *      `FOURLIB_OWNERSHIP_UNREGISTERED`（不再一律塌成 `FORBIDDEN`），客户端才能区分"没权限"与"没登记"。
+ *
+ * 明确不做的一件事（写进回执）：
  *   - **不实现分页 / 幂等表**：list 单层返回，量级由四库自身规模决定；`Idempotency-Key` 需要幂等表（DDL 别处），
  *     upsert 本身对同身份幂等，重复提交结果一致。
  */
 
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AuditEventInput } from '../audit/audit.types.js';
 import { ORG_CONFIG_PATH_PREFIX, orgConfigError } from '../org/org-config.controller.js';
 import type { FourLibService } from './fourlib.service.js';
 import {
@@ -66,6 +77,13 @@ export const FOURLIB_SCOPE_INVALID = 'FOURLIB_SCOPE_INVALID';
 export interface FourLibSubject {
   uid: string;
   typ: 'user' | 'service' | 'agent';
+  /**
+   * 令牌 scope（`mount/route-table.ts` 的 `toControllerScopes()` 翻译后的旧词形态，与 `MountSubject.scopes` 同源）。
+   *
+   * B36-I07：**可选但 fail-closed** —— 缺省 / 空数组一律当"无 scope"，`GET` / `POST` 全拒。
+   * 不能把"装配侧忘了透传"读成"权限无限"：装配错的现场必须是被 403 打出来，而不是悄悄全放开。
+   */
+  scopes?: readonly string[];
   /** 令牌绑定的组织；`undefined` = 平台服务主体（可跨 org）。 */
   orgId?: string;
   /** agent 令牌的归属用户；user 令牌恒为自身，可缺省。 */
@@ -141,9 +159,29 @@ export interface FourLibHttpResponse {
 /** 服务端口：结构上即满足 `FourLibService`；测试可传真实例或桩。 */
 export type FourLibServicePort = Pick<FourLibService, 'upsertFor' | 'merge'>;
 
+/* ───────────────────────────── 审计端口 ───────────────────────────── */
+
+/** 写入审计的动作名（判据 3/4 钉死这一个词）。 */
+export const FOURLIB_AUDIT_UPSERT_ACTION = 'fourlib.upsert';
+
+/**
+ * 审计端口：与 `AuditService.record` 同签名（结构兼容，不依赖 Nest）。
+ *
+ * 与 `OrgMembersAuditPort`（`org/members.service.ts:211`）是**函数**端口同一手法：直接传 `AuditService`
+ * 实例会在 `this.audit(event)` 处抛 TypeError，而下面的 try/catch 会把它静默吞掉（零审计且不报错），
+ * 所以装配侧必须显式适配成函数（`mount.module.ts` 的 `audit: (input) => audit.record(input)` 就是这个形状）。
+ *
+ * 不注入 = 不写审计（未接线），本文件绝不造假的审计实现。
+ */
+export type FourLibAuditPort = (input: AuditEventInput) => Promise<void>;
+
 export interface FourLibControllerOptions {
   auth: FourLibAuthPort;
   service: FourLibServicePort;
+  /** B36-I07：写入审计端口（不注入 = 不写，见 `FourLibAuditPort`）。 */
+  audit?: FourLibAuditPort;
+  /** 审计写失败时的观测口（业务与响应都不因此失败）。 */
+  onAuditError?: (error: Error, input: AuditEventInput) => void;
   maxBodyBytes?: number;
   onError?: (error: Error, context: { phase: 'auth' | 'read' | 'write'; orgId?: string }) => void;
 }
@@ -258,6 +296,43 @@ function isResourceType(value: string): value is ResourceType {
 
 function isScope(value: string): value is Scope {
   return (SCOPES as readonly string[]).includes(value);
+}
+
+/* ───────────────────────────── 判权（B36-I07） ───────────────────────────── */
+
+/**
+ * 令牌 scope 判定：与 `org/members.controller.ts:458` 的 `hasScope` 同口径（含 `*` 通配）。
+ *
+ * **fail-closed**：主体没有 `scopes` 字段（装配侧没透传）→ 一律 false。把"拿不到 scope"当"无限制"
+ * 是本条要修的越权口子，不能再留一处。
+ */
+export function hasFourLibScope(subject: FourLibSubject, scope: string): boolean {
+  const scopes = subject.scopes;
+  if (scopes === undefined || scopes.length === 0) return false;
+  return scopes.includes(scope) || scopes.includes('*');
+}
+
+/** 审计 actor 串（`<type>:<id>`，与 `audit.types.ts` 的 `formatAuditActor` 同形）。 */
+function actorOf(subject: FourLibSubject): string {
+  const id = subject.uid.trim() === '' ? 'unknown' : subject.uid.trim();
+  return `${subject.typ}:${id}`;
+}
+
+/**
+ * 从原始 body 尽力取目标层，**只给审计用**（取不到就当平台级事件，不臆造某个用户的层）。
+ * 刻意不解析成 `ResourceInput`、不做任何校验：判权要在校验之前（缺权限的坏 body 也该是 403）。
+ */
+function auditScopeOf(raw: string): Scope {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const scope = (parsed as { scope?: unknown }).scope;
+      if (typeof scope === 'string' && isScope(scope)) return scope;
+    }
+  } catch {
+    // 坏 JSON 的 400 由 `parseFourLibUpsertBody` 报，这里只管审计落点
+  }
+  return 'platform';
 }
 
 const RESOURCE_TYPES_TEXT = RESOURCE_TYPES.join('/');
@@ -485,37 +560,101 @@ export class FourLibController {
       return orgConfigError(400, 'INVALID_ARGUMENT', 'orgId 不能含空白或点号', { field: 'orgId' });
     }
 
+    // B36-I07 判权（fail-closed）：写要 `org:write`、读要 `org:read`，判在控制器层而不是只靠挂载侧。
+    // 挂载层（`route-table.ts:117-119`）取的是**读级别** `org:read`，写级别必须由这里补上；
+    // platform 层写入也走这道闸（`ownership.ts:231-292` 无 platform 分支，且不在本条白名单）。
+    const write = matched.kind === 'collection' && method === 'POST';
+    const required = write ? 'org:write' : 'org:read';
+    if (!hasFourLibScope(subject, required)) {
+      if (write) {
+        // 判据 4：被拒的写入也落审计（status='failure'），否则"谁试过写公共层"完全无痕
+        await this.recordUpsert(subject, orgId, {
+          scope: auditScopeOf(request.body ?? ''),
+          status: 'failure',
+          reason: 'TOKEN_SCOPE_MISMATCH',
+        });
+      }
+      return this.scopeMismatch(subject, required);
+    }
+
     if (matched.kind === 'item') return this.handleGetOne(subject, orgId, matched, request.path);
     if (method === 'POST') return this.handleUpsert(subject, orgId, request);
     return this.handleList(subject, orgId, request.path);
   }
 
-  /** 判据 1 / 2 / 3：解析 → 校验 → `upsertFor`（归属断言在 service 内）。 */
+  /** `403 TOKEN_SCOPE_MISMATCH`（与 members 同码）；`details` 带 required/have，便于客户端自查。 */
+  private scopeMismatch(subject: FourLibSubject, required: string): FourLibHttpResponse {
+    const have = [...(subject.scopes ?? [])];
+    const message =
+      subject.scopes === undefined
+        ? `令牌 scope 未透传（装配缺口），${required} 一律拒绝`
+        : `令牌 scope 不含 ${required}`;
+    return orgConfigError(403, 'TOKEN_SCOPE_MISMATCH', message, { required, have });
+  }
+
+  /** 判据 1 / 2 / 3：解析 → 校验 → `upsertFor`（归属断言在 service 内）；成功与被拒都落审计（判据 3 / 4）。 */
   private async handleUpsert(
     subject: FourLibSubject,
     orgId: string,
     request: FourLibHttpRequest,
   ): Promise<FourLibHttpResponse> {
+    const startedAt = Date.now();
+    const raw = request.body ?? '';
     const oversize = this.checkBodySize(request);
-    if (oversize !== null) return oversize;
-    const parsed = parseFourLibUpsertBody(request.body ?? '');
-    if (!parsed.ok) {
-      if (parsed.scopeInvalid === true) {
-        return orgConfigError(400, FOURLIB_SCOPE_INVALID, parsed.message, {
-          field: parsed.field,
-          ...(parsed.scope === undefined ? {} : { scope: parsed.scope }),
-        });
-      }
-      return orgConfigError(400, 'INVALID_ARGUMENT', parsed.message, { field: parsed.field });
+    if (oversize !== null) {
+      await this.recordUpsert(subject, orgId, {
+        scope: auditScopeOf(raw),
+        status: 'failure',
+        reason: 'INVALID_ARGUMENT',
+        startedAt,
+      });
+      return oversize;
     }
+    const parsed = parseFourLibUpsertBody(raw);
+    if (!parsed.ok) {
+      const response =
+        parsed.scopeInvalid === true
+          ? orgConfigError(400, FOURLIB_SCOPE_INVALID, parsed.message, {
+              field: parsed.field,
+              ...(parsed.scope === undefined ? {} : { scope: parsed.scope }),
+            })
+          : orgConfigError(400, 'INVALID_ARGUMENT', parsed.message, { field: parsed.field });
+      await this.recordUpsert(subject, orgId, {
+        // 解析失败时层不一定已知：审计只认 body 里那个合法词，取不到按平台级事件记
+        scope: auditScopeOf(raw),
+        status: 'failure',
+        reason: parsed.scopeInvalid === true ? FOURLIB_SCOPE_INVALID : 'INVALID_ARGUMENT',
+        startedAt,
+      });
+      return response;
+    }
+    const target = parsed.input;
     try {
       const saved = await this.options.service.upsertFor(contextFromSubject(subject, orgId), {
-        ...parsed.input,
+        ...target,
         orgId,
+      });
+      // 审计先于响应：写入已落库，留痕不能等（审计失败只丢观测，不改响应 —— 见 `recordUpsert`）
+      await this.recordUpsert(subject, orgId, {
+        scope: target.scope,
+        scopeId: target.scopeId,
+        resourceType: target.resourceType,
+        key: target.key,
+        status: 'success',
+        startedAt,
       });
       // 201：upsert 语义（同身份覆盖也算写入成功），判据 1 钉死 201
       return jsonResponse(201, metaOf(saved, orgId));
     } catch (error) {
+      await this.recordUpsert(subject, orgId, {
+        scope: target.scope,
+        scopeId: target.scopeId,
+        resourceType: target.resourceType,
+        key: target.key,
+        status: 'failure',
+        reason: error instanceof FourLibOwnershipError ? error.code : 'UPSTREAM_UNAVAILABLE',
+        startedAt,
+      });
       return this.handleServiceError(error, { phase: 'write', orgId });
     }
   }
@@ -626,7 +765,13 @@ export class FourLibController {
     return null;
   }
 
-  /** 归属/校验错误 → 契约词表内的 403/400；存储层炸了 → 503（不把 SQL 原文透出去）。 */
+  /**
+   * 归属/校验错误 → 契约词表内的 403/400；存储层炸了 → 503（不把 SQL 原文透出去）。
+   *
+   * B36-I07 判据 6：归属类错误的 `Error.code`（`FOURLIB_NOT_OWNED` / `FOURLIB_OWNERSHIP_UNREGISTERED`）
+   * **必须落 response body 的 `error.code`**。原先一律塌成 `403 FORBIDDEN`，码只活在 `Error.code` 里，
+   * 客户端无法区分"不属于你"（重试无用）与"未登记"（可对账补登记）—— 那是两种完全不同的处置。
+   */
   private handleServiceError(
     error: unknown,
     context: { phase: 'read' | 'write'; orgId?: string },
@@ -634,7 +779,11 @@ export class FourLibController {
     const err = error instanceof Error ? error : new Error(String(error));
     this.notify(err, context);
     if (error instanceof FourLibOwnershipError) {
-      return orgConfigError(403, 'FORBIDDEN', error.message, { reason: error.reason });
+      return orgConfigError(403, error.code, error.message, {
+        reason: error.reason,
+        kind: error.subject.kind,
+        subjectId: error.subject.subjectId,
+      });
     }
     if (error instanceof FourLibValidationError) {
       return orgConfigError(400, 'INVALID_ARGUMENT', error.message, {
@@ -642,6 +791,62 @@ export class FourLibController {
       });
     }
     return orgConfigError(503, 'UPSTREAM_UNAVAILABLE', '四库数据暂不可用，稍后重试');
+  }
+
+  /**
+   * 写入审计（判据 3 / 4）：一次写入对应**至多 1 条** `action='fourlib.upsert'`。
+   *
+   * 三条铁律：
+   *   - **顶层 `orgId`**：`audit_events.org_id` 只认显式入参（B35-I05 口径），不从 payload 反推；
+   *   - **payload 不含明文 value**：001 的 `value` 是 TEXT 明文列，落审计等于再铺一遍正文；
+   *   - **审计失败不影响响应**：端口抛错只走 `onAuditError`（未接就是没有），不把写请求变成 503 ——
+   *     与 `org/members.service.ts` 的 `writeAudit` 同口径。
+   */
+  private async recordUpsert(
+    subject: FourLibSubject,
+    orgId: string,
+    detail: {
+      scope: Scope;
+      status: 'success' | 'failure';
+      scopeId?: string | null;
+      resourceType?: string;
+      key?: string;
+      reason?: string;
+      startedAt?: number;
+    },
+  ): Promise<void> {
+    const audit = this.options.audit;
+    if (audit === undefined) return;
+    const event: AuditEventInput = {
+      actor: actorOf(subject),
+      scope: detail.scope,
+      action: FOURLIB_AUDIT_UPSERT_ACTION,
+      orgId,
+      status: detail.status,
+      ...(detail.resourceType === undefined ? {} : { resourceType: detail.resourceType }),
+      ...(detail.key === undefined ? {} : { resourceId: `${detail.resourceType ?? 'resource'}:${detail.key}` }),
+      ...(detail.startedAt === undefined ? {} : { latencyMs: Math.max(0, Date.now() - detail.startedAt) }),
+      payload: {
+        resourceType: detail.resourceType ?? null,
+        scope: detail.scope,
+        scopeId: detail.scopeId ?? null,
+        key: detail.key ?? null,
+        ...(detail.reason === undefined ? {} : { reason: detail.reason }),
+      },
+    };
+    try {
+      await audit(event);
+    } catch (error) {
+      this.notifyAuditError(error instanceof Error ? error : new Error(String(error)), event);
+    }
+  }
+
+  private notifyAuditError(error: Error, input: AuditEventInput): void {
+    try {
+      this.options.onAuditError?.(error, input);
+    } catch {
+      // 观测自己炸了不能拖垮响应
+    }
   }
 
   private notify(error: Error, context: { phase: 'auth' | 'read' | 'write'; orgId?: string }): void {

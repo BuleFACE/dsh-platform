@@ -41,8 +41,19 @@ const PROJECT = 'proj-i08';
 const RESOURCE_PATH = `/v1/orgs/${ORG}/fourlib/resource`;
 const AUTH = { authorization: `Bearer ${TOKEN}` };
 
-/** 用户主体：可写 platform / user / project（带 projectId）三层。 */
-const USER_SUBJECT: FourLibSubject = { uid: USER, typ: 'user', orgId: ORG, projectId: PROJECT };
+/**
+ * 用户主体：可写 platform / user / project（带 projectId）三层。
+ *
+ * B36-I07 起写入要在控制器层判 `org:write`（platform 层写入同样要），读要 `org:read`；
+ * 本文件是被 I07 的判权影响的下游用例，只补 fixture 的 scopes，**不动任何断言**。
+ */
+const USER_SUBJECT: FourLibSubject = {
+  uid: USER,
+  typ: 'user',
+  orgId: ORG,
+  projectId: PROJECT,
+  scopes: ['org:read', 'org:write'],
+};
 /** agent 主体：assistant 层写入要求 ctx.assistantId 与 scopeId 一致，用户令牌做不到。 */
 const AGENT_SUBJECT: FourLibSubject = {
   uid: AGENT,
@@ -50,6 +61,7 @@ const AGENT_SUBJECT: FourLibSubject = {
   orgId: ORG,
   ownerUserId: USER,
   projectId: PROJECT,
+  scopes: ['org:read', 'org:write'],
 };
 
 interface Harness {

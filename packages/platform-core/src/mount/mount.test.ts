@@ -603,6 +603,40 @@ describe('createMountRuntime · fourlib 面（B36-I02）', () => {
     ).toThrow(/四库面激活但缺服务/);
   });
 
+  /**
+   * B36-I07 判据 1：**持 `org:read` 但没有 `org:write` 的令牌 POST → 403 `TOKEN_SCOPE_MISMATCH`**。
+   *
+   * 原用例在这一行断言 201（只有 `org:read` 也能写 platform 层）——那是把越权写公共层的缺陷当成了契约。
+   * 这里钉住"控制器层判 `org:write`"：挂载层的 `requiredScope` 仍是读级别 `org:read`（写级别由控制器补），
+   * 所以 `details.required` 必须是 `org:write` —— 与"网关拦的 `org:read`"区分得开。
+   */
+  it('判据 1：org:read 无 org:write 的令牌 POST → 403 TOKEN_SCOPE_MISMATCH（required=org:write，控制器判）', async () => {
+    const { privateKeyPem } = keyPair();
+    const run = createMountRuntime(mountEnv(privateKeyPem), {
+      now: () => NOW,
+      createPool: () => fakePool() as never,
+      createFourLibService: () => new FourLibService(new MemoryFourLibProvider()),
+      agentOwnership: ownershipStub(),
+    });
+    const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
+    const readOnly = service.issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['org:read'] }).token;
+
+    const denied = await run.handle({
+      method: 'POST',
+      url: '/v1/orgs/org-a/fourlib/resource',
+      headers: bearer(readOnly),
+      body: JSON.stringify({ resourceType: 'rule', scope: 'platform', key: 'r-1', value: 'be brief' }),
+    });
+    expect(denied?.status).toBe(403);
+    const deniedBody = JSON.parse(denied?.body ?? '{}') as {
+      error?: { code?: string; details?: { required?: string; have?: string[] } };
+    };
+    expect(deniedBody.error?.code).toBe('TOKEN_SCOPE_MISMATCH');
+    // 网关放行（org:read 够）→ 拦下它的是控制器的 org:write 判定，不是挂载层
+    expect(deniedBody.error?.details?.required).toBe('org:write');
+    expect(deniedBody.error?.details?.have).toEqual(['org:read']);
+  });
+
   it('激活态：fourLibService 是注入的真实例，POST 写入 + GET 列出都经 handle() 打通（内存 provider，无 PG）', async () => {
     const { privateKeyPem } = keyPair();
     const injected = new FourLibService(new MemoryFourLibProvider());
@@ -616,7 +650,10 @@ describe('createMountRuntime · fourlib 面（B36-I02）', () => {
     expect(run.status().fourlib).toBe('ready');
 
     const service = new TokenService({ privateKeyPem, kid: 'dsh-1', now: () => NOW });
-    const token = service.issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['org:read'] }).token;
+    // B36-I07：写要 org:write（原用例只有 org:read 就断言 201，是把缺陷写成了契约）
+    const token = service
+      .issue({ subject: 'u-1', orgId: 'org-a', actorType: 'user', scope: ['org:read', 'org:write'] })
+      .token;
 
     const created = await run.handle({
       method: 'POST',
