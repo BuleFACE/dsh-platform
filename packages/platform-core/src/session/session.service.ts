@@ -35,18 +35,48 @@ interface BindingPrincipal {
 const BINDING_ATTEMPTS_MAX = 3;
 
 /**
+ * B37-I04：per-session 串行闸的排队上限（进程内，单副本口径；跨副本仍由下游 agentd 串行链兜底）。
+ * 白名单不含 `config.loader.ts`，故上限从**既有**注入 config 的同义段读，读不到再读进程环境。
+ */
+const DEFAULT_TURN_QUEUE_MAX = 8;
+/** 环境键：`DSH__SESSION__TURNQUEUE__MAX`（yaml 侧同义键 `session.turnQueue.max`）。 */
+const TURN_QUEUE_MAX_ENV = 'DSH__SESSION__TURNQUEUE__MAX';
+/** 队列满时给网关的重投建议：没有历史轮次时长可用时的缺省值 / 下限 / 上限（毫秒）。 */
+const DEFAULT_RETRY_AFTER_MS = 2_000;
+const MIN_RETRY_AFTER_MS = 500;
+const MAX_RETRY_AFTER_MS = 30_000;
+
+/**
  * B32-I15 登记台账端点上抛的确定性错误；控制器按 `status`/`code` 映射仓内既有错误信封
  * （`{ error: { code, message } }`），错误码用确定性常量，不吐引擎私有细节。
+ *
+ * B37-I04：`retryAfterMs` 只允许 `SESSION_BUSY` 带（网关据此判「忙，可重投」）；
+ * `AGENT_NOT_ACTIVE` 等永久失败即使同为 409 也**必须**留空，否则会被当忙重试到死信。
  */
 export class SessionRegistryError extends Error {
   constructor(
     readonly status: 404 | 409,
     readonly code: string,
     message: string,
+    readonly retryAfterMs?: number,
   ) {
     super(message);
     this.name = 'SessionRegistryError';
   }
+}
+
+/** 一轮取闸的结果：是否真的排过队、排了多久。 */
+interface TurnTicket {
+  queued: boolean;
+  queueWaitMs: number;
+}
+
+/** 进程内单会话闸：`running` 时其余轮次按 FIFO 排队（容量有界）。 */
+interface SessionTurnGate {
+  running: boolean;
+  queue: Array<() => void>;
+  /** 上一轮持闸时长（毫秒）：给「队列满」的 `retryAfterMs` 做估算。 */
+  lastTurnMs?: number;
 }
 
 /**
@@ -62,6 +92,8 @@ export class SessionService {
   private readonly boundSessions = new Set<string>();
   /** 写绑定失败计数：超过上限即停手，避免每轮刷失败审计。 */
   private readonly bindingAttempts = new Map<string, number>();
+  /** B37-I04：per-session 串行闸；空闲即摘表项，不随会话数增长。 */
+  private readonly turnGates = new Map<string, SessionTurnGate>();
 
   constructor(
     @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
@@ -393,20 +425,115 @@ export class SessionService {
     }
   }
 
+  /**
+   * B37-I04：排队上限。读既有注入 config 的 `session.turnQueue.max`，其次进程环境
+   * `DSH__SESSION__TURNQUEUE__MAX`；非法值（非整数 / 负数 / 空）一律回落默认 8。
+   */
+  private turnQueueMax(): number {
+    const fromConfig = (this.config as { session?: { turnQueue?: { max?: unknown } } } | undefined)?.session
+      ?.turnQueue?.max;
+    const raw = fromConfig ?? process.env[TURN_QUEUE_MAX_ENV];
+    const parsed =
+      typeof raw === 'number'
+        ? raw
+        : typeof raw === 'string' && raw.trim() !== ''
+          ? Number(raw)
+          : Number.NaN;
+    return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_TURN_QUEUE_MAX;
+  }
+
+  private gateOf(sessionId: string): SessionTurnGate {
+    const existing = this.turnGates.get(sessionId);
+    if (existing !== undefined) return existing;
+    const gate: SessionTurnGate = { running: false, queue: [] };
+    this.turnGates.set(sessionId, gate);
+    return gate;
+  }
+
+  /**
+   * 队列满时的退避建议：优先用上一轮持闸时长（同会话轮次时长是最接近的估计），
+   * 没有历史则用 2s 缺省；统一夹在 [500ms, 30s] 内，保证**永远是正数**。
+   */
+  private retryAfterMsOf(gate: SessionTurnGate): number {
+    const last = gate.lastTurnMs;
+    const base = last !== undefined && last > 0 ? last : DEFAULT_RETRY_AFTER_MS;
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(MIN_RETRY_AFTER_MS, Math.round(base)));
+  }
+
+  /**
+   * 取闸（B37-I04）：
+   * - 空闲 → 立刻拿到（`queued: false`）；
+   * - 已有轮次在跑 → 进 FIFO 队列等（`queued: true`，票据带 `queueWaitMs`）；
+   * - 队列已满（≥ 上限）→ 立刻 `409 SESSION_BUSY` + `retryAfterMs`，**不排队**。
+   *
+   * 取闸与放闸都是同步块（无 `await`），故同一会话任一时刻只有一个轮次持闸。
+   */
+  private acquireTurn(sessionId: string): Promise<TurnTicket> {
+    const gate = this.gateOf(sessionId);
+    if (!gate.running) {
+      gate.running = true;
+      return Promise.resolve({ queued: false, queueWaitMs: 0 });
+    }
+    const max = this.turnQueueMax();
+    if (gate.queue.length >= max) {
+      return Promise.reject(
+        new SessionRegistryError(
+          409,
+          'SESSION_BUSY',
+          `会话 ${sessionId} 正在处理上一轮，排队已满（上限 ${max} 轮），请稍后重试`,
+          this.retryAfterMsOf(gate),
+        ),
+      );
+    }
+    const enqueuedAt = Date.now();
+    return new Promise<TurnTicket>((resolve) => {
+      gate.queue.push(() => resolve({ queued: true, queueWaitMs: Date.now() - enqueuedAt }));
+    });
+  }
+
+  /**
+   * 放闸（B37-I04）：队列有等待者 → 直接把闸交给队首（保持 FIFO，持闸轮次始终 ≤ 1）；
+   * 无等待者 → 闸置空并摘掉表项，避免 Map 随会话数增长。
+   * 调用点固定在 `stream()` 的 `finally`：成功 / 抛错 / 中断三条路径都释放。
+   */
+  private releaseTurn(sessionId: string, heldMs: number): void {
+    const gate = this.turnGates.get(sessionId);
+    if (gate === undefined) return;
+    gate.lastTurnMs = heldMs;
+    const next = gate.queue.shift();
+    if (next !== undefined) {
+      next();
+      return;
+    }
+    gate.running = false;
+    this.turnGates.delete(sessionId);
+  }
+
   async *stream(sessionId: string, turn: TurnRequest, signal?: AbortSignal): AsyncIterable<EngineEvent> {
     const handle = this.handles.get(sessionId);
     if (!handle) {
       throw new EngineError('SESSION_CLOSED', `会话 ${sessionId} 已关闭`, false);
     }
-    // B29-I05：turn 路径兜底补写绑定（在册会话零开销，不阻断对话）。
-    await this.ensureBinding(handle, 'session.turn');
-    const turnWithContext = await this.withContext(sessionId, handle, turn);
-    const turnWithPatch = await this.withBindPatch(sessionId, handle, turnWithContext);
-    const start = Date.now();
+    /**
+     * B37-I04：同会话串行闸加在 `stream()` **入口**（adapter / `ensureBinding` 逻辑不改）：
+     * - 并发的第二轮在这里排队，`adapter.streamTurn` 任一时刻调用数 ≤ 1；
+     * - 队列满立刻 409 `SESSION_BUSY` + `retryAfterMs`，不无限堆积；
+     * - 放闸在 `finally`，成功 / 抛错 / 客户端中断都释放，不留卡死闸。
+     * 进程内即可：网关与平台都按单副本部署，跨副本由 agentd 的串行链兜底。
+     */
+    const ticket = await this.acquireTurn(sessionId);
+    const heldAt = Date.now();
     let status: 'success' | 'failure' = 'success';
     let errorCode: string | undefined;
     let errorMessage: string | undefined;
+    // 与改造前一致：`latencyMs` 只计真正下发的那一段，不含绑定补写 / 上下文装配 / 排队等待。
+    let start = Date.now();
     try {
+      // B29-I05：turn 路径兜底补写绑定（在册会话零开销，不阻断对话）。
+      await this.ensureBinding(handle, 'session.turn');
+      const turnWithContext = await this.withContext(sessionId, handle, turn);
+      const turnWithPatch = await this.withBindPatch(sessionId, handle, turnWithContext);
+      start = Date.now();
       for await (const event of this.adapter.streamTurn(handle, turnWithPatch, signal)) {
         // 流内 error 事件同样归 failure：避免被后续空收尾记成 success
         if (event.type === 'error') {
@@ -423,6 +550,8 @@ export class SessionService {
       errorMessage = String(error instanceof Error ? error.message : error);
       throw error;
     } finally {
+      // 先放闸再落审计：排队中的下一轮不必等这条审计写完。
+      this.releaseTurn(sessionId, Date.now() - heldAt);
       await this.audit.record({
         actor: handle.userId,
         scope: 'user',
@@ -432,7 +561,12 @@ export class SessionService {
         sessionId,
         status,
         latencyMs: Date.now() - start,
-        ...(errorCode ? { payload: { errorCode, errorMessage } } : {}),
+        payload: {
+          // B37-I04 观测量：这一轮是否排过队、排了多久（未排队时省略 queueWaitMs）
+          queued: ticket.queued,
+          ...(ticket.queued ? { queueWaitMs: ticket.queueWaitMs } : {}),
+          ...(errorCode ? { errorCode, errorMessage } : {}),
+        },
       });
     }
   }

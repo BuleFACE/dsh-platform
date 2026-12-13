@@ -26,6 +26,8 @@ interface NdjsonResponse {
   setHeader(name: string, value: string): void;
   write(chunk: string): boolean;
   end(): void;
+  /** Express 原生响应才有；单测桩可省。仅 `SESSION_BUSY` 分支用来把状态码钉成 409。 */
+  status?(code: number): unknown;
 }
 
 /**
@@ -94,6 +96,25 @@ export class SessionController {
         res.write(`${JSON.stringify(event satisfies EngineEvent)}\n`);
       }
     } catch (error) {
+      /**
+       * B37-I04：会话忙是「状态冲突」，不是引擎失败 —— 走 **HTTP 409 + JSON 错误体**
+       * （`{ error: { code, message, retryAfterMs } }`，另带 `Retry-After` 秒级头），
+       * 网关据此判 `SESSION_BUSY` 并按平台给的退避重投，不必自己猜 5s/10s。
+       *
+       * 其余错误仍走行内错误（HTTP 201，如 `SESSION_CLOSED` / `ENGINE_UNAVAILABLE`）；
+       * 永久失败（如 `AGENT_NOT_ACTIVE`，也是 409）由台账端点走信封、**不带** `retryAfterMs`，
+       * 网关据此区分「忙」与「别重投」。
+       */
+      if (error instanceof SessionRegistryError && error.code === 'SESSION_BUSY') {
+        const retryAfterMs = error.retryAfterMs;
+        res.setHeader('content-type', 'application/json; charset=utf-8');
+        if (retryAfterMs !== undefined) {
+          res.setHeader('retry-after', String(Math.max(1, Math.ceil(retryAfterMs / 1000))));
+        }
+        res.status?.(409);
+        res.write(`${JSON.stringify(busyBody(error, retryAfterMs))}\n`);
+        return;
+      }
       const code = error instanceof EngineError ? error.code : 'UNKNOWN';
       const message = error instanceof Error ? error.message : String(error);
       res.write(`${JSON.stringify({ type: 'error', sessionId: id, code, message, retryable: false })}\n`);
@@ -101,6 +122,20 @@ export class SessionController {
       res.end();
     }
   }
+}
+
+/**
+ * B37-I04：忙冲突的错误体。与仓内既有 HTTP 错误信封 `{ error: { code, message } }` 同形，
+ * 只多一个 `retryAfterMs`（正数毫秒）；不带 `retryable`，避免和引擎错误的 `retryable` 语义混用。
+ */
+function busyBody(error: SessionRegistryError, retryAfterMs: number | undefined): Record<string, unknown> {
+  return {
+    error: {
+      code: error.code,
+      message: error.message,
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    },
+  };
 }
 
 /* ───────────────────────── B32-I15 平台侧会话登记接口 ───────────────────────── */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { EngineError, type EngineAdapter, type EngineEvent, type SessionHandle, type TurnRequest } from '@dsh/shared';
-import { SessionService } from './session.service.js';
+import { SessionRegistryError, SessionService } from './session.service.js';
+import { SessionController } from './session.controller.js';
 import { AuditService } from '../audit/audit.service.js';
 import type { PlatformConfig } from '../config/config.loader.js';
 import type { FourLibGateway } from '../gateway/ports.js';
@@ -661,5 +662,369 @@ describe('SessionService 四库租户口径（B36-I14）', () => {
     expect(audit?.status).toBe('success');
     expect(audit?.payload).toMatchObject({ knowledge: 0, injected: false, orgBound: true, ctxOrgId: null });
     expect(audit?.payload?.degraded).toBeUndefined();
+  });
+});
+
+// ---- B37-I04：per-session 串行闸（互斥 / 有界队列 / 409 语义分离 / 释放） ----
+//
+// 观测点是桩适配器：`streamTurn` 每进入一次登记一次并挂住，等测试放行 ——
+// 「第二轮是否并行进了 adapter」「第一轮结束后闸是否释放」都能被直接看到。
+// 改造前这组必红：`stream()` 入口没有任何闸，第二轮 `next()` 会立刻并行调进 adapter。
+
+interface GatedEntry {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+}
+
+/** 挂起式适配器：每轮进 `streamTurn` 就登记，等 `release()` / `releaseWithError()` 放行。 */
+function gatedAdapter(sessionId = 's-gate') {
+  const pending: GatedEntry[] = [];
+  const entered: string[] = [];
+  let active = 0;
+  let maxActive = 0;
+  const adapter = {
+    kind: 'stub',
+    capabilities: { multiSession: false, streaming: true, toolCalls: true, continuation: false },
+    async openSession() {
+      return makeHandle(sessionId);
+    },
+    async closeSession() {},
+    async *streamTurn(_handle: SessionHandle, turn: TurnRequest, signal?: AbortSignal) {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        entered.push(turn.turnId ?? 'turn');
+        if (signal?.aborted) throw new EngineError('CLIENT_ABORTED', '客户端断开连接，轮次已中止', false);
+        await new Promise<void>((resolve, reject) => {
+          const entry: GatedEntry = { resolve, reject };
+          pending.push(entry);
+          signal?.addEventListener(
+            'abort',
+            () => {
+              // 中断的那一轮要把自己的挂起位摘掉，否则后续 release() 会错位放行它。
+              const at = pending.indexOf(entry);
+              if (at >= 0) pending.splice(at, 1);
+              reject(new EngineError('CLIENT_ABORTED', '客户端断开连接，轮次已中止', false));
+            },
+            { once: true },
+          );
+        });
+        yield { type: 'stream.delta', sessionId, turnId: turn.turnId, index: 0, text: 'ok' };
+        yield { type: 'stream.done', sessionId, turnId: turn.turnId, text: 'ok', finishReason: 'stop' };
+      } finally {
+        active -= 1;
+      }
+    },
+  } as unknown as EngineAdapter;
+  return {
+    adapter,
+    entered: (): string[] => [...entered],
+    maxActive: (): number => maxActive,
+    release: (count = 1): void => {
+      for (let i = 0; i < count; i += 1) pending.shift()?.resolve();
+    },
+    releaseWithError: (error: unknown): void => {
+      pending.shift()?.reject(error);
+    },
+  };
+}
+
+function turnOf(turnId: string): TurnRequest {
+  return { turnId, messages: [{ role: 'user', content: turnId }] };
+}
+
+/** 让挂起的 `next()` / 排队续体跑到下一个 await 点。 */
+const flush = async (): Promise<void> => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+function iteratorOf(
+  service: SessionService,
+  sessionId: string,
+  turnId: string,
+  signal?: AbortSignal,
+): AsyncIterator<EngineEvent> {
+  return service.stream(sessionId, turnOf(turnId), signal)[Symbol.asyncIterator]();
+}
+
+/** 自首个 `next()` 起把一轮收完；首轮抛错时原样上抛。 */
+async function drain(
+  iterator: AsyncIterator<EngineEvent>,
+  first: Promise<IteratorResult<EngineEvent>>,
+): Promise<EngineEvent[]> {
+  const events: EngineEvent[] = [];
+  const firstResult = await first;
+  if (!firstResult.done) events.push(firstResult.value);
+  for (;;) {
+    const next = await iterator.next();
+    if (next.done === true) break;
+    events.push(next.value);
+  }
+  return events;
+}
+
+function gateRig(options: { max?: number } = {}) {
+  const gated = gatedAdapter();
+  const records: Recorded[] = [];
+  const audit = {
+    record: async (event: { status: string; action: string; payload?: Record<string, unknown> }) => {
+      records.push({ status: event.status, action: event.action, payload: event.payload });
+    },
+  } as unknown as AuditService;
+  const config =
+    options.max === undefined
+      ? undefined
+      : ({ session: { turnQueue: { max: options.max } } } as unknown as PlatformConfig);
+  const service = new SessionService(gated.adapter, audit, config);
+  return { service, records, ...gated };
+}
+
+/** 停用智能体的续接桩：`resumeSession` 在 agent 闸处 409 `AGENT_NOT_ACTIVE`。 */
+function suspendedAgentService(): SessionService {
+  const adapter = {
+    kind: 'stub',
+    capabilities: { multiSession: false, streaming: true, toolCalls: true, continuation: false },
+    async openSession() {
+      throw new Error('不该走到 openSession');
+    },
+    async closeSession() {},
+    async *streamTurn() {},
+  } as unknown as EngineAdapter;
+  const audit = { record: async () => undefined } as unknown as AuditService;
+  const bindings = {
+    async get(sessionId: string) {
+      return {
+        sessionId,
+        orgId: 'org-1',
+        userId: 'u1',
+        principalType: 'agent',
+        principalId: 'agt-1',
+        executorId: 'agt-1',
+        homeId: 'legacy',
+        state: 'active',
+        sourceVersion: 1,
+        projectedAt: null,
+        lastSeq: 0,
+        presetVersion: null,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      };
+    },
+    async readAgentStatus() {
+      return 'suspended';
+    },
+  };
+  return new SessionService(adapter, audit, undefined, undefined, undefined, bindings as never);
+}
+
+describe('SessionService 同会话串行闸（B37-I04）', () => {
+  it('判据 1/4/7：并发两轮第二轮排队（streamTurn 同时仅 1 轮）、FIFO 执行、两条审计 success 且第二轮标 queued', async () => {
+    const rig = gateRig();
+    const handle = await rig.service.open({ userId: 'u1', model: 'dsh-default' });
+
+    const first = iteratorOf(rig.service, handle.sessionId, 'turn-1');
+    const p1 = first.next();
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1']);
+
+    const second = iteratorOf(rig.service, handle.sessionId, 'turn-2');
+    const p2 = second.next();
+    await flush();
+    // 取闸点：改造前这里是 ['turn-1', 'turn-2']（两轮并行进了 adapter）
+    expect(rig.entered()).toEqual(['turn-1']);
+    expect(rig.maxActive()).toBe(1);
+
+    rig.release();
+    await drain(first, p1);
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2']);
+
+    rig.release();
+    await drain(second, p2);
+
+    const turns = rig.records.filter((r) => r.action === 'session.turn');
+    expect(turns.map((r) => r.status)).toEqual(['success', 'success']);
+    expect(turns[0]?.payload?.queued).toBe(false);
+    expect(turns[1]?.payload?.queued).toBe(true);
+    expect(typeof turns[1]?.payload?.queueWaitMs).toBe('number');
+    expect(Number(turns[1]?.payload?.queueWaitMs)).toBeGreaterThanOrEqual(0);
+    expect(rig.maxActive()).toBe(1);
+  });
+
+  it('判据 2：队列上限（session.turnQueue.max=1）满 → 新轮立刻 409 SESSION_BUSY + 正数 retryAfterMs，不进 adapter', async () => {
+    const rig = gateRig({ max: 1 });
+    const handle = await rig.service.open({ userId: 'u1', model: 'dsh-default' });
+
+    const first = iteratorOf(rig.service, handle.sessionId, 'turn-1');
+    const p1 = first.next();
+    await flush();
+    const second = iteratorOf(rig.service, handle.sessionId, 'turn-2');
+    const p2 = second.next();
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1']);
+
+    let busyError: unknown;
+    try {
+      await rig.service.stream(handle.sessionId, turnOf('turn-3'))[Symbol.asyncIterator]().next();
+    } catch (error) {
+      busyError = error;
+    }
+    // 改造前：没有任何错误，第三轮直接并行进了 adapter
+    expect(busyError).toMatchObject({ status: 409, code: 'SESSION_BUSY' });
+    const retryAfterMs = (busyError as SessionRegistryError).retryAfterMs;
+    expect(typeof retryAfterMs).toBe('number');
+    expect(Number(retryAfterMs)).toBeGreaterThan(0);
+    expect(Number(retryAfterMs)).toBeLessThanOrEqual(30_000);
+    expect(rig.entered()).toEqual(['turn-1']);
+
+    rig.release();
+    await drain(first, p1);
+    await flush();
+    rig.release();
+    await drain(second, p2);
+  });
+
+  it('判据 3：AGENT_NOT_ACTIVE 仍是 409 但 code 不同、且不带 retryAfterMs（网关据此判永久失败）', async () => {
+    const rig = gateRig({ max: 0 });
+    const handle = await rig.service.open({ userId: 'u1', model: 'dsh-default' });
+    const first = iteratorOf(rig.service, handle.sessionId, 'turn-1');
+    const p1 = first.next();
+    await flush();
+
+    let busyError: unknown;
+    try {
+      await rig.service.stream(handle.sessionId, turnOf('turn-2'))[Symbol.asyncIterator]().next();
+    } catch (error) {
+      busyError = error;
+    }
+    expect(busyError).toMatchObject({ status: 409, code: 'SESSION_BUSY' });
+    expect((busyError as SessionRegistryError).retryAfterMs).toBeGreaterThan(0);
+
+    let agentError: unknown;
+    try {
+      await suspendedAgentService().resumeSession('s-agent');
+    } catch (error) {
+      agentError = error;
+    }
+    expect(agentError).toMatchObject({ status: 409, code: 'AGENT_NOT_ACTIVE' });
+    expect((agentError as SessionRegistryError).retryAfterMs).toBeUndefined();
+    expect((busyError as SessionRegistryError).code).not.toBe((agentError as SessionRegistryError).code);
+
+    rig.release();
+    await drain(first, p1);
+  });
+
+  it('判据 5a：第一轮抛错后闸必须释放（finally），排队中的第二轮照常执行完', async () => {
+    const rig = gateRig();
+    const handle = await rig.service.open({ userId: 'u1', model: 'dsh-default' });
+
+    const first = iteratorOf(rig.service, handle.sessionId, 'turn-1');
+    const p1 = first.next();
+    await flush();
+    const second = iteratorOf(rig.service, handle.sessionId, 'turn-2');
+    const p2 = second.next();
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1']);
+
+    rig.releaseWithError(new EngineError('ENGINE_UNAVAILABLE', '引擎桥返回 HTTP 500', true));
+    await expect(drain(first, p1)).rejects.toMatchObject({ code: 'ENGINE_UNAVAILABLE' });
+    await flush();
+    // 闸真放了：第二轮才会真正下发
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2']);
+
+    rig.release();
+    const events = await drain(second, p2);
+    expect(events.map((event) => event.type)).toEqual(['stream.delta', 'stream.done']);
+    const turns = rig.records.filter((r) => r.action === 'session.turn');
+    expect(turns.map((r) => r.status)).toEqual(['failure', 'success']);
+    expect(turns[1]?.payload?.queued).toBe(true);
+  });
+
+  it('判据 5b：第一轮被客户端中断（abort）后闸必须释放，排队中的第二轮照常执行完', async () => {
+    const rig = gateRig();
+    const handle = await rig.service.open({ userId: 'u1', model: 'dsh-default' });
+    const controller = new AbortController();
+
+    const first = iteratorOf(rig.service, handle.sessionId, 'turn-1', controller.signal);
+    const p1 = first.next();
+    await flush();
+    const second = iteratorOf(rig.service, handle.sessionId, 'turn-2');
+    const p2 = second.next();
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1']);
+
+    controller.abort();
+    await expect(drain(first, p1)).rejects.toMatchObject({ code: 'CLIENT_ABORTED' });
+    await flush();
+    expect(rig.entered()).toEqual(['turn-1', 'turn-2']);
+
+    rig.release();
+    const events = await drain(second, p2);
+    expect(events.map((event) => event.type)).toEqual(['stream.delta', 'stream.done']);
+    const turns = rig.records.filter((r) => r.action === 'session.turn');
+    expect(turns.map((r) => r.status)).toEqual(['failure', 'success']);
+    expect(turns[1]?.payload?.queued).toBe(true);
+  });
+
+  it('判据 6/7：无并发时事件序列逐字不变，审计 payload 带 queued:false 且无 queueWaitMs', async () => {
+    const { service, records } = makeSession(makeAdapter('ok'));
+    const handle = await service.open({ userId: 'u1', model: 'dsh-default' });
+
+    const events: EngineEvent[] = [];
+    for await (const event of service.stream(handle.sessionId, { messages: [{ role: 'user', content: 'hi' }] })) {
+      events.push(event);
+    }
+    expect(events.map((event) => event.type)).toEqual(['stream.delta', 'stream.done']);
+
+    const turn = records.find((r) => r.action === 'session.turn');
+    expect(turn?.status).toBe('success');
+    expect(turn?.payload).toMatchObject({ queued: false });
+    expect(turn?.payload?.queueWaitMs).toBeUndefined();
+  });
+
+  // 这条用例放在本文件而不是 `session.controller.test.ts`：本 issue 白名单只含本测试文件，
+  // 而 409 的 **HTTP 载体**（状态码 + `Retry-After` 头 + 错误体）只能从控制器层看到。
+  it('判据 2（HTTP 载体）：内部 turn 端点把忙冲突回成 409 + Retry-After，错误体带 SESSION_BUSY 与 retryAfterMs', async () => {
+    const busy = new SessionRegistryError(409, 'SESSION_BUSY', '会话 s-1 正在处理上一轮', 1_500);
+    const sessions = {
+      stream: () => ({
+        [Symbol.asyncIterator]() {
+          return {
+            async next(): Promise<IteratorResult<EngineEvent>> {
+              throw busy;
+            },
+          };
+        },
+      }),
+    } as unknown as SessionService;
+    const controller = new SessionController(
+      { archive: { internalToken: 'internal-secret' } } as unknown as PlatformConfig,
+      sessions,
+    );
+    const headers: Record<string, string> = {};
+    let body = '';
+    let status = 0;
+    const res = {
+      setHeader: (name: string, value: string) => {
+        headers[name] = value;
+      },
+      write: (chunk: string) => {
+        body += chunk;
+        return true;
+      },
+      end: () => undefined,
+      status: (code: number) => {
+        status = code;
+        return res;
+      },
+    };
+
+    await controller.turn('internal-secret', 's-1', { messages: [] }, res);
+
+    expect(status).toBe(409);
+    expect(headers['retry-after']).toBe('2');
+    expect(JSON.parse(body.trim())).toMatchObject({
+      error: { code: 'SESSION_BUSY', message: '会话 s-1 正在处理上一轮', retryAfterMs: 1_500 },
+    });
   });
 });
