@@ -158,6 +158,18 @@ export interface TurnRequest {
    * 适配器随 turn 请求下传桥。未绑定/合成失败时缺省，桥回退静态 base patch（契约 §4.3）。
    */
   patch?: string;
+  /**
+   * B40-I12：本轮回复所针对的**入站通知**（由网关打进内部 turn 端点，平台侧只读不改）。
+   * 缺省 = 普通对话轮次，平台不注入任何回执提示（system 段与未加本字段时逐字一致）。
+   */
+  replyContext?: {
+    /** 网关为该批入站通知分配的批次号 */
+    batchId: string;
+    /** 原通知的发送者 MXID —— 结论回执应当发给谁 */
+    fromMxid: string;
+    /** 该批通知的发出时间（ISO 8601 文本）；缺省时回执段不出现时间短语 */
+    sentAt?: string;
+  };
 }
 
 /** 原语 5：event —— 引擎回流给平台的统一事件流 */
