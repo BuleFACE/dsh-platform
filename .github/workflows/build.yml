@@ -3,7 +3,7 @@
 # 发布策略（B27-I03，B30-I02 未改）：仅 main 分支构建后推送 ACR；feat/** 及其他 ref 只构建核验、不推送，
 #   避免功能分支镜像烧额度并与主干共用 v<run_number> 版本序列，被同步器按 created 排序误选。
 # B30-I02 测试镜像口径：workflow_dispatch 勾选 push_test_image 后，推送独立测试仓库名
-#   <image>-test，tag b30-<提交号前 7 位>；发布仓库名与 v<run_number> 口径不变。隔离原因：
+#   <image>-test，tag img-<提交号前 7 位>；发布仓库名与 v<run_number> 口径不变。隔离原因：
 #   同步器在清单缺失时按"最新创建"自动发现，测试镜像若落发布仓库名下，会被误选为升级目标。
 # B32 多架构口径：
 #   - 基镜像 base-node 由 base job 以 buildx 构建 linux/amd64,linux/arm64 双臂（此前为仓外手工 amd64 单臂）。
@@ -15,7 +15,7 @@
 #   - amd64 → ubuntu-latest，arm64 → ubuntu-24.04-arm（GitHub 托管 arm64 runner，公共仓免费）；
 #     两者各按 digest 推送单平台镜像（push-by-digest，不打最终 tag，不留 -amd64/-arm64 残留 tag）。
 #   - runtime-index job 用 `docker buildx imagetools create` 把两个 digest 合成 manifest list，
-#     最终 tag 与既有口径不变（main → v<run_number>；dispatch 勾选 → <image>-test:b30-<sha7>）。
+#     最终 tag 与既有口径不变（main → v<run_number>；dispatch 勾选 → <image>-test:img-<sha7>）。
 #   - 校验纪律：只看 index 不够，必须拉 arm64 子清单 config 断言 architecture=arm64。
 #   - 回退：arm64 托管 runner 不可用时，把 matrix 里 arm64 的 runner 换回 ubuntu-latest 并恢复 QEMU 步骤；
 #     失败面与耗时估算见 docs/design/B33-R1-运行时镜像双臂.md。
@@ -36,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       push_test_image:
-        description: '是否推送测试镜像（推到 <镜像名>-test 仓库名，tag b30-<sha 前 7 位>；不勾选仅构建核验、不推送）'
+        description: '是否推送测试镜像（推到 <镜像名>-test 仓库名，tag img-<sha 前 7 位>；不勾选仅构建核验、不推送）'
         type: boolean
         default: false
       demo_tag:
@@ -246,11 +246,11 @@ jobs:
             echo "tag=v${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
             echo "本次 ref=${GITHUB_REF}：构建后推送发布仓库 ${IMAGE}:v${GITHUB_RUN_NUMBER}"
           elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${{ inputs.push_test_image }}" = "true" ]; then
-            # B30-I02 测试口径：手动触发且勾选推送测试镜像 → <image>-test:b30-<sha 前 7 位>
+            # B30-I02 测试口径：手动触发且勾选推送测试镜像 → <image>-test:img-<sha 前 7 位>
             echo "push=true" >> "$GITHUB_OUTPUT"
             echo "repo=${IMAGE}-test" >> "$GITHUB_OUTPUT"
-            echo "tag=b30-${SHA7}" >> "$GITHUB_OUTPUT"
-            echo "手动触发且勾选推送测试镜像：推送 ${IMAGE}-test:b30-${SHA7}"
+            echo "tag=img-${SHA7}" >> "$GITHUB_OUTPUT"
+            echo "手动触发且勾选推送测试镜像：推送 ${IMAGE}-test:img-${SHA7}"
           else
             echo "push=false" >> "$GITHUB_OUTPUT"
             echo "repo=${IMAGE}" >> "$GITHUB_OUTPUT"
@@ -296,8 +296,8 @@ jobs:
           elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${{ inputs.push_test_image }}" = "true" ]; then
             echo "push=true" >> "$GITHUB_OUTPUT"
             echo "repo=${IMAGE}-test" >> "$GITHUB_OUTPUT"
-            echo "tag=b30-${SHA7}" >> "$GITHUB_OUTPUT"
-            echo "手动触发且勾选推送测试镜像：合成后推送 ${IMAGE}-test:b30-${SHA7}"
+            echo "tag=img-${SHA7}" >> "$GITHUB_OUTPUT"
+            echo "手动触发且勾选推送测试镜像：合成后推送 ${IMAGE}-test:img-${SHA7}"
           else
             echo "push=false" >> "$GITHUB_OUTPUT"
             echo "repo=${IMAGE}" >> "$GITHUB_OUTPUT"
