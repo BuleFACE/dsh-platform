@@ -311,10 +311,12 @@ export class SessionService {
   }
 
   /**
-   * 每轮装配 system prompt：**先注入对话者身份（R1-F），再叠加四库上下文**。
+   * 每轮装配 system prompt：**先注入对话者身份（R1-F），再叠加回执上下文（B40-I12），最后四库上下文**。
    *
    * - 对话者身份**不依赖** gateway 开关：没配四库网关（`if (!this.gateway)`）或四库检索失败时，
    *   仍然注入【对话者】段，只是没有四库块——身份是会话最基本信息，不能挂在可选组件后面；
+   * - 回执上下文同理**不依赖** gateway（`turn.replyContext` 缺失时该段是空串，由 `composeSystemPrompt`
+   *   丢弃，system 段与未加本字段前逐字一致）；
    * - 身份只进 messages 文本，不写进 turn 其它字段，也不进 env / 命令行（H1：引擎进程不得出现 uid / org_id / token）；
    * - 四库检索失败不阻断对话（记录 gateway.context failure 审计），避免远端 401/5xx 把整个会话打死；
    * - 两段合成为单条 system message：对话者在前，四库块顺序与 `renderContextPrompt` 一致（既有行为不变）。
@@ -330,8 +332,13 @@ export class SessionService {
      */
     const normalizedTurn = normalizeTurnShape(turn);
     const speakerPrompt = renderSpeakerPrompt(speakerOf(handle));
+    /**
+     * B40-I12：回执段紧接【对话者】之后、四库块之前（`composeSystemPrompt` 过滤空串，
+     * 故本段为空时合成结果与加本功能前逐字一致）。
+     */
+    const replyPrompt = renderReplyContextPrompt(normalizedTurn.replyContext);
     const withSpeaker = (contextPrompt: string): TurnRequest => {
-      const systemPrompt = composeSystemPrompt(speakerPrompt, contextPrompt);
+      const systemPrompt = composeSystemPrompt(speakerPrompt, replyPrompt, contextPrompt);
       if (systemPrompt === '') return normalizedTurn;
       // 归一化保证 `normalizedTurn.messages` 恒为数组，此展开不再是崩溃点（原 `turn.messages is not iterable`）。
       return { ...normalizedTurn, messages: [{ role: 'system', content: systemPrompt }, ...normalizedTurn.messages] };
@@ -824,4 +831,30 @@ function normalizeTurnShape(turn: TurnRequest): TurnRequest {
   const messages: ChatMessage[] =
     typeof maybe.text === 'string' && maybe.text !== '' ? [{ role: 'user', content: maybe.text }] : [];
   return { ...turn, messages };
+}
+
+/**
+ * B40-I12：渲染【回执上下文】段——让管家知道「这条回复是对谁的哪批通知」。
+ *
+ * 起因：B 在会话里回一句「同意」，管家只看得到【对话者=B】，不知道通知是谁发的，
+ * 于是 A/B 之间断链的最后一跳（把结论回执转给 A）走不通。
+ *
+ * 口径（issue #480 §2）：
+ * - 纯文本段，**不预埋 JSON 结构**（会话上下文改 JSON 属 #475，届时由其并入信封）；
+ * - 本段与【对话者】同一份 system message 内，由 `composeSystemPrompt` 拼接，**不另开 message**；
+ * - `replyContext` 缺失 / `fromMxid` 非字符串或去空白后为空 ⇒ 返回空串（`composeSystemPrompt`
+ *   丢弃空段，system prompt 与加本功能前逐字一致）；
+ * - `batchId` 同样要求非空字符串：缺它就会渲染出「批次 undefined」，宁可不注入；
+ * - `sentAt` 缺失 ⇒ 整个「于 <时间>」短语省略（不出现 `undefined` / 空括号）。
+ */
+function renderReplyContextPrompt(replyContext: TurnRequest['replyContext']): string {
+  const fromMxid = typeof replyContext?.fromMxid === 'string' ? replyContext.fromMxid.trim() : '';
+  const batchId = typeof replyContext?.batchId === 'string' ? replyContext.batchId.trim() : '';
+  if (fromMxid === '' || batchId === '') return '';
+  const sentAt = typeof replyContext?.sentAt === 'string' ? replyContext.sentAt.trim() : '';
+  const sentAtPhrase = sentAt === '' ? '' : `于 ${sentAt} `;
+  return [
+    `【回执上下文】本条是对 ${fromMxid} ${sentAtPhrase}发出的通知（批次 ${batchId}）的回复。`,
+    `若对方表示同意/确认/签单，应把结论回执发给 ${fromMxid}。`,
+  ].join('\n');
 }

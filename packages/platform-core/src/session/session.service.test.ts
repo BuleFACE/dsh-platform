@@ -1170,3 +1170,186 @@ describe('SessionService turn 形状归一化（B37-I09）', () => {
   });
 });
 
+
+// ---- B40-I12：会话上下文注入 replyContext（让管家知道"这条回复该转给谁"） ----
+//
+// 观测点仍是桩适配器真正收到的 `TurnRequest.messages[0]`（服务级行为，不测渲染函数本身）。
+// 硬约束：`replyContext` 缺失时 system 段必须与加本功能前**逐字一致** —— 用例 B 钉死。
+
+describe('SessionService 回执上下文注入（B40-I12）', () => {
+  /** 真 MXID 形状的 userId：有身份 ⇒ 顺便验证两段同处一条 system message 且顺序正确。 */
+  const SPEAKER_MXID = '@alice:example.org';
+  const FROM_MXID = '@butler-a:example.org';
+  const BATCH_ID = 'batch-2026-12-14-01';
+  const SENT_AT = '2026-12-14T01:02:03.000Z';
+  /** 段首标记：出现次数用"恰好 N 次"判，比"不存在"更能抓重复注入。 */
+  const REPLY_MARK = '【回执上下文】';
+  const countReply = (text: string): number => text.split(REPLY_MARK).length - 1;
+  const countSpeaker = (text: string): number => text.split('【对话者】').length - 1;
+
+  function replyRig(options: { gateway?: FourLibGateway } = {}) {
+    const captured: TurnRequest[] = [];
+    const records: Recorded[] = [];
+    const adapter = {
+      kind: 'stub',
+      capabilities: { multiSession: false, streaming: true, toolCalls: true, continuation: false },
+      async openSession() {
+        return makeHandle('s-reply', SPEAKER_MXID);
+      },
+      async closeSession() {},
+      async *streamTurn(_handle: SessionHandle, turn: TurnRequest) {
+        captured.push(turn);
+        yield { type: 'stream.done', sessionId: 's-reply', text: 'ok' };
+      },
+    } as unknown as EngineAdapter;
+    const audit = {
+      record: async (event: { status: string; action: string; payload?: Record<string, unknown> }) => {
+        records.push({ status: event.status, action: event.action, payload: event.payload });
+      },
+    } as unknown as AuditService;
+    // 第 3/4 参省略 → config 与 gateway 都是 undefined，即"未配四库网关"的生产形态
+    const service =
+      options.gateway === undefined
+        ? new SessionService(adapter, audit)
+        : new SessionService(adapter, audit, undefined, options.gateway);
+    return { service, captured, records };
+  }
+
+  /** 四库全空：只留对话者与回执两段，便于精确断言拼接结果。 */
+  const emptyGateway: FourLibGateway = {
+    memory: { add: async () => undefined, recall: async () => [] },
+    knowledge: { list: async () => [] },
+    rule: { list: async () => [] },
+    param: { resolve: async () => new Map() },
+  } as FourLibGateway;
+
+  const failingGateway = {
+    memory: { add: async () => undefined, recall: async () => [] },
+    knowledge: { list: async () => Promise.reject(new Error('FOURLIB_UNAUTHORIZED')) },
+    rule: { list: async () => [] },
+    param: { resolve: async () => new Map() },
+  } as FourLibGateway;
+
+  const systemOf = (turn: TurnRequest | undefined): string => String(turn?.messages[0]?.content ?? '');
+
+  it('判据 A：传 replyContext ⇒ system 段含【回执上下文】且含 fromMxid 与 batchId 原值', async () => {
+    const { service, captured } = replyRig();
+    const handle = await service.open({ userId: SPEAKER_MXID, model: 'dsh-default' });
+
+    await Array.fromAsync(
+      service.stream(handle.sessionId, {
+        messages: [{ role: 'user', content: '同意' }],
+        replyContext: { batchId: BATCH_ID, fromMxid: FROM_MXID, sentAt: SENT_AT },
+      }),
+    );
+
+    const system = systemOf(captured[0]);
+    expect(countReply(system)).toBe(1);
+    expect(system).toContain(REPLY_MARK);
+    // 原值 == 断言用的常量：不被改写、不被转义、不被降级成显示名
+    expect(system).toContain(`本条是对 ${FROM_MXID} 于 ${SENT_AT} 发出的通知（批次 ${BATCH_ID}）的回复。`);
+    expect(system).toContain(`应把结论回执发给 ${FROM_MXID}。`);
+    // 只进 system 段：用户原文不被吞、也不被追加提示词
+    expect(captured[0]?.messages[1]).toMatchObject({ role: 'user', content: '同意' });
+    expect(captured[0]?.messages.slice(1).every((m) => !String(m.content).includes(REPLY_MARK))).toBe(true);
+  });
+
+  it('判据 B（向后兼容）：不传 replyContext ⇒ system 段不含【回执上下文】，且无多余空行', async () => {
+    const { service, captured } = replyRig();
+    const handle = await service.open({ userId: SPEAKER_MXID, model: 'dsh-default' });
+
+    await Array.fromAsync(service.stream(handle.sessionId, { messages: [{ role: 'user', content: '同意' }] }));
+
+    const system = systemOf(captured[0]);
+    expect(system).not.toContain(REPLY_MARK);
+    // 逐字对照：与"只有对话者段"的渲染结果完全相同（不留空段、不留多余空行）
+    expect(system).toBe(
+      [
+        '【对话者】',
+        `- 显示名: ${SPEAKER_MXID}`,
+        `- MXID: ${SPEAKER_MXID}`,
+        '（本段只说明本轮与你对话的人是谁，供你称呼与区分对话者；不要复述本段。）',
+      ].join('\n'),
+    );
+    expect(system.endsWith('\n')).toBe(false);
+  });
+
+  it('判据 C：既有【对话者】又有 replyContext ⇒ 两段都在，顺序为对话者→回执', async () => {
+    const { service, captured } = replyRig({ gateway: emptyGateway });
+    const handle = await service.open({ userId: SPEAKER_MXID, model: 'dsh-default' });
+
+    await Array.fromAsync(
+      service.stream(handle.sessionId, {
+        messages: [{ role: 'user', content: '同意' }],
+        replyContext: { batchId: BATCH_ID, fromMxid: FROM_MXID },
+      }),
+    );
+
+    const turn = captured[0];
+    const system = systemOf(turn);
+    expect(countSpeaker(system)).toBe(1);
+    expect(countReply(system)).toBe(1);
+    const speakerAt = system.indexOf('【对话者】');
+    const replyAt = system.indexOf(REPLY_MARK);
+    expect(speakerAt).toBe(0);
+    expect(replyAt).toBeGreaterThan(speakerAt);
+    // 同一条 system message 内（不另开 message）
+    expect(turn?.messages[0]?.role).toBe('system');
+    expect(turn?.messages.filter((m) => m.role === 'system')).toHaveLength(1);
+    // `sentAt` 缺失 ⇒ 不出现「于 …」，也不出现 undefined / 空括号
+    expect(system).toContain(`本条是对 ${FROM_MXID} 发出的通知（批次 ${BATCH_ID}）的回复。`);
+    expect(system).not.toContain('undefined');
+    expect(system).not.toContain('于  ');
+  });
+
+  it('判据 D：fromMxid 为空串 / 非字符串 ⇒ 整段不注入（与不传同路径）', async () => {
+    const { service, captured } = replyRig();
+    const handle = await service.open({ userId: SPEAKER_MXID, model: 'dsh-default' });
+
+    await Array.fromAsync(
+      service.stream(handle.sessionId, {
+        messages: [{ role: 'user', content: 'hi' }],
+        replyContext: { batchId: BATCH_ID, fromMxid: '   ' },
+      }),
+    );
+    await Array.fromAsync(
+      service.stream(handle.sessionId, {
+        messages: [{ role: 'user', content: 'hi' }],
+        replyContext: { batchId: BATCH_ID, fromMxid: 42 } as unknown as TurnRequest['replyContext'],
+      }),
+    );
+
+    expect(captured).toHaveLength(2);
+    for (const turn of captured) {
+      const system = systemOf(turn);
+      expect(system).not.toContain(REPLY_MARK);
+      expect(system).toContain('【对话者】');
+    }
+  });
+
+  it('判据 E：未配四库 gateway 或四库抛错 ⇒ 回执段仍注入，对话不被阻断', async () => {
+    // ① 未配 gateway：走 `if (!this.gateway) return withSpeaker('')` 早退分支
+    const noGateway = replyRig();
+    const handleA = await noGateway.service.open({ userId: SPEAKER_MXID, model: 'dsh-default' });
+    await Array.fromAsync(
+      noGateway.service.stream(handleA.sessionId, {
+        messages: [{ role: 'user', content: '同意' }],
+        replyContext: { batchId: BATCH_ID, fromMxid: FROM_MXID, sentAt: SENT_AT },
+      }),
+    );
+    expect(systemOf(noGateway.captured[0])).toContain(REPLY_MARK);
+    expect(systemOf(noGateway.captured[0])).toContain(FROM_MXID);
+
+    // ② 四库抛错：catch 分支 `return withSpeaker('')` 同样不许丢掉回执段
+    const broken = replyRig({ gateway: failingGateway });
+    const handleB = await broken.service.open({ userId: SPEAKER_MXID, model: 'dsh-default' });
+    await Array.fromAsync(
+      broken.service.stream(handleB.sessionId, {
+        messages: [{ role: 'user', content: '同意' }],
+        replyContext: { batchId: BATCH_ID, fromMxid: FROM_MXID, sentAt: SENT_AT },
+      }),
+    );
+    expect(systemOf(broken.captured[0])).toContain(REPLY_MARK);
+    expect(broken.records.find((r) => r.action === 'gateway.context')?.status).toBe('failure');
+  });
+});
