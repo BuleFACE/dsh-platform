@@ -102,6 +102,12 @@ export class SessionService {
   private readonly bindingAttempts = new Map<string, number>();
   /** B37-I04：per-session 串行闸；空闲即摘表项，不随会话数增长。 */
   private readonly turnGates = new Map<string, SessionTurnGate>();
+  /**
+   * B37.5-I13：按会话记住的**对话者显示名**（`POST /internal/sessions` 的 `speakerDisplayName`）。
+   * 与 `userId` 同级的会话元数据，只活在进程内：显示名是展示元数据，不落 PG（`session_binding` 不加列）。
+   * 随 `close` / `deleteSession` / `dropHandle` 摘除，不随会话数增长。
+   */
+  private readonly speakerNames = new Map<string, string>();
 
   constructor(
     @Inject(ENGINE_ADAPTER) private readonly adapter: EngineAdapter,
@@ -136,6 +142,16 @@ export class SessionService {
       throw error;
     }
     this.handles.set(handle.sessionId, handle);
+    /**
+     * B37.5-I13：记住本会话的对话者显示名（`speakerDisplayName`，与 `userId` 同级从 `/internal/sessions` 进来）。
+     * 语义 = **最近一次非空值优先，缺失/空白不覆盖**：
+     * - 首次带名 ⇒ 记住，本会话后续每一轮 `withContext` 都取用；
+     * - 重开会话（同 `sessionId`）但请求里没带 / 带了空串或纯空白 ⇒ **保留**已记住的值，
+     *   否则网关一次退化请求就会把「张朔源」永久降级回 MXID；
+     * - 重开时明确带了另一个非空名 ⇒ 覆盖（显示名会变，最近值才是真的）。
+     */
+    const speakerDisplayName = readSpeakerDisplayName(request);
+    if (speakerDisplayName !== undefined) this.speakerNames.set(handle.sessionId, speakerDisplayName);
     await this.audit.record({
       actor: request.userId,
       scope: 'user',
@@ -307,6 +323,8 @@ export class SessionService {
       // B29-I05：句柄摘除后绑定兜底状态一并清理，避免 Set/Map 随会话数无限增长。
       this.boundSessions.delete(sessionId);
       this.bindingAttempts.delete(sessionId);
+      // B37.5-I13：显示名随句柄一起摘除（会话关掉即无对话者，重开时由新请求重新带）。
+      this.speakerNames.delete(sessionId);
     }
   }
 
@@ -331,7 +349,12 @@ export class SessionService {
      * 这两条路径仍会把 `{ text }`（`messages` 为 undefined）原样交给适配器。
      */
     const normalizedTurn = normalizeTurnShape(turn);
-    const speakerPrompt = renderSpeakerPrompt(speakerOf(handle));
+    /**
+     * B37.5-I13：显示名优先取本会话记住的 `speakerDisplayName`（来自 `open`），取不到才回落到
+     * `speakerOf` 的既有口径（`handle.displayName` → `renderSpeakerPrompt` 的 MXID 降级），
+     * 故 `speakerDisplayName` 缺失时 system 段与加本字段前**逐字一致**。
+     */
+    const speakerPrompt = renderSpeakerPrompt(speakerOf(handle, this.speakerNames.get(handle.sessionId)));
     /**
      * B40-I12：回执段紧接【对话者】之后、四库块之前（`composeSystemPrompt` 过滤空串，
      * 故本段为空时合成结果与加本功能前逐字一致）。
@@ -612,6 +635,8 @@ export class SessionService {
    */
   dropHandle(sessionId: string): boolean {
     const existed = this.handles.delete(sessionId);
+    // B37.5-I13：强制回收同样摘掉会话元数据，避免显示名表项随回收流程留残留。
+    this.speakerNames.delete(sessionId);
     return existed;
   }
 
@@ -683,6 +708,8 @@ export class SessionService {
         this.handles.delete(sessionId);
         this.boundSessions.delete(sessionId);
         this.bindingAttempts.delete(sessionId);
+        // B37.5-I13：与句柄 / 绑定兜底状态同步摘除，不留进程内残留。
+        this.speakerNames.delete(sessionId);
       }
     }
     if (binding) {
@@ -797,14 +824,35 @@ function toRegistryEntry(binding: SessionBinding): SessionRegistryEntry {
  *
  * - 网关把消息发送者 `senderMxid` 当 `userId` 传进会话（dsh-matrix-gateway app.ts:219,228），
  *   桥适配器再原样回带成 `SessionHandle.userId`，所以这里的 `userId` 即对话者 MXID；
- * - 显示名：当前链路**没有**下推（`SessionHandle` 无显示名字段，共享契约 `@dsh/shared` 不在本 issue 白名单）。
- *   适配器若已在句柄上额外回带 `displayName`（例如后续网关把 `senderDisplayName` 放进 open metadata 并由桥回带），
- *   这里就地取用；取不到一律返回缺省，由 `renderSpeakerPrompt` 降级为 MXID，不阻断对话。
+ * - 显示名取用优先级（B37.5-I13）：
+ *   1. `speakerDisplayName`（本会话从 `POST /internal/sessions` 记住的值，人读名，如「张朔源」）；
+ *   2. 没有 ⇒ 既有口径：句柄上若额外回带了 `displayName` 就用，再没有则返回缺省，
+ *      由 `renderSpeakerPrompt` 降级为 MXID —— 这一段**逐字不变**，保证缺字段时 system 段不变；
+ * - 空串 / 纯空白一律按「没有」处理（不在 `displayName` 里塞空值，避免渲染出「显示名: 」空行），
+ *   且不会阻断对话。
  */
-function speakerOf(handle: SessionHandle): SpeakerContext {
+function speakerOf(handle: SessionHandle, speakerDisplayName?: string): SpeakerContext {
+  const remembered = typeof speakerDisplayName === 'string' ? speakerDisplayName.trim() : '';
+  if (remembered !== '') return { mxid: handle.userId, displayName: remembered };
   const maybeName = (handle as SessionHandle & { displayName?: unknown }).displayName;
   const displayName = typeof maybeName === 'string' ? maybeName : undefined;
   return { mxid: handle.userId, ...(displayName === undefined ? {} : { displayName }) };
+}
+
+/**
+ * B37.5-I13：从 open 请求体读 `speakerDisplayName`（接口约定见 issue #482 §3，字段名不再改）。
+ *
+ * 不在 `packages/shared` 的 `SessionOpenRequest` 上加字段：控制器是 `@Body()` 直通、全仓无 ValidationPipe，
+ * 新字段本来就能进来，运行时按结构读即可（与 `speakerOf` 读 `handle.displayName` 同一写法），
+ * 这样本单不动共享 DTO、不牵动网关仓的编译单元。
+ *
+ * 判据：非字符串 / 缺失 / 去空白后为空 ⇒ `undefined`（= 按缺失处理，行为不变）。
+ */
+function readSpeakerDisplayName(request: SessionOpenRequest): string | undefined {
+  const raw = (request as SessionOpenRequest & { speakerDisplayName?: unknown }).speakerDisplayName;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed === '' ? undefined : trimmed;
 }
 
 /**

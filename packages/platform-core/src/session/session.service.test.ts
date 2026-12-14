@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EngineError, type ChatMessage, type EngineAdapter, type EngineEvent, type SessionHandle, type TurnRequest } from '@dsh/shared';
+import { EngineError, type ChatMessage, type EngineAdapter, type EngineEvent, type SessionHandle, type SessionOpenRequest, type TurnRequest } from '@dsh/shared';
 import { SessionRegistryError, SessionService } from './session.service.js';
 import { SessionController } from './session.controller.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -1351,5 +1351,127 @@ describe('SessionService 回执上下文注入（B40-I12）', () => {
     );
     expect(systemOf(broken.captured[0])).toContain(REPLY_MARK);
     expect(broken.records.find((r) => r.action === 'gateway.context')?.status).toBe('failure');
+  });
+});
+
+// ---- B37.5-I13：【对话者】显示名（`speakerDisplayName` 从 `POST /internal/sessions` 进来） ----
+//
+// 现场：管家在【对话者】段里显示的是 MXID（`@zhangshuoyuan:172.28.99.90`），不是「张朔源」。
+// 本组用例的观测点仍是桩适配器真正收到的 `TurnRequest.messages[0]`（与 B35-I15 / B40-I12 同口径），
+// 判据 B 用**整串比对**锁死「不带新字段时 system 段逐字不变」。
+
+describe('SessionService 对话者显示名（B37.5-I13）', () => {
+  /** 真 MXID 形状：`speakerOf` 拿它当 mxid，显示名缺失时按既有逻辑把 MXID 当显示名（降级）。 */
+  const SPEAKER_MXID = '@zhangshuoyuan:172.28.99.90';
+  const DISPLAY_NAME = '张朔源';
+  const OTHER_NAME = '张朔源（改名后）';
+  const SPEAKER_TAIL = '（本段只说明本轮与你对话的人是谁，供你称呼与区分对话者；不要复述本段。）';
+
+  /**
+   * `POST /internal/sessions` 的请求体：控制器是 `@Body()` 直通、共享 DTO 上没有该字段
+   * （本单不动 `@dsh/shared`），所以这里按结构补一个可选字段来构造入参。
+   */
+  interface OpenBody extends SessionOpenRequest {
+    speakerDisplayName?: string;
+  }
+
+  function nameRig() {
+    const captured: TurnRequest[] = [];
+    const adapter = {
+      kind: 'stub',
+      capabilities: { multiSession: true, streaming: true, toolCalls: true, continuation: false },
+      async openSession(request: SessionOpenRequest) {
+        return makeHandle(request.sessionId ?? 's-name', SPEAKER_MXID);
+      },
+      async closeSession() {},
+      async *streamTurn(_handle: SessionHandle, turn: TurnRequest) {
+        captured.push(turn);
+        yield { type: 'stream.done', sessionId: 's-name', text: 'ok' };
+      },
+    } as unknown as EngineAdapter;
+    const audit = { record: async () => undefined } as unknown as AuditService;
+    // 第 3/4 参省略 ⇒ `config` / `gateway` 都是 undefined（未配四库网关的生产形态）：
+    // 只剩【对话者】段，system 段可以整串比对。
+    const service = new SessionService(adapter, audit);
+    const openWith = (speakerDisplayName?: string, sessionId = 's-name'): Promise<SessionHandle> =>
+      service.open({ userId: SPEAKER_MXID, model: 'dsh-default', sessionId, speakerDisplayName } as OpenBody);
+    const runTurn = async (sessionId = 's-name'): Promise<string> => {
+      await Array.fromAsync(service.stream(sessionId, { messages: [{ role: 'user', content: 'hi' }] }));
+      return String(captured[captured.length - 1]?.messages[0]?.content ?? '');
+    };
+    return { service, captured, openWith, runTurn };
+  }
+
+  /** 改动前（无 `speakerDisplayName`）的 system 段原文：显示名降级为 MXID —— 兼容判据的逐字基准。 */
+  const BASELINE_SYSTEM = ['【对话者】', `- 显示名: ${SPEAKER_MXID}`, `- MXID: ${SPEAKER_MXID}`, SPEAKER_TAIL].join('\n');
+
+  it('判据 A：传 speakerDisplayName ⇒ 显示名人读名，MXID 仍在', async () => {
+    const rig = nameRig();
+    await rig.openWith(DISPLAY_NAME);
+    const system = await rig.runTurn();
+
+    expect(system).toContain('- 显示名: 张朔源');
+    expect(system).toContain(`- MXID: ${SPEAKER_MXID}`);
+    // 整串：只在「显示名」那一行换成人读名，其余逐字不变（MXID 行、说明行、无多余空行）
+    expect(system).toBe(
+      ['【对话者】', `- 显示名: ${DISPLAY_NAME}`, `- MXID: ${SPEAKER_MXID}`, SPEAKER_TAIL].join('\n'),
+    );
+    // 只进 system 段：用户原文不被吞、不被改写
+    expect(rig.captured[0]?.messages[1]).toMatchObject({ role: 'user', content: 'hi' });
+  });
+
+  it('判据 B（锁死兼容）：不传 speakerDisplayName ⇒ system 段逐字等于改动前', async () => {
+    const rig = nameRig();
+    await rig.openWith();
+    const system = await rig.runTurn();
+
+    expect(system).toBe(BASELINE_SYSTEM);
+    expect(system.endsWith('\n')).toBe(false);
+    // 反向证明：没有把 MXID 记成「显示名」存进新字段（否则这条会红）
+    expect(system.split('\n')).toHaveLength(4);
+  });
+
+  it('判据 C：空串 / 纯空白 ⇒ 按缺失处理，不渲染「显示名: 」空行', async () => {
+    for (const blank of ['', '   ', '\t\n ']) {
+      const rig = nameRig();
+      await rig.openWith(blank);
+      const system = await rig.runTurn();
+      expect(system).toBe(BASELINE_SYSTEM);
+      expect(system).not.toContain('- 显示名: \n');
+      expect(system).not.toBe(['【对话者】', '- 显示名: ', `- MXID: ${SPEAKER_MXID}`, SPEAKER_TAIL].join('\n'));
+    }
+
+    // 非字符串（上游发错类型）也不允许炸，按缺失处理
+    const rig = nameRig();
+    await rig.service.open({
+      userId: SPEAKER_MXID,
+      model: 'dsh-default',
+      sessionId: 's-name',
+      speakerDisplayName: 42,
+    } as unknown as SessionOpenRequest);
+    expect(await rig.runTurn()).toBe(BASELINE_SYSTEM);
+  });
+
+  it('判据 D：同会话先带后不带 ⇒ 用记住的值；再带新名 ⇒ 覆盖为最新（最近一次非空值优先）', async () => {
+    const rig = nameRig();
+    // 第一轮：带名
+    await rig.openWith(DISPLAY_NAME);
+    expect(await rig.runTurn()).toContain(`- 显示名: ${DISPLAY_NAME}`);
+    // 第二轮：同会话不重开、请求里没有该字段 ⇒ 仍是记住的值
+    expect(await rig.runTurn()).toContain(`- 显示名: ${DISPLAY_NAME}`);
+    // 网关重开同一会话但这次没带名（退化请求）⇒ 不许把显示名降级回 MXID
+    await rig.openWith(undefined);
+    const remembered = await rig.runTurn();
+    expect(remembered).toContain(`- 显示名: ${DISPLAY_NAME}`);
+    expect(remembered).not.toBe(BASELINE_SYSTEM);
+    // 明确带了另一个非空名 ⇒ 覆盖（显示名会变，最近值才是真的）
+    await rig.openWith(OTHER_NAME);
+    const renamed = await rig.runTurn();
+    expect(renamed).toContain(`- 显示名: ${OTHER_NAME}`);
+    // 覆盖后「显示名」那一行只有新名字（旧值不残留，也不出现两行显示名）
+    expect(renamed.split('\n').filter((l) => l.startsWith('- 显示名:'))).toEqual([`- 显示名: ${OTHER_NAME}`]);
+    // 会话隔离：另一会话不带名 ⇒ 不受上面会话影响，回到既有口径
+    await rig.openWith(undefined, 's-other');
+    expect(await rig.runTurn('s-other')).toBe(BASELINE_SYSTEM);
   });
 });
