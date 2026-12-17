@@ -16,7 +16,6 @@
     "sim": "node scripts/sim/run-sim.mjs",
     "sim:verify": "node scripts/sim/run-sim.mjs --verify",
     "sim:no-build": "node scripts/sim/run-sim.mjs --no-build",
-    "demo": "node scripts/sim/run-demo.mjs",
     "clean": "pnpm -r run clean"
   },
   "devDependencies": {
