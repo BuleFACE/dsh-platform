@@ -29,12 +29,6 @@ secrets/
 **/secrets.yaml
 .credentials.yaml
 
-# 门户源码（独立仓库 librechat-dsh，体积大，不入本仓库）
-# 仅保留二开必需的配置文件，便于复现
-packages/portal/librechat/*
-!packages/portal/librechat/librechat.yaml
-!packages/portal/librechat/librechat.example.yaml
-
 # 本机运行时 / 本地存档
 runtime/
 .archive-store/

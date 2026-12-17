@@ -7,8 +7,6 @@ export default tseslint.config(
       '**/dist/**',
       '**/node_modules/**',
       '**/coverage/**',
-      'packages/portal/librechat/**',
-      'packages/desktop/dist/**',
     ],
   },
   js.configs.recommended,

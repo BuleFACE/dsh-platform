@@ -11,7 +11,7 @@ DSH Agent 不是一个聊天框，是一层「Agent 供给能力」：用户按�
 |---|---|
 | 设计 | 基线 v1 收口（§0–§13，2632 行）+ AaaS 目标态 R1–R9 详细设计已出，决策项基本拍完 |
 | 代码 | 脚手架最小集已跑通：门户 ↔ platform-core ↔ engine-bridge ↔ 引擎，真实流式回复、刷新后会话持久化已验证 |
-| 运行 | 测试 VM（x86 Debian 13 + k3s）常态在线，门户 `http://192.168.66.10:30180` |
+| 运行 | 测试 VM 常态在线，门户入口由外部门户仓提供 |
 | 建设方式 | **脚手架 + 积木**：先立最小集，之后每个增量都是一块可独立合入、可独立回滚的积木 |
 
 积木清单与排期见 [`docs/开发计划-脚手架增量-26批起-20261202.md`](docs/开发计划-脚手架增量-26批起-20261202.md)。
@@ -19,7 +19,7 @@ DSH Agent 不是一个聊天框，是一层「Agent 供给能力」：用户按�
 ## 架构
 
 ```
-用户 ──► 门户（LibreChat 二开，会话/RBAC/市场页）        NodePort 30180
+用户 ──► 门户（外部门户仓提供，会话/RBAC/市场页）
            │  /api/dsh-admin/*   管理代理 ──► platform-core /admin/*
            │  /api/dsh-chat/*    轻量对话 ──► platform-core /v1/chat/completions
            │  custom endpoint ────────────► platform-core /v1（OpenAI 兼容门面）
@@ -43,16 +43,15 @@ packages/
   shared/               引擎适配器契约 + OpenAI 兼容门面 + mock 引擎
   platform-core/        NestJS 核心服务：/v1、/admin、/healthz；admin/c7/session/archive/audit/mcp/facade/fourlib
   engine-bridge/        会话桥：接 C7、管引擎进程、吐会话事件
-  scheduler/            Pod 生命周期管理（暖池已删，改为按需创建 + 粘滞复用）
+  agentd/               命令消费者（B33-I11-r2）
   dsh-plugin-agent-memory/ 记忆插件（DSH 原生插件形态）
   dsh-plugin-event-seam/   事件接缝插件
-  desktop/              Electron 桌面壳
-  portal/               门户二开落点（源码在独立仓 librechat-dsh，此处只放 librechat.yaml）
+  session-persistence-nats/ 会话持久化 NATS 接缝
 deploy/
-  docker/               platform-core / engine-bridge / portal 三个 Dockerfile
-  k8s/ deps/ ...        k3s 清单：服务、依赖中间件、各组件部署
+  docker/               各组件 Dockerfile（构建上下文＝仓根）
+  engine/               引擎构建件（Phase-1 遗留）
   overlays/prod/        生产覆盖层
-  pipeline/             交付 runbook
+  platform-core/        platform-core k8s 清单
 docs/
   baseline/             设计基线 v1 全套（基线、说明书 v1.9、专题设计、台账、索引、自检）
   aaas/                 AaaS 大评审与目标态详细设计（R1–R9、差距矩阵、迭代路线图）
@@ -60,11 +59,21 @@ docs/
   evidence/             实测与验证报告
   team/                 团队协作规范模板
   research/             研究记录（被基线引用的取证材料）
-  *.md                  技术契约与事实（引擎 API、四库端点、内网限制、ARM64、桌面壳…）
+  *.md                  技术契约与事实（引擎 API、四库端点、内网限制、ARM64…）
 prompts/                各阶段执行提示词
-scripts/                构建、部署、仿真、离线工具
+scripts/                构建、仿真、离线工具
 vendor/                 离线依赖
 ```
+
+## 外部仓（已迁出）
+
+| 仓 | 范围 |
+|---|---|
+| `dsh-deploy` | 整栈 compose、平台侧 k8s 清单、依赖件（PG/NATS/MinIO/Mongo/Gitea）、发布清单 `latest.yaml`、VM 同步脚本、镜像版本表 |
+| `dsh-sdk-python` | Python SDK 与 CLI（`dsh_sdk` / `dsh_cli`） |
+| `dsh-design` | 设计基线母本、台账、批次脚本归档（B30/B31/B36 及 desktop 启动脚本副本） |
+
+> 门户（LibreChat 二开）与 Electron 桌面壳不在本仓；桌面壳源码可经归档 tag `archive/platform-desktop-2026-12-17` 找回。
 
 ## 本地开发
 
@@ -97,7 +106,7 @@ feat/<批次>-<主题>  ──push──►  GitHub
 ```
 
 - 一个增量一个分支，全绿后合回 `main`；`main` 始终可部署
-- 镜像 tag、回滚与手动兜底见 [`deploy/pipeline/手动交付三步-runbook.md`](deploy/pipeline/手动交付三步-runbook.md)
+- 发布清单、回滚与手动兜底见 `dsh-deploy` 仓 `deploy/releases/latest.yaml` 与 `deploy/pipeline/`
 - 云端构建的 workflow 在 26 批落地（`.github/workflows/`）
 
 ## 文档地图

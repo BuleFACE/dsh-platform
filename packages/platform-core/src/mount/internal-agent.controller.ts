@@ -2,7 +2,7 @@
  * B30-I37a · 内部读 agent 口（仅供引擎桥使用，不对外）。
  *
  * 起因：真机 07 失败根因——SDK 按契约把 agentId 放进 `metadata.agentPreset`
- * （`clients/python/dsh-sdk/dsh_sdk/agents.py`「选 agent 预设的唯一通道」），桥把它当
+ * （`dsh-sdk-python` 仓 `dsh-sdk/dsh_sdk/agents.py`「选 agent 预设的唯一通道」），桥把它当
  * presetId 去 mount；平台侧此前只有 `GET /internal/presets/:presetId`（I21），没有
  * agentId → presetId 的内部解析出口，I24 的 agent→preset 解析只存在于 facade。
  * 本口是同一份 `agent_identity` 数据（`preset_id` 列）的**第二个出口**，不另写绑定逻辑、
